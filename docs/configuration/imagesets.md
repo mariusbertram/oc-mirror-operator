@@ -327,7 +327,10 @@ Each chart is downloaded from the repository index and **fully rendered** with t
 SDK (default values and capabilities, like `helm template`). Every rendered manifest is
 then scanned for images at the default JSONPath locations
 (`containers[*].image`, `initContainers[*].image`, in pod and pod-template specs) plus
-any `imagePaths` you add. Images are mirrored under their full source reference.
+any `imagePaths` you add. In the console, open the ImageSet's **Helm** tab and
+enter one Kubernetes JSONPath per line under **Additional image paths** for the
+chart. For example, `{.spec.workers[*].image}` reads the image field of each
+worker. Clearing the list restores default discovery; local charts are unsupported. Images are mirrored under their full source reference.
 
 In addition to the images, **the chart archives themselves are mirrored** into the target
 registry as OCI artifacts, in the layout `helm push` produces:
@@ -389,6 +392,9 @@ that release component images are trusted through the GPG-verified payload rathe
 individual signatures.
 
 ## Limiting architectures
+
+In the console, use **ImageSet → Overview → OCI image architectures** for manifest-list children. Clear every selection to copy all architectures. The release editor controls release payload selection separately. MirrorExport resolves references without copying manifest-list children.
+
 
 ```yaml
 spec:

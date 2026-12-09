@@ -29,6 +29,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgorest "k8s.io/client-go/rest"
+	"k8s.io/client-go/util/jsonpath"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/config"
@@ -1711,7 +1712,9 @@ func (s *Server) handlePatchOperators(w http.ResponseWriter, r *http.Request) {
 // images, Helm) rather than belonging to any one of the other edit
 // endpoints.
 type imageSetSettings struct {
-	RequireSignedImages bool `json:"requireSignedImages"`
+	RequireSignedImages      bool     `json:"requireSignedImages"`
+	Architectures            []string `json:"architectures,omitempty"`
+	SkipMissingArchitectures bool     `json:"skipMissingArchitectures"`
 }
 
 // handleGetImageSetSettings returns spec.mirror.requireSignedImages.
@@ -1731,7 +1734,11 @@ func (s *Server) handleGetImageSetSettings(w http.ResponseWriter, r *http.Reques
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(imageSetSettings{RequireSignedImages: is.Spec.Mirror.RequireSignedImages})
+	_ = json.NewEncoder(w).Encode(imageSetSettings{
+		RequireSignedImages:      is.Spec.Mirror.RequireSignedImages,
+		Architectures:            is.Spec.Mirror.Architectures,
+		SkipMissingArchitectures: is.Spec.Mirror.SkipMissingArchitectures,
+	})
 }
 
 // handlePatchImageSetSettings updates spec.mirror.requireSignedImages.
@@ -1745,7 +1752,11 @@ func (s *Server) handlePatchImageSetSettings(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "failed to read body", http.StatusBadRequest)
 		return
 	}
-	var patch imageSetSettings
+	var patch struct {
+		RequireSignedImages      *bool     `json:"requireSignedImages"`
+		Architectures            *[]string `json:"architectures"`
+		SkipMissingArchitectures *bool     `json:"skipMissingArchitectures"`
+	}
 	if err := json.Unmarshal(body, &patch); err != nil {
 		http.Error(w, "invalid JSON body", http.StatusBadRequest)
 		return
@@ -1753,7 +1764,15 @@ func (s *Server) handlePatchImageSetSettings(w http.ResponseWriter, r *http.Requ
 
 	c := s.clientForRequest(r)
 	err = updateImageSetWithRetry(r.Context(), c, namespace, name, func(is *mirrorv1alpha1.ImageSet) error {
-		is.Spec.Mirror.RequireSignedImages = patch.RequireSignedImages
+		if patch.RequireSignedImages != nil {
+			is.Spec.Mirror.RequireSignedImages = *patch.RequireSignedImages
+		}
+		if patch.Architectures != nil {
+			is.Spec.Mirror.Architectures = *patch.Architectures
+		}
+		if patch.SkipMissingArchitectures != nil {
+			is.Spec.Mirror.SkipMissingArchitectures = *patch.SkipMissingArchitectures
+		}
 		return nil
 	})
 	if err != nil {
@@ -2005,6 +2024,21 @@ func (s *Server) handlePatchHelm(w http.ResponseWriter, r *http.Request) {
 	if err := json.Unmarshal(body, &patch); err != nil {
 		http.Error(w, "invalid JSON body", http.StatusBadRequest)
 		return
+	}
+
+	for _, repo := range patch.Repositories {
+		for _, chart := range repo.Charts {
+			for _, path := range chart.ImagePaths {
+				if !strings.HasPrefix(path, "{") || !strings.HasSuffix(path, "}") {
+					http.Error(w, fmt.Sprintf("chart %s: enclose JSONPath in braces: %q", chart.Name, path), http.StatusBadRequest)
+					return
+				}
+				if err := jsonpath.New("imagePath").Parse(path); err != nil {
+					http.Error(w, fmt.Sprintf("chart %s: invalid JSONPath %q: %v", chart.Name, path, err), http.StatusBadRequest)
+					return
+				}
+			}
+		}
 	}
 
 	c := s.clientForRequest(r)
