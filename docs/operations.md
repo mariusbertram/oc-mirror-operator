@@ -49,7 +49,7 @@ kubectl get imageset ocp-4-16-operators -n oc-mirror-operator -o jsonpath='{.sta
 |---|---|---|---|
 | ImageSet | `Ready=True` | `Collected` | Resolved; mirroring in progress or complete (message has the counts). |
 | ImageSet | `Ready=False` | `Empty` | Nothing resolved yet — wait, or check the manager log for resolve errors. |
-| ImageSet | `Ready=False` | `Unbound` | No, or more than one, `MirrorTarget` references this ImageSet. |
+| ImageSet | `Ready=False` | `Unbound` | No `MirrorTarget` references this ImageSet. Multiple targets in the same namespace can reference it. |
 | ImageSet | `CatalogReady=True` | `CatalogBuildSucceeded` | Filtered catalog image(s) built and pushed. |
 | ImageSet | `CatalogReady=False` | `WaitingForOperatorMirror` | Build deferred until no image of the ImageSet is pending (the message says how many are). Expected while mirroring. |
 | ImageSet | `CatalogReady=False` | `CatalogBuildRunning` | A catalog-build Job is running. |
@@ -59,6 +59,11 @@ kubectl get imageset ocp-4-16-operators -n oc-mirror-operator -o jsonpath='{.sta
 | MirrorTarget | `Cleanup=False` | `CleanupInProgress` | Cleanup Jobs running for the ImageSets in `status.pendingCleanup`. |
 | MirrorTarget | `Cleanup=True` | `CleanupComplete` | All cleanups finished. |
 | MirrorTarget | `Cleanup=False` | `CleanupError` | Creating a cleanup Job failed. |
+
+In the console, **Detach from target** removes only that entry from
+`MirrorTarget.spec.imageSets`. It does not delete the ImageSet resource or
+change other targets. The target's cleanup policy still applies to images that
+it no longer needs. Use the resource's own Kubernetes actions for deletion.
 
 `observedGeneration` on every condition tells you whether it reflects the current spec.
 `ImageSet.status.observedGeneration` is only advanced when the manager resolved the

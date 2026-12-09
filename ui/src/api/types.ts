@@ -31,6 +31,12 @@ export interface ImageSetSummary {
   resources: ResourceLink[];
   catalogs: string[];
   hasPlatform?: boolean;
+  awaitingReconcile?: boolean;
+}
+
+export interface ImageSetInventoryRow extends ImageSetSummary {
+  namespace: string;
+  targetName?: string;
 }
 
 export interface CatalogSummary {
@@ -44,6 +50,7 @@ export interface CatalogSummary {
 
 export interface TargetDetail extends TargetSummary {
   conditions: ConditionSummary[];
+  deleteOnDetach?: boolean;
   imageSets: ImageSetSummary[];
   resources: ResourceLink[];
   catalogs: CatalogSummary[];
@@ -118,6 +125,7 @@ export interface ReleaseChannel {
 
 export interface ReleaseSpec {
   graph?: boolean;
+  kubeVirtContainer?: boolean;
   architectures?: string[];
   channels?: ReleaseChannel[];
 }

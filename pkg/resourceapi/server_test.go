@@ -976,10 +976,11 @@ var _ = Describe("ResourceAPI Server", func() {
 				Spec: mirrorv1alpha1.ImageSetSpec{
 					Mirror: mirrorv1alpha1.Mirror{
 						Platform: mirrorv1alpha1.Platform{
-							Graph:         true,
-							Architectures: []string{"amd64"},
+							Graph:             true,
+							KubeVirtContainer: true,
+							Architectures:     []string{"amd64"},
 							Channels: []mirrorv1alpha1.ReleaseChannel{
-								{Name: "stable-4.14", Type: mirrorv1alpha1.TypeOCP, MinVersion: "4.14.0", MaxVersion: "4.14.10"},
+								{Name: "stable-4.14", Type: mirrorv1alpha1.TypeOCP, MinVersion: "4.14.0", MaxVersion: "4.14.10", SkipSignatureVerification: true},
 							},
 						},
 					},
@@ -1053,6 +1054,28 @@ var _ = Describe("ResourceAPI Server", func() {
 			getRR := httptest.NewRecorder()
 			releasesRouter.ServeHTTP(getRR, getReq)
 			Expect(getRR.Body.String()).To(ContainSubstring("amd64"))
+		})
+
+		It("round-trips the release signature and KubeVirt settings and clears architectures explicitly", func() {
+			url := fmt.Sprintf("/api/v1/imagesets/%s/releases-is/releases", ns)
+			patch := func(body string) {
+				rr := httptest.NewRecorder()
+				releasesRouter.ServeHTTP(rr, writeRequest("PATCH", url, bytes.NewBufferString(body)))
+				Expect(rr.Code).To(Equal(http.StatusNoContent))
+			}
+			get := func() string {
+				rr := httptest.NewRecorder()
+				releasesRouter.ServeHTTP(rr, httptest.NewRequest("GET", url, nil))
+				Expect(rr.Code).To(Equal(http.StatusOK))
+				return rr.Body.String()
+			}
+			patch(`{"graph":true,"channels":[{"name":"stable-4.14","minVersion":"4.14.2"}]}`)
+			Expect(get()).To(ContainSubstring(`"skipSignatureVerification":true`))
+			Expect(get()).To(ContainSubstring(`"kubeVirtContainer":true`))
+			patch(`{"graph":true,"kubeVirtContainer":false,"architectures":[],"channels":[{"name":"stable-4.14","skipSignatureVerification":false}]}`)
+			Expect(get()).To(ContainSubstring(`"skipSignatureVerification":false`))
+			Expect(get()).To(ContainSubstring(`"kubeVirtContainer":false`))
+			Expect(get()).NotTo(ContainSubstring(`"amd64"`))
 		})
 
 		It("returns 400 for invalid JSON body on PATCH", func() {
