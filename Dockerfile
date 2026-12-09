@@ -3,7 +3,7 @@
 # supply-chain auditable. To refresh, run:
 #   podman pull docker.io/library/golang:1.27.4 && podman inspect docker.io/library/golang:1.27.4 --format '{{.Digest}}'
 #   podman pull gcr.io/distroless/static:nonroot && podman inspect gcr.io/distroless/static:nonroot --format '{{.Digest}}'
-FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.4@sha256:205c7636d74e0ffbe3d007162df7d74f859f5a8c8322dfb9f907977686c126cf AS builder
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS builder
 ARG TARGETOS
 ARG TARGETARCH
 
