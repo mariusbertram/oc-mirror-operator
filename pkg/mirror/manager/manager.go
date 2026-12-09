@@ -2566,9 +2566,10 @@ func (m *MirrorManager) startWorkerBatch(ctx context.Context, mt *mirrorv1alpha1
 			},
 		},
 		Spec: corev1.PodSpec{
-			RestartPolicy:         corev1.RestartPolicyNever,
-			ActiveDeadlineSeconds: pointerTo(workerActiveDeadlineSeconds(len(items))),
-			ServiceAccountName:    m.TargetName + "-worker",
+			AutomountServiceAccountToken: pointerTo(false),
+			RestartPolicy:                corev1.RestartPolicyNever,
+			ActiveDeadlineSeconds:        pointerTo(workerActiveDeadlineSeconds(len(items))),
+			ServiceAccountName:           m.TargetName + "-worker",
 			SecurityContext: &corev1.PodSecurityContext{
 				RunAsNonRoot: pointerTo(true),
 				SeccompProfile: &corev1.SeccompProfile{

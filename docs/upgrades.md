@@ -1,5 +1,26 @@
 # Upgrading
 
+## Legacy worker RBAC
+
+The controller creates identities per target. Set `NS` to the operator namespace. After upgrading, inspect leftover
+installation-managed worker RBAC in the operator namespace. Kustomize apply
+does not prune these resources. With the default name prefix, remove the
+legacy binding first, then its role:
+
+```bash
+kubectl -n "$NS" delete rolebinding oc-mirror-worker-pod-rolebinding --ignore-not-found
+kubectl -n "$NS" delete role oc-mirror-worker-pod-role --ignore-not-found
+kubectl -n "$NS" get sa oc-mirror-worker -o yaml
+```
+
+A MirrorTarget named `oc-mirror` uses that same ServiceAccount name. Preserve
+accounts owned by a MirrorTarget or used by another workload. If the account
+is the unused legacy installation identity, remove it with
+`kubectl -n "$NS" delete sa oc-mirror-worker`. Newly created workers and
+catalog-builder jobs disable API token mounts. Running jobs finish with
+their original pod spec.
+
+
 **Contents**
 
 - [Upgrading with OLM](#upgrading-with-olm)
@@ -146,13 +167,9 @@ list channels explicitly.
 
 ### v0.0.6 — per-MirrorTarget RBAC, proxy fix
 
-ServiceAccounts/Roles/RoleBindings are named `<target>-coordinator` and `<target>-worker`
-instead of the fixed `oc-mirror-coordinator`/`oc-mirror-worker`. The old fixed-name
-objects are orphaned and must be deleted once:
-
-```bash
-kubectl delete sa,role,rolebinding oc-mirror-coordinator oc-mirror-worker -n oc-mirror-operator
-```
+The controller creates per-target coordinator and worker service accounts. When
+removing fixed-name identities from older installations, inspect ownership first.
+See [legacy worker RBAC](#legacy-worker-rbac).
 
 `KUBERNETES_SERVICE_HOST` is rewritten to the FQDN when `spec.proxy` is set, so pods
 behind a proxy reach the API server without extra `noProxy` entries.
