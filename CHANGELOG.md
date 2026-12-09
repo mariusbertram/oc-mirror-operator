@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unchanged upstream digests; the release/catalog/graph caches no longer carry
   the old destinations over, and each catalog is rebuilt in the new registry
   (#297). Images in the old registry are not deleted.
+- An image whose source changes while its destination stays the same (e.g.
+  an additional image re-pinned to another digest behind a fixed
+  `targetRepo`/`targetTag`) is mirrored again instead of staying `Mirrored`
+  with the old content (#298). Retry, verification and drift state start
+  over, and a late result of the previous copy is ignored; workers now report
+  the source each result is for.
 
 ## [v0.1.14] - 2026-12-09
 

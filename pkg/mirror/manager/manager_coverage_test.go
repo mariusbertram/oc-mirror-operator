@@ -3710,12 +3710,15 @@ var _ = Describe("Manager Coverage", func() {
 		})
 
 		It("updates Source for an existing entry while preserving State", func() {
-			state := imagestate.ImageState{"d1": {Source: "old", State: stateMirrored}}
+			// The same image, written differently: progress is kept (a
+			// different image is re-queued, see source_change_test.go).
+			digest := "@sha256:" + strings.Repeat("d", 64)
+			state := imagestate.ImageState{"d1": {Source: "quay.io/org/img:v1" + digest, State: stateMirrored}}
 			owners := map[string][]string{"d1": {"is-a"}}
-			perIS := imagestate.ImageState{"d1": {Source: "new", State: statePending}}
+			perIS := imagestate.ImageState{"d1": {Source: "quay.io/org/img" + digest, State: statePending}}
 
 			mergeResolvedIntoConsolidated(state, owners, perIS, "is-a")
-			Expect(state["d1"].Source).To(Equal("new"))
+			Expect(state["d1"].Source).To(Equal("quay.io/org/img" + digest))
 			Expect(state["d1"].State).To(Equal(stateMirrored))
 		})
 

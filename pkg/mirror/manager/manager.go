@@ -635,6 +635,17 @@ func (m *MirrorManager) applyStatusLocked(req WorkerStatusRequest) {
 		imageset = names[0]
 	}
 
+	// A report for a source the destination no longer has — a copy that
+	// was still running when the ImageSet changed the image behind the same
+	// destination — says nothing about the current source (#298). It only
+	// frees the destination for the copy of the new source.
+	if entry, ok := m.imageState[req.Destination]; ok && sourceReplaced(&imagestate.ImageEntry{Source: req.Source}, entry) {
+		oclog.Printf("Ignoring a result for %s: it was for source %s, the destination now holds %s\n",
+			req.Destination, req.Source, entry.Source)
+		delete(m.inProgress, req.Destination)
+		return
+	}
+
 	if req.Reconcile {
 		m.applyReconcileStatusLocked(req)
 		delete(m.inProgress, req.Destination)
@@ -1441,6 +1452,14 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 					// sweep below (it also catches ones left over from a
 					// crash between a previous tick's ownership update and
 					// its flush); no need to track them here.
+					// A destination whose source changed is mirrored afresh;
+					// drop its fast-path flag, or Phase D would flip the
+					// reset entry straight back to Mirrored (#298).
+					for dest, e := range newPerISState {
+						if sourceReplaced(m.imageState[dest], e) && onlyOwner(m.owners, dest, is.Name) {
+							delete(m.mirrored, dest)
+						}
+					}
 					_ = mergeResolvedIntoConsolidated(m.imageState, m.owners, newPerISState, is.Name)
 					m.recordOwnerMetaLocked(is.Name, newPerISState)
 					m.stateDirty = true

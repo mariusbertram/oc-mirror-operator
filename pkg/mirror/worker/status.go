@@ -30,8 +30,12 @@ const (
 type StatusRequest struct {
 	PodName     string `json:"podName"`
 	Destination string `json:"destination"`
-	Digest      string `json:"digest"`
-	Error       string `json:"error,omitempty"`
+	// Source is the source the result is for. The manager ignores a result
+	// whose source the destination no longer has (the ImageSet changed the
+	// image behind the destination while the copy ran).
+	Source string `json:"source,omitempty"`
+	Digest string `json:"digest"`
+	Error  string `json:"error,omitempty"`
 	// Reconcile marks the result of an architecture reconcile of an image
 	// that is already mirrored (see BatchItem.Backfill/PruneRetain). The
 	// manager keeps such an image Mirrored even when the reconcile failed.

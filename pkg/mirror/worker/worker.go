@@ -310,7 +310,7 @@ func (w *Worker) MirrorOne(ctx context.Context, c Client, src, dest string) bool
 func (w *Worker) mirrorOne(ctx context.Context, c Client, item BatchItem) bool {
 	src, dest := item.Source, item.Dest
 	reconcile := item.reconcile()
-	report := StatusRequest{Destination: dest, Reconcile: reconcile, Architectures: item.Architectures}
+	report := StatusRequest{Destination: dest, Source: src, Reconcile: reconcile, Architectures: item.Architectures}
 	fail := func(msg string, err error) bool {
 		oclog.Printf("ERROR: %s %s: %v", msg, src, err)
 		log.Error(err, msg, "src", src, "dest", dest)
