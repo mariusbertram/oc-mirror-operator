@@ -259,6 +259,7 @@ target.
 | `Ready` | False | `Empty` | Nothing resolved yet. |
 | `Ready` | False | `Unbound` | No MirrorTarget lists this ImageSet. |
 | `Ready` | False | `Resolving` | Listed by a MirrorTarget whose manager has not resolved it yet. |
+| `Ready` | False | `StateSaveFailed` | The manager could not save the image state of a target (message has the error); that target's counts, `observedGeneration` and handled triggers stay at the last saved state until a save succeeds. |
 | `CatalogReady` | True | `CatalogBuildSucceeded` | All catalog-build Jobs succeeded. |
 | `CatalogReady` | False | `WaitingForOperatorMirror` | Build deferred until no image is pending and the current spec is resolved. |
 | `CatalogReady` | False | `CatalogBuildRunning` | Job running. |

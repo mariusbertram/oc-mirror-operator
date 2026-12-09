@@ -16,7 +16,10 @@ import (
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/imagestate"
 )
 
-const recollectRun1 = "run-1"
+const (
+	recollectRun1 = "run-1"
+	forceResync1  = "sync-1"
+)
 
 // testTarget is the MirrorTarget of the managers built by
 // NewWithClients(…, "test", …) in these tests.
@@ -104,7 +107,7 @@ func TestReconcile_RecollectIsHandledPerTarget(t *testing.T) {
 	}
 	is.Annotations = map[string]string{
 		mirrorv1alpha1.RecollectAnnotation:   recollectRun1,
-		mirrorv1alpha1.ForceResyncAnnotation: "sync-1",
+		mirrorv1alpha1.ForceResyncAnnotation: forceResync1,
 	}
 	if err := m.Client.Update(ctx, is); err != nil {
 		t.Fatal(err)
@@ -116,11 +119,11 @@ func TestReconcile_RecollectIsHandledPerTarget(t *testing.T) {
 	if err := m.Client.Get(ctx, key, is); err != nil {
 		t.Fatal(err)
 	}
-	if is.Annotations[mirrorv1alpha1.RecollectAnnotation] != recollectRun1 || is.Annotations[mirrorv1alpha1.ForceResyncAnnotation] != "sync-1" {
+	if is.Annotations[mirrorv1alpha1.RecollectAnnotation] != recollectRun1 || is.Annotations[mirrorv1alpha1.ForceResyncAnnotation] != forceResync1 {
 		t.Errorf("annotations = %v, the manager must leave them for the other targets", is.Annotations)
 	}
 	ts := is.Status.TargetStatus("test")
-	if ts == nil || ts.RecollectHandled != recollectRun1 || ts.ForceResyncHandled != "sync-1" || ts.RecollectHonored == "" {
+	if ts == nil || ts.RecollectHandled != recollectRun1 || ts.ForceResyncHandled != forceResync1 || ts.RecollectHonored == "" {
 		t.Fatalf("status entry = %+v, want both triggers recorded as handled", ts)
 	}
 
