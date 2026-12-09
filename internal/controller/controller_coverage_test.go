@@ -53,9 +53,13 @@ func seedResolvedState(ctx context.Context, is *mirrorv1alpha1.ImageSet, mt *mir
 	if digests == nil {
 		digests = map[string]string{}
 	}
+	registry := mt.Spec.Registry
+	if registry == "" {
+		registry = "reg.example.com"
+	}
 	for i, op := range is.Spec.Mirror.Operators {
 		sig := mirrorv1alpha1.OperatorEntrySignature(op)
-		state["reg.example.com/bundle-"+is.Name+"-"+string(rune('a'+i))] = &imagestate.ImageEntry{
+		state[registry+"/bundle-"+is.Name+"-"+string(rune('a'+i))] = &imagestate.ImageEntry{
 			Source: "src", State: entryState, Origin: imagestate.OriginOperator, EntrySig: sig, IsBundleImage: true,
 		}
 		key := mirrorv1alpha1.CatalogDigestAnnotationKey(sig)
@@ -312,6 +316,33 @@ var _ = Describe("Coverage tests", func() {
 			complete, know := snap.complete, snap.knowState
 			Expect(complete).To(BeFalse())
 			Expect(know).To(BeTrue())
+		})
+
+		It("counts mirrored entries outside the target's registry as pending (#297)", func() {
+			movedMT := &mirrorv1alpha1.MirrorTarget{
+				ObjectMeta: metav1.ObjectMeta{Name: "mt", Namespace: ns},
+				Spec:       mirrorv1alpha1.MirrorTargetSpec{Registry: "new.io/mirror"},
+			}
+			state := imagestate.ImageState{
+				"new.io/mirror/a": {Source: "s1", State: "Mirrored", Origin: imagestate.OriginOperator},
+				"old.io/mirror/b": {Source: "s2", State: "Mirrored", Origin: imagestate.OriginOperator},
+				// Carried over unchanged by the manager, so never re-resolved.
+				"old.io/mirror/legacy": {Source: "s3", State: "Mirrored"},
+			}
+			cm := &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: imagestate.ConfigMapName("mt", "moved"), Namespace: ns},
+				BinaryData: map[string][]byte{"images.json.gz": mustGzipJSON(state)},
+			}
+			c := fake.NewClientBuilder().WithScheme(fakeScheme).WithObjects(cm).Build()
+			is := &mirrorv1alpha1.ImageSet{ObjectMeta: metav1.ObjectMeta{Name: "moved", Namespace: ns}}
+			snap := loadMirrorSnapshot(bgCtx, c, resolvedBy(is, movedMT), movedMT)
+			Expect(snap.complete).To(BeFalse())
+			Expect(snap.pending).To(Equal(1))
+
+			delete(state, "old.io/mirror/b")
+			cm.BinaryData["images.json.gz"] = mustGzipJSON(state)
+			Expect(c.Update(bgCtx, cm)).To(Succeed())
+			Expect(loadMirrorSnapshot(bgCtx, c, resolvedBy(is, movedMT), movedMT).complete).To(BeTrue())
 		})
 
 		It("returns (false, true) when no operator-origin entries exist", func() {
@@ -1724,7 +1755,7 @@ var _ = Describe("Coverage tests", func() {
 			DeferCleanup(func() { _ = k8sClient.Delete(localCtx, is) })
 
 			state := imagestate.ImageState{
-				"d1": {Source: "s1", State: "Mirrored", Origin: imagestate.OriginOperator, EntrySig: sig},
+				"reg.example.com/d1": {Source: "s1", State: "Mirrored", Origin: imagestate.OriginOperator, EntrySig: sig},
 			}
 			cm := &corev1.ConfigMap{
 				ObjectMeta: metav1.ObjectMeta{Name: imagestate.ConfigMapName(mtName, isName), Namespace: ns},

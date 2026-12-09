@@ -37,6 +37,14 @@ spec:
 
 - `registry` is the prefix of every destination reference. A path component (`/mirror`)
   is recommended so the mirror lives in its own organization/project.
+- Changing `registry` later re-resolves every ImageSet of the target on the manager's
+  next tick, without a recollect and even with polling disabled: all images are queued
+  at the new destinations, each operator catalog is rebuilt there once its images are
+  mirrored. IDMS/ITMS drop the old registry right away and list each image again, now
+  with the new registry, once its copy has landed.
+  The images in the old registry are left alone — they are not deleted, even with
+  `cleanup-policy: Delete` — so clusters still pulling from there keep working until
+  you remove them yourself.
 - `insecure: true` switches the registry client to *HTTP first, then HTTPS without
   certificate verification* — for the workers' copies and the manager's drift checks
   alike. When both attempts fail, the error shows both reasons, the HTTP one first.
