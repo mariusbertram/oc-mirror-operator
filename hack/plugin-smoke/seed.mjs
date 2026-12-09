@@ -1,5 +1,14 @@
 // Real Kubernetes resources used by both local and CI browser validation.
+import { createHash } from 'node:crypto';
+
 const namespace = 'oc-mirror-demo';
+// Image state lives in one ConfigMap per (MirrorTarget, ImageSet) pair;
+// mirrors imagestate.ConfigMapName in pkg/mirror/imagestate.
+const truncate = (name, max) => (name.length <= max ? name : name.slice(0, max).replace(/[-.]+$/, ''));
+const stateConfigMapName = (mt, is) => {
+  const hash = createHash('sha256').update(`${mt}\0${is}`).digest('hex').slice(0, 8);
+  return `${truncate(mt, 100)}-${truncate(is, 100)}-${hash}-imagestate`;
+};
 const catalog = 'registry.example.com/demo/index:v1';
 const slug = 'index-v1';
 const metadata = (name, labels) => ({ name, namespace, ...(labels ? { labels } : {}) });
@@ -44,7 +53,7 @@ const resources = [
     data: { 'idms.yaml': 'apiVersion: config.openshift.io/v1\nkind: ImageDigestMirrorSet\nmetadata:\n  name: demo-mirrors\nspec:\n  imageDigestMirrors: []\n' },
   },
   {
-    apiVersion: 'v1', kind: 'ConfigMap', metadata: metadata('demo-imageset-images'),
+    apiVersion: 'v1', kind: 'ConfigMap', metadata: metadata(stateConfigMapName('demo-target', 'demo-imageset')),
     data: { 'images.json': JSON.stringify({
       'registry.example.com/mirror/pause:latest': {
         source: 'registry.example.com/demo/pause:latest', state: 'Failed',
