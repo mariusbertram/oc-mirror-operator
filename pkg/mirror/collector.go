@@ -3,6 +3,7 @@ package mirror
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/mariusbertram/oc-mirror-operator/pkg/oclog"
@@ -67,6 +68,10 @@ func ociClientOrNil(client *mirrorclient.MirrorClient) helm.OCIClient {
 // directly so it can attach the correct ImageOrigin to each resulting entry
 // when writing imagestate.
 func (c *Collector) CollectTargetImages(ctx context.Context, spec *mirrorv1alpha1.ImageSetSpec, target *mirrorv1alpha1.MirrorTarget, meta *state.Metadata) ([]TargetImage, error) {
+	matches, err := CompileBlockedImages(spec.Mirror.BlockedImages)
+	if err != nil {
+		return nil, err
+	}
 	var results []TargetImage
 
 	rel, err := c.CollectReleases(ctx, spec, target, meta)
@@ -93,7 +98,7 @@ func (c *Collector) CollectTargetImages(ctx context.Context, spec *mirrorv1alpha
 	}
 	results = append(results, helmImages...)
 
-	return BlockImages(results, spec.Mirror.BlockedImages), nil
+	return excludeImages(results, matches), nil
 }
 
 // BlockImages removes any entry whose Source matches a configured
@@ -101,28 +106,63 @@ func (c *Collector) CollectTargetImages(ctx context.Context, spec *mirrorv1alpha
 // operator, additional image) produced it. See ImageBlocked for the matching
 // rules (registry-agnostic path, with optional tag/digest narrowing).
 func BlockImages(images []TargetImage, blocked []mirrorv1alpha1.BlockedImage) []TargetImage {
-	if len(blocked) == 0 {
+	matches, err := CompileBlockedImages(blocked)
+	if err != nil {
+		return nil
+	}
+	return excludeImages(images, matches)
+}
+
+func excludeImages(images []TargetImage, matches func(string) bool) []TargetImage {
+	if matches == nil {
 		return images
 	}
 	filtered := make([]TargetImage, 0, len(images))
 	for _, img := range images {
-		if imageMatchesAnyBlocked(img.Source, blocked) {
-			continue
+		if !matches(img.Source) {
+			filtered = append(filtered, img)
 		}
-		filtered = append(filtered, img)
 	}
 	return filtered
 }
 
-// imageMatchesAnyBlocked reports whether source matches any of the configured
-// blocked patterns.
-func imageMatchesAnyBlocked(source string, blocked []mirrorv1alpha1.BlockedImage) bool {
-	for _, b := range blocked {
-		if ImageBlocked(source, b.Name) {
-			return true
+// CompileBlockedImages validates rules once per plan. A nil matcher means no exclusions.
+func CompileBlockedImages(rules []mirrorv1alpha1.BlockedImage) (func(string) bool, error) {
+	if len(rules) == 0 {
+		return nil, nil
+	}
+	var literals []string
+	var patterns []*regexp.Regexp
+	for i, rule := range rules {
+		switch rule.MatchMode {
+		case "", "Literal":
+			literals = append(literals, rule.Name)
+		case "Regex":
+			if rule.Name == "" {
+				return nil, fmt.Errorf("blockedImages[%d]: empty Regex", i)
+			}
+			re, err := regexp.Compile(rule.Name)
+			if err != nil {
+				return nil, fmt.Errorf("blockedImages[%d]: %w", i, err)
+			}
+			patterns = append(patterns, re)
+		default:
+			return nil, fmt.Errorf("blockedImages[%d]: unknown matchMode %q", i, rule.MatchMode)
 		}
 	}
-	return false
+	return func(source string) bool {
+		for _, name := range literals {
+			if ImageBlocked(source, name) {
+				return true
+			}
+		}
+		for _, re := range patterns {
+			if re.MatchString(source) {
+				return true
+			}
+		}
+		return false
+	}, nil
 }
 
 // ImageBlocked reports whether source matches the blockedName pattern from

@@ -271,7 +271,11 @@ type AdditionalImage struct {
 
 // BlockedImage contains image information used for excluding images.
 type BlockedImage struct {
-	Name string `json:"name"`
+	// MatchMode defaults to Literal. Regex matches the complete source reference as recorded by the resolver using Go regular expression syntax.
+	// +kubebuilder:validation:Enum=Literal;Regex
+	// +optional
+	MatchMode string `json:"matchMode,omitempty"`
+	Name      string `json:"name"`
 }
 
 // SampleImage defines the configuration for Sample content types.

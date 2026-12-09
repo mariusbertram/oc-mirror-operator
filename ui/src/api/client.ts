@@ -181,8 +181,8 @@ export const patchHelmRepositories = (namespace: string, imageSetName: string, r
 export const getBlockedImages = (namespace: string, imageSetName: string) =>
   get<BlockedImagesSpec>(`/api/v1/imagesets/${namespace}/${imageSetName}/blocked-images`);
 
-export const patchBlockedImages = (namespace: string, imageSetName: string, blockedImages: string[]) =>
-  patch<void>(`/api/v1/imagesets/${namespace}/${imageSetName}/blocked-images`, { blockedImages });
+export const patchBlockedImages = (namespace: string, imageSetName: string, blockedImages: string[], regexPatterns?: string[]) =>
+  patch<void>(`/api/v1/imagesets/${namespace}/${imageSetName}/blocked-images`, { blockedImages, regexPatterns });
 
 export const getAdditionalImages = (namespace: string, imageSetName: string) =>
   get<AdditionalImagesSpec>(`/api/v1/imagesets/${namespace}/${imageSetName}/additional-images`);

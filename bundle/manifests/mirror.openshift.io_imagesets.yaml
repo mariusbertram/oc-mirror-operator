@@ -107,6 +107,14 @@ spec:
                       description: BlockedImage contains image information used for
                         excluding images.
                       properties:
+                        matchMode:
+                          description: MatchMode defaults to Literal. Regex matches
+                            the complete source reference as recorded by the resolver
+                            using Go regular expression syntax.
+                          enum:
+                          - Literal
+                          - Regex
+                          type: string
                         name:
                           type: string
                       required:
