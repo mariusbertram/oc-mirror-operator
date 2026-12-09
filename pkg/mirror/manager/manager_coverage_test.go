@@ -1439,7 +1439,7 @@ var _ = Describe("Manager Coverage", func() {
 			// justResolved=true: ObservedGeneration only advances when a
 			// resolve was actually attempted and completed without error this
 			// tick (see updateImageSetStatusLocked's doc comment).
-			m.updateImageSetStatusLocked(context.TODO(), is, state, true)
+			m.updateImageSetStatusLocked(context.TODO(), testTarget, is, state, true)
 			Expect(is.Status.TotalImages).To(Equal(3))
 			Expect(is.Status.MirroredImages).To(Equal(1))
 			Expect(is.Status.ObservedGeneration).To(Equal(int64(2)))
@@ -1467,7 +1467,7 @@ var _ = Describe("Manager Coverage", func() {
 			// back to carrying over stale state) — ObservedGeneration must
 			// stay put so shouldResolve() retries again on the next tick
 			// instead of waiting out the full pollInterval.
-			m.updateImageSetStatusLocked(context.TODO(), is, state, false)
+			m.updateImageSetStatusLocked(context.TODO(), testTarget, is, state, false)
 			Expect(is.Status.TotalImages).To(Equal(1))
 			Expect(is.Status.ObservedGeneration).To(Equal(int64(0)))
 			Expect(is.Status.LastSuccessfulPollTime).To(BeNil())
@@ -1488,7 +1488,7 @@ var _ = Describe("Manager Coverage", func() {
 			m = NewWithClients(c, m.Clientset, "test", "default", "test-image:latest", "", scheme)
 
 			state := imagestate.ImageState{}
-			m.updateImageSetStatusLocked(context.TODO(), is, state, false)
+			m.updateImageSetStatusLocked(context.TODO(), testTarget, is, state, false)
 			Expect(is.Status.TotalImages).To(Equal(0))
 			found := false
 			for _, c := range is.Status.Conditions {
@@ -1518,7 +1518,7 @@ var _ = Describe("Manager Coverage", func() {
 			state := imagestate.ImageState{
 				"d1": &imagestate.ImageEntry{Source: "s1", State: "Pending"},
 			}
-			m.updateImageSetStatusLocked(context.TODO(), is, state, true)
+			m.updateImageSetStatusLocked(context.TODO(), testTarget, is, state, true)
 			Expect(is.Status.LastSuccessfulPollTime).NotTo(BeNil())
 		})
 
@@ -1546,7 +1546,7 @@ var _ = Describe("Manager Coverage", func() {
 					LastError:         "err",
 				}
 			}
-			m.updateImageSetStatusLocked(context.TODO(), is, state, false)
+			m.updateImageSetStatusLocked(context.TODO(), testTarget, is, state, false)
 			Expect(is.Status.FailedImageDetails).To(HaveLen(maxFailedImageDetails))
 
 			// Ready condition message should contain truncation summary.
@@ -1578,7 +1578,7 @@ var _ = Describe("Manager Coverage", func() {
 				"a": &imagestate.ImageEntry{State: "Mirrored"},
 				"b": &imagestate.ImageEntry{State: "Failed", PermanentlyFailed: true, LastError: "failed to send blob post: unauthorized"},
 			}
-			m.updateImageSetStatusLocked(context.TODO(), is, state, false)
+			m.updateImageSetStatusLocked(context.TODO(), testTarget, is, state, false)
 			var readyCond *metav1.Condition
 			for i := range is.Status.Conditions {
 				if is.Status.Conditions[i].Type == conditionReady {
@@ -1611,7 +1611,7 @@ var _ = Describe("Manager Coverage", func() {
 				"d1": &imagestate.ImageEntry{Source: "s1", State: "Mirrored", PermanentlyFailed: true},
 				"d2": &imagestate.ImageEntry{Source: "s2", State: "Failed", PermanentlyFailed: true, LastError: "err"},
 			}
-			m.updateImageSetStatusLocked(context.TODO(), is, state, false)
+			m.updateImageSetStatusLocked(context.TODO(), testTarget, is, state, false)
 			Expect(is.Status.FailedImageDetails).To(HaveLen(1))
 			Expect(is.Status.FailedImageDetails[0].Destination).To(Equal("d2"))
 		})
@@ -1926,65 +1926,6 @@ var _ = Describe("Manager Coverage", func() {
 			var dests []string
 			Expect(json.Unmarshal([]byte(destsJSON), &dests)).To(Succeed())
 			Expect(dests).To(ConsistOf("reg.io/img:v1", "reg.io/img:v2"))
-		})
-	})
-
-	// ─── patchImageSetAnnotations ────────────────────────────────────
-
-	Context("patchImageSetAnnotations", func() {
-		It("patches cache annotations", func() {
-			is := &mirrorv1alpha1.ImageSet{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "patch-is",
-					Namespace: "default",
-				},
-			}
-			c := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(is).Build()
-			m = NewWithClients(c, m.Clientset, "test", "default", "test-image:latest", "", scheme)
-
-			desired := map[string]string{
-				mirrorv1alpha1.CatalogDigestAnnotationPrefix + "sig1": "v5:sha256:abc",
-				"unrelated": "should-be-ignored",
-			}
-			err := m.patchImageSetAnnotations(context.TODO(), is, desired)
-			Expect(err).NotTo(HaveOccurred())
-		})
-
-		It("handles not-found ImageSet gracefully", func() {
-			is := &mirrorv1alpha1.ImageSet{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "nonexistent-is",
-					Namespace: "default",
-				},
-			}
-			c := fake.NewClientBuilder().WithScheme(scheme).Build()
-			m = NewWithClients(c, m.Clientset, "test", "default", "test-image:latest", "", scheme)
-
-			err := m.patchImageSetAnnotations(context.TODO(), is, map[string]string{})
-			Expect(err).NotTo(HaveOccurred())
-		})
-
-		It("clears stale cache annotations and replaces with desired", func() {
-			is := &mirrorv1alpha1.ImageSet{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "clear-is",
-					Namespace: "default",
-					Annotations: map[string]string{
-						mirrorv1alpha1.CatalogDigestAnnotationPrefix + "old":  "v3:sha256:old",
-						mirrorv1alpha1.ReleaseDigestAnnotationPrefix + "old2": "release-old",
-						mirrorv1alpha1.RecollectAnnotation:                    "",
-						"keep-this":                                           "value",
-					},
-				},
-			}
-			c := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(is).Build()
-			m = NewWithClients(c, m.Clientset, "test", "default", "test-image:latest", "", scheme)
-
-			desired := map[string]string{
-				mirrorv1alpha1.CatalogDigestAnnotationPrefix + "new": "v5:sha256:new",
-			}
-			err := m.patchImageSetAnnotations(context.TODO(), is, desired)
-			Expect(err).NotTo(HaveOccurred())
 		})
 	})
 
@@ -3120,7 +3061,7 @@ var _ = Describe("Manager Coverage", func() {
 			Expect(newState).NotTo(HaveKey("reg.io/nil-entry:"))
 		})
 
-		It("clears the recollect annotation after a resolve", func() {
+		It("leaves the recollect annotation on the shared ImageSet after a resolve", func() {
 			is := &mirrorv1alpha1.ImageSet{
 				ObjectMeta: metav1.ObjectMeta{
 					Name: testImageSetName, Namespace: "default",
@@ -3132,9 +3073,11 @@ var _ = Describe("Manager Coverage", func() {
 			_, _, _, err := m.resolveImageSet(context.TODO(), is, mt, imagestate.ImageState{})
 			Expect(err).NotTo(HaveOccurred())
 
+			// Other MirrorTargets mirroring the ImageSet still have to handle
+			// it; the ImageSet controller removes it once all have.
 			fresh := &mirrorv1alpha1.ImageSet{}
 			Expect(m.Client.Get(context.TODO(), client.ObjectKey{Name: testImageSetName, Namespace: "default"}, fresh)).To(Succeed())
-			Expect(fresh.Annotations).NotTo(HaveKey(mirrorv1alpha1.RecollectAnnotation))
+			Expect(fresh.Annotations).To(HaveKey(mirrorv1alpha1.RecollectAnnotation))
 		})
 
 		It("drops a blocked additional image from the resolved state", func() {
@@ -3227,7 +3170,7 @@ var _ = Describe("Manager Coverage", func() {
 			Expect(err.Error()).To(ContainSubstring("list failed"))
 		})
 
-		It("processes a force-resync annotation: resets state, clears the annotation, and updates status", func() {
+		It("processes a force-resync annotation: resets state and records it as handled in its status entry", func() {
 			mt := &mirrorv1alpha1.MirrorTarget{
 				ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
 				Spec:       mirrorv1alpha1.MirrorTargetSpec{Registry: "reg.io", ImageSets: []string{testImageSetName}},
@@ -3254,7 +3197,14 @@ var _ = Describe("Manager Coverage", func() {
 
 			fresh := &mirrorv1alpha1.ImageSet{}
 			Expect(m.Client.Get(context.Background(), client.ObjectKey{Name: testImageSetName, Namespace: "default"}, fresh)).To(Succeed())
-			Expect(fresh.Annotations).NotTo(HaveKey(mirrorv1alpha1.ForceResyncAnnotation))
+			Expect(fresh.Annotations).To(HaveKeyWithValue(mirrorv1alpha1.ForceResyncAnnotation, "true"))
+			Expect(fresh.Status.TargetStatus("test")).NotTo(BeNil())
+			Expect(fresh.Status.TargetStatus("test").ForceResyncHandled).To(Equal("true"))
+
+			// Not acted on again on the next tick.
+			m.imageState["reg.io/img:v1"].State = stateMirrored
+			Expect(m.reconcile(context.Background())).To(Succeed())
+			Expect(m.imageState["reg.io/img:v1"].State).To(Equal(stateMirrored))
 		})
 
 		It("moves an unowned image into the pending-orphans snapshot", func() {
@@ -3714,7 +3664,7 @@ var _ = Describe("Manager Coverage", func() {
 			// is-c was removed from spec.imageSets: its ConfigMap belongs to
 			// the MirrorTarget controller's removal cleanup now (#131).
 			cm := &corev1.ConfigMap{}
-			err := m.Client.Get(context.TODO(), client.ObjectKey{Namespace: "default", Name: imagestate.ConfigMapName("is-c")}, cm)
+			err := m.Client.Get(context.TODO(), client.ObjectKey{Namespace: "default", Name: imagestate.ConfigMapName("test", "is-c")}, cm)
 			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "expected no state ConfigMap for removed ImageSet, got err=%v", err)
 
 			index, err := imagestate.LoadIndex(context.TODO(), m.Client, "default", "test")
@@ -3892,10 +3842,10 @@ var _ = Describe("Manager Coverage", func() {
 				ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
 				Spec:       mirrorv1alpha1.MirrorTargetSpec{ImageSets: []string{"is-a"}},
 			}
-			Expect(imagestate.Save(context.TODO(), m.Client, "default", "is-a", imagestate.ImageState{
+			Expect(imagestate.Save(context.TODO(), m.Client, "default", "test", "is-a", imagestate.ImageState{
 				"d1": {Source: "s1", State: statePending},
 			}, mt, scheme)).To(Succeed())
-			Expect(imagestate.Save(context.TODO(), m.Client, "default", "is-b", imagestate.ImageState{
+			Expect(imagestate.Save(context.TODO(), m.Client, "default", "test", "is-b", imagestate.ImageState{
 				"d2": {Source: "s2", State: statePending},
 			}, mt, scheme)).To(Succeed())
 
@@ -3911,15 +3861,100 @@ var _ = Describe("Manager Coverage", func() {
 			Expect(m.owners["d1"]).To(Equal([]string{"is-a"}))
 		})
 
+		It("adopts legacy per-ImageSet state only when it wrote it", func() {
+			mt := &mirrorv1alpha1.MirrorTarget{
+				ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default", UID: "uid-test"},
+				Spec:       mirrorv1alpha1.MirrorTargetSpec{Registry: "reg-a", ImageSets: []string{"is-own", "is-foreign"}},
+			}
+			other := &mirrorv1alpha1.MirrorTarget{
+				ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: "default", UID: "uid-other"},
+			}
+			// Both targets wrote is-own's legacy map; the last flush left one
+			// of the other registry's entries in it.
+			Expect(imagestate.SaveRaw(context.TODO(), m.Client, "default", imagestate.LegacyConfigMapName("is-own"), imagestate.ImageState{
+				"reg-a/own": {Source: "s1", State: stateMirrored},
+				"reg-b/own": {Source: "s1", State: stateMirrored},
+			}, mt, scheme)).To(Succeed())
+			Expect(imagestate.SaveRaw(context.TODO(), m.Client, "default", imagestate.LegacyConfigMapName("is-foreign"), imagestate.ImageState{
+				"reg-b/foreign": {Source: "s2", State: stateMirrored},
+			}, other, scheme)).To(Succeed())
+
+			imageSets := &mirrorv1alpha1.ImageSetList{Items: []mirrorv1alpha1.ImageSet{
+				{ObjectMeta: metav1.ObjectMeta{Name: "is-own", Namespace: "default"}},
+				{ObjectMeta: metav1.ObjectMeta{Name: "is-foreign", Namespace: "default"}},
+			}}
+
+			m.loadPartitionedState(context.TODO(), mt, imageSets)
+
+			Expect(m.imageState).To(HaveKey("reg-a/own"))
+			// Entries in another registry are not this target's: adopted,
+			// they would become orphans and be deleted from that registry.
+			Expect(m.imageState).NotTo(HaveKey("reg-b/own"))
+			// Adopting reg-b/foreign would orphan it on the next resolve and
+			// queue it for deletion from the other target's registry.
+			Expect(m.imageState).NotTo(HaveKey("reg-b/foreign"))
+			// The other MirrorTarget's legacy state is left for it to adopt.
+			_, err := imagestate.LoadByConfigMapName(context.TODO(), m.Client, "default", imagestate.LegacyConfigMapName("is-foreign"))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(m.Client.Get(context.TODO(), client.ObjectKey{Namespace: "default", Name: imagestate.LegacyConfigMapName("is-foreign")}, &corev1.ConfigMap{})).To(Succeed())
+		})
+
+		It("lets the oldest MirrorTarget adopt legacy state without a controller reference", func() {
+			mt := &mirrorv1alpha1.MirrorTarget{
+				ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
+				Spec:       mirrorv1alpha1.MirrorTargetSpec{ImageSets: []string{"is-a"}},
+			}
+			older := &mirrorv1alpha1.MirrorTarget{
+				ObjectMeta: metav1.ObjectMeta{Name: "aaa-older", Namespace: "default"},
+				Spec:       mirrorv1alpha1.MirrorTargetSpec{Registry: "reg", ImageSets: []string{"is-a"}},
+			}
+			Expect(m.Client.Create(context.TODO(), mt)).To(Succeed())
+			Expect(m.Client.Create(context.TODO(), older)).To(Succeed())
+			Expect(imagestate.SaveRaw(context.TODO(), m.Client, "default", imagestate.LegacyConfigMapName("is-a"), imagestate.ImageState{
+				"reg/d1": {Source: "s1", State: stateMirrored},
+			}, nil, nil)).To(Succeed())
+			imageSets := &mirrorv1alpha1.ImageSetList{Items: []mirrorv1alpha1.ImageSet{
+				{ObjectMeta: metav1.ObjectMeta{Name: "is-a", Namespace: "default"}},
+			}}
+
+			m.loadPartitionedState(context.TODO(), mt, imageSets)
+			Expect(m.imageState).NotTo(HaveKey("reg/d1"), "aaa-older is older (same timestamp, name first)")
+
+			m.TargetName = "aaa-older"
+			m.loadPartitionedState(context.TODO(), older, imageSets)
+			Expect(m.imageState).To(HaveKey("reg/d1"))
+		})
+
+		It("skips an ImageSet whose state ConfigMap cannot be read", func() {
+			c := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if key.Name == imagestate.ConfigMapName("test", "is-broken") {
+						return fmt.Errorf("boom")
+					}
+					return cl.Get(ctx, key, obj, opts...)
+				},
+			}).Build()
+			m.Client = c
+			mt := &mirrorv1alpha1.MirrorTarget{
+				ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
+				Spec:       mirrorv1alpha1.MirrorTargetSpec{ImageSets: []string{"is-broken"}},
+			}
+			imageSets := &mirrorv1alpha1.ImageSetList{Items: []mirrorv1alpha1.ImageSet{
+				{ObjectMeta: metav1.ObjectMeta{Name: "is-broken", Namespace: "default"}},
+			}}
+			m.loadPartitionedState(context.TODO(), mt, imageSets)
+			Expect(m.imageState).To(BeEmpty())
+		})
+
 		It("merges a destination shared by two ImageSets via mergeLoadedEntry", func() {
 			mt := &mirrorv1alpha1.MirrorTarget{
 				ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
 				Spec:       mirrorv1alpha1.MirrorTargetSpec{ImageSets: []string{"is-a", "is-b"}},
 			}
-			Expect(imagestate.Save(context.TODO(), m.Client, "default", "is-a", imagestate.ImageState{
+			Expect(imagestate.Save(context.TODO(), m.Client, "default", "test", "is-a", imagestate.ImageState{
 				"shared": {Source: "s", State: statePending, RetryCount: 1},
 			}, mt, scheme)).To(Succeed())
-			Expect(imagestate.Save(context.TODO(), m.Client, "default", "is-b", imagestate.ImageState{
+			Expect(imagestate.Save(context.TODO(), m.Client, "default", "test", "is-b", imagestate.ImageState{
 				"shared": {Source: "s", State: stateMirrored},
 			}, mt, scheme)).To(Succeed())
 
@@ -3939,7 +3974,7 @@ var _ = Describe("Manager Coverage", func() {
 				ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
 				Spec:       mirrorv1alpha1.MirrorTargetSpec{ImageSets: []string{"is-a"}},
 			}
-			Expect(imagestate.Save(context.TODO(), m.Client, "default", "is-a", imagestate.ImageState{
+			Expect(imagestate.Save(context.TODO(), m.Client, "default", "test", "is-a", imagestate.ImageState{
 				"d1":         {Source: "s1", State: statePending},
 				"nil-entry:": nil,
 			}, mt, scheme)).To(Succeed())
@@ -3995,7 +4030,7 @@ var _ = Describe("Manager Coverage", func() {
 				Spec:       mirrorv1alpha1.MirrorTargetSpec{ImageSets: []string{"is-a"}},
 			}
 			stored := map[string]string{mirrorv1alpha1.CatalogDigestAnnotationPrefix + "x": "stored"}
-			Expect(imagestate.SaveWithCatalogDigests(context.TODO(), m.Client, "default", "is-a", imagestate.ImageState{
+			Expect(imagestate.SaveWithCatalogDigests(context.TODO(), m.Client, "default", "test", "is-a", imagestate.ImageState{
 				"d1": {Source: "s1", State: statePending},
 			}, stored, mt, scheme)).To(Succeed())
 			imageSets := &mirrorv1alpha1.ImageSetList{Items: []mirrorv1alpha1.ImageSet{{
@@ -4013,7 +4048,7 @@ var _ = Describe("Manager Coverage", func() {
 				ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
 				Spec:       mirrorv1alpha1.MirrorTargetSpec{ImageSets: []string{"is-a"}},
 			}
-			Expect(imagestate.Save(context.TODO(), m.Client, "default", "is-a", imagestate.ImageState{
+			Expect(imagestate.Save(context.TODO(), m.Client, "default", "test", "is-a", imagestate.ImageState{
 				"d1": {Source: "s1", State: statePending},
 			}, mt, scheme)).To(Succeed())
 			imageSets := &mirrorv1alpha1.ImageSetList{Items: []mirrorv1alpha1.ImageSet{{
@@ -4051,13 +4086,13 @@ var _ = Describe("Manager Coverage", func() {
 
 			Expect(m.flushPartitionedState(context.TODO(), mt)).To(Succeed())
 
-			state, loaded, err := imagestate.LoadWithCatalogDigests(context.TODO(), m.Client, "default", "is-a")
+			state, loaded, err := imagestate.LoadWithCatalogDigests(context.TODO(), m.Client, "default", "test", "is-a")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(state).To(HaveKey("d1"))
 			Expect(loaded).To(Equal(digests))
 		})
 
-		It("resolveImageSet reflects the annotations it resolved against onto the ImageSet copy", func() {
+		It("resolveImageSet leaves trigger bookkeeping to the caller and never writes the ImageSet", func() {
 			mt := &mirrorv1alpha1.MirrorTarget{
 				ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
 				Spec:       mirrorv1alpha1.MirrorTargetSpec{Registry: "reg.example.com"},
@@ -4069,56 +4104,22 @@ var _ = Describe("Manager Coverage", func() {
 			}
 			_, _, _, err := m.resolveImageSet(context.TODO(), is, mt, imagestate.ImageState{})
 			Expect(err).NotTo(HaveOccurred())
-			Expect(is.Annotations).NotTo(HaveKey(mirrorv1alpha1.RecollectAnnotation))
+			Expect(is.Annotations).To(HaveKeyWithValue(mirrorv1alpha1.RecollectAnnotation, "1"))
+			err = m.Client.Get(context.TODO(), client.ObjectKey{Name: "is-anno", Namespace: "default"}, &mirrorv1alpha1.ImageSet{})
+			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the shared ImageSet is never written by resolve")
 		})
 
-		It("catalogDigestsOf keeps only catalog-digest annotations", func() {
-			Expect(catalogDigestsOf(map[string]string{
+		It("resolveCacheOf keeps only resolve-cache annotations", func() {
+			Expect(resolveCacheOf(map[string]string{
 				mirrorv1alpha1.CatalogDigestAnnotationPrefix + "x": "c",
 				mirrorv1alpha1.ReleaseDigestAnnotationPrefix + "y": "r",
-			})).To(Equal(map[string]string{mirrorv1alpha1.CatalogDigestAnnotationPrefix + "x": "c"}))
-		})
-	})
-
-	// ─── clearForceResyncAnnotation ──────────────────────────────────────
-
-	Context("clearForceResyncAnnotation", func() {
-		It("returns nil when the ImageSet no longer exists", func() {
-			is := &mirrorv1alpha1.ImageSet{ObjectMeta: metav1.ObjectMeta{Name: "gone", Namespace: "default"}}
-			Expect(m.clearForceResyncAnnotation(context.TODO(), is)).To(Succeed())
-		})
-
-		It("is a no-op when the annotation is not set", func() {
-			is := &mirrorv1alpha1.ImageSet{ObjectMeta: metav1.ObjectMeta{Name: testImageSetName, Namespace: "default"}}
-			Expect(m.Client.Create(context.TODO(), is)).To(Succeed())
-			Expect(m.clearForceResyncAnnotation(context.TODO(), is)).To(Succeed())
-		})
-
-		It("removes the ForceResyncAnnotation", func() {
-			is := &mirrorv1alpha1.ImageSet{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: testImageSetName, Namespace: "default",
-					Annotations: map[string]string{mirrorv1alpha1.ForceResyncAnnotation: "true"},
-				},
-			}
-			Expect(m.Client.Create(context.TODO(), is)).To(Succeed())
-			Expect(m.clearForceResyncAnnotation(context.TODO(), is)).To(Succeed())
-
-			fresh := &mirrorv1alpha1.ImageSet{}
-			Expect(m.Client.Get(context.TODO(), client.ObjectKey{Name: testImageSetName, Namespace: "default"}, fresh)).To(Succeed())
-			Expect(fresh.Annotations).NotTo(HaveKey(mirrorv1alpha1.ForceResyncAnnotation))
-		})
-
-		It("returns an error when the Get fails for a reason other than NotFound", func() {
-			m.Client = interceptor.NewClient(m.Client.(client.WithWatch), interceptor.Funcs{
-				Get: func(_ context.Context, _ client.WithWatch, _ client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
-					return fmt.Errorf("get failed")
-				},
-			})
-			is := &mirrorv1alpha1.ImageSet{ObjectMeta: metav1.ObjectMeta{Name: testImageSetName, Namespace: "default"}}
-
-			err := m.clearForceResyncAnnotation(context.TODO(), is)
-			Expect(err).To(HaveOccurred())
+				mirrorv1alpha1.GraphImageBuiltAnnotation:           "g",
+				mirrorv1alpha1.RecollectAnnotation:                 "1",
+			})).To(Equal(map[string]string{
+				mirrorv1alpha1.CatalogDigestAnnotationPrefix + "x": "c",
+				mirrorv1alpha1.ReleaseDigestAnnotationPrefix + "y": "r",
+				mirrorv1alpha1.GraphImageBuiltAnnotation:           "g",
+			}))
 		})
 	})
 

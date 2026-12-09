@@ -416,11 +416,11 @@ var _ = Describe("ResourceAPI Server", func() {
 			}
 
 			isOneCM := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: "is-one-images", Namespace: ns},
+				ObjectMeta: metav1.ObjectMeta{Name: imagestate.ConfigMapName(mtName, "is-one"), Namespace: ns},
 				BinaryData: map[string][]byte{"images.json.gz": gzipEncode(isOneState)},
 			}
 			isTwoCM := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: "is-two-images", Namespace: ns},
+				ObjectMeta: metav1.ObjectMeta{Name: imagestate.ConfigMapName(mtName, "is-two"), Namespace: ns},
 				BinaryData: map[string][]byte{"images.json.gz": gzipEncode(isTwoState)},
 			}
 

@@ -25,11 +25,11 @@ func TestAggregateImageSetStatus(t *testing.T) {
 	}
 	isA := &mirrorv1alpha1.ImageSet{
 		ObjectMeta: metav1.ObjectMeta{Name: "is-a", Namespace: "oc-mirror-system"},
-		Status:     mirrorv1alpha1.ImageSetStatus{TotalImages: 100, MirroredImages: 60, PendingImages: 30, FailedImages: 10},
+		Status:     mirrorv1alpha1.ImageSetStatus{Targets: []mirrorv1alpha1.ImageSetTargetStatus{{MirrorTarget: "quay-internal", TotalImages: 100, MirroredImages: 60, PendingImages: 30, FailedImages: 10}}},
 	}
 	isB := &mirrorv1alpha1.ImageSet{
 		ObjectMeta: metav1.ObjectMeta{Name: "is-b", Namespace: "oc-mirror-system"},
-		Status:     mirrorv1alpha1.ImageSetStatus{TotalImages: 50, MirroredImages: 50, PendingImages: 0, FailedImages: 0},
+		Status:     mirrorv1alpha1.ImageSetStatus{Targets: []mirrorv1alpha1.ImageSetTargetStatus{{MirrorTarget: "quay-internal", TotalImages: 50, MirroredImages: 50, PendingImages: 0, FailedImages: 0}}},
 	}
 
 	c := fake.NewClientBuilder().WithScheme(scheme).

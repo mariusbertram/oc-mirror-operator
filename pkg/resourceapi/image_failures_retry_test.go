@@ -34,7 +34,7 @@ func TestImageFailures_ReportsNextRetry(t *testing.T) {
 		"reg.io/backoff:v1": {Source: "s1", State: "Failed", RetryCount: 2, NextRetryAt: &next},
 		"reg.io/pending:v1": {Source: "s2", State: "Pending"},
 	}
-	if err := imagestate.Save(context.Background(), c, "ns", "is", state, nil, nil); err != nil {
+	if err := imagestate.Save(context.Background(), c, "ns", "mt", "is", state, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 

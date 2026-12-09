@@ -188,15 +188,20 @@ var _ = Describe("catalogProxyEnvVars", func() {
 
 var _ = Describe("JobName", func() {
 	It("produces a deterministic name", func() {
-		a := JobName("my-is", "quay.io/catalog:v1")
-		b := JobName("my-is", "quay.io/catalog:v1")
+		a := JobName("mt", "my-is", "quay.io/catalog:v1")
+		b := JobName("mt", "my-is", "quay.io/catalog:v1")
 		Expect(a).To(Equal(b))
 	})
 
 	It("produces different names for different inputs", func() {
-		a := JobName("is-a", "quay.io/catalog:v1")
-		b := JobName("is-b", "quay.io/catalog:v1")
+		a := JobName("mt", "is-a", "quay.io/catalog:v1")
+		b := JobName("mt", "is-b", "quay.io/catalog:v1")
 		Expect(a).NotTo(Equal(b))
+	})
+
+	It("produces different names per MirrorTarget of the same ImageSet", func() {
+		// Each MirrorTarget builds the catalog for its own registry.
+		Expect(JobName("mt-a", "is", "quay.io/catalog:v1")).NotTo(Equal(JobName("mt-b", "is", "quay.io/catalog:v1")))
 	})
 })
 
@@ -608,7 +613,7 @@ var _ = Describe("EnsureCatalogBuildJob", func() {
 		err := mgr.EnsureCatalogBuildJob(ctx, c, is, mt, "quay.io/catalog:v1", "quay.io/catalog:v1", "mirror/catalog:v1", nil)
 		Expect(err).NotTo(HaveOccurred())
 
-		name := JobName(is.Name, "quay.io/catalog:v1")
+		name := JobName(mt.Name, is.Name, "quay.io/catalog:v1")
 		job := &batchv1.Job{}
 		Expect(c.Get(ctx, client.ObjectKey{Name: name, Namespace: "test-ns"}, job)).To(Succeed())
 		Expect(job.Name).To(Equal(name))
@@ -633,7 +638,7 @@ var _ = Describe("EnsureCatalogBuildJob", func() {
 		err := mgr.EnsureCatalogBuildJob(ctx, c, is, mt, "quay.io/catalog:v1", "quay.io/catalog:v1", "mirror/catalog:v1", p)
 		Expect(err).NotTo(HaveOccurred())
 
-		name := JobName(is.Name, "quay.io/catalog:v1")
+		name := JobName(mt.Name, is.Name, "quay.io/catalog:v1")
 		job := &batchv1.Job{}
 		Expect(c.Get(ctx, client.ObjectKey{Name: name, Namespace: "test-ns"}, job)).To(Succeed())
 		envMap := envToMap(job.Spec.Template.Spec.Containers[0].Env)

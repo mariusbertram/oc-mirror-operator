@@ -59,7 +59,7 @@ func TestOwnerMeta_FlushAndLoadRoundTrip(t *testing.T) {
 	}
 
 	for isName, sig := range map[string]string{"is-a": "sigA", "is-b": "sigB"} {
-		st, err := imagestate.Load(ctx, m.Client, "default", isName)
+		st, err := imagestate.Load(ctx, m.Client, "default", "test", isName)
 		if err != nil {
 			t.Fatal(err)
 		}

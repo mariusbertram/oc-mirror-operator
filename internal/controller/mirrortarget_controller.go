@@ -941,7 +941,7 @@ func (r *MirrorTargetReconciler) partitionAndCreateCleanupJob(
 ) (created bool, err error) {
 	l := log.FromContext(ctx)
 
-	isState, err := imagestate.Load(ctx, r.Client, mt.Namespace, isName)
+	isState, err := imagestate.Load(ctx, r.Client, mt.Namespace, mt.Name, isName)
 	if err != nil {
 		return false, fmt.Errorf("failed to load state for removed imageset %s: %w", isName, err)
 	}
@@ -999,7 +999,7 @@ func (r *MirrorTargetReconciler) partitionAndCreateCleanupJob(
 			l.Error(err, "Failed to update shared image index after removing ImageSet", "imageset", isName)
 		}
 	}
-	stateCMErr := r.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: imagestate.ConfigMapName(isName), Namespace: mt.Namespace}})
+	stateCMErr := r.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: imagestate.ConfigMapName(mt.Name, isName), Namespace: mt.Namespace}})
 	if stateCMErr != nil && !errors.IsNotFound(stateCMErr) {
 		l.Error(stateCMErr, "Failed to delete state ConfigMap for removed ImageSet", "imageset", isName)
 	}
@@ -1045,16 +1045,16 @@ func repoAndDigest(dest string) (repo, digest string) {
 	return dest, ""
 }
 
-// liveDestinations returns the images referenced by the state ConfigMap of
-// every ImageSet in mt.Spec.ImageSets other than exclude, i.e. the images
-// the MirrorTarget still needs.
+// liveDestinations returns the images referenced by this MirrorTarget's state
+// ConfigMap of every ImageSet in mt.Spec.ImageSets other than exclude, i.e.
+// the images the MirrorTarget still needs.
 func (r *MirrorTargetReconciler) liveDestinations(ctx context.Context, mt *mirrorv1alpha1.MirrorTarget, exclude string) (liveImages, error) {
 	live := liveImages{dests: map[string]bool{}, digests: map[string]bool{}}
 	for _, name := range mt.Spec.ImageSets {
 		if name == exclude {
 			continue
 		}
-		state, err := imagestate.Load(ctx, r.Client, mt.Namespace, name)
+		state, err := imagestate.Load(ctx, r.Client, mt.Namespace, mt.Name, name)
 		if err != nil {
 			return liveImages{}, fmt.Errorf("failed to load state for imageset %s: %w", name, err)
 		}
@@ -1447,12 +1447,19 @@ var imageSetCountsChanged = predicate.Funcs{
 		if !okOld || !okNew {
 			return true
 		}
-		o, n := oldIS.Status, newIS.Status
-		return o.TotalImages != n.TotalImages ||
-			o.MirroredImages != n.MirroredImages ||
-			o.PendingImages != n.PendingImages ||
-			o.FailedImages != n.FailedImages
+		// Each MirrorTarget reads its own entry of status.targets.
+		return !slices.Equal(targetCounts(oldIS), targetCounts(newIS))
 	},
+}
+
+// targetCounts lists each status.targets entry's MirrorTarget and image
+// counts, for change detection.
+func targetCounts(is *mirrorv1alpha1.ImageSet) []string {
+	out := make([]string, 0, len(is.Status.Targets))
+	for _, ts := range is.Status.Targets {
+		out = append(out, fmt.Sprintf("%s/%d/%d/%d/%d", ts.MirrorTarget, ts.TotalImages, ts.MirroredImages, ts.PendingImages, ts.FailedImages))
+	}
+	return out
 }
 
 // mirrorTargetsForImageSet returns reconcile requests for every MirrorTarget
@@ -1520,14 +1527,16 @@ func (r *MirrorTargetReconciler) aggregateImageSetStatus(ctx context.Context, mt
 			})
 			continue
 		}
-		summaries = append(summaries, mirrorv1alpha1.ImageSetStatusSummary{
-			Name:     name,
-			Found:    true,
-			Total:    is.Status.TotalImages,
-			Mirrored: is.Status.MirroredImages,
-			Pending:  is.Status.PendingImages,
-			Failed:   is.Status.FailedImages,
-		})
+		// Only this MirrorTarget's own entry: other MirrorTargets may mirror
+		// the same ImageSet into their registries.
+		summary := mirrorv1alpha1.ImageSetStatusSummary{Name: name, Found: true}
+		if ts := is.Status.TargetStatus(mt.Name); ts != nil {
+			summary.Total = ts.TotalImages
+			summary.Mirrored = ts.MirroredImages
+			summary.Pending = ts.PendingImages
+			summary.Failed = ts.FailedImages
+		}
+		summaries = append(summaries, summary)
 	}
 
 	mt.Status.ImageSetStatuses = summaries
@@ -1547,8 +1556,8 @@ func (r *MirrorTargetReconciler) aggregateImageSetStatus(ctx context.Context, mt
 	// before the Manager has written any state.
 	merged := make(imagestate.ImageState)
 	anyState := false
-	for _, isName := range mt.Spec.ImageSets {
-		state, err := imagestate.Load(ctx, r.Client, mt.Namespace, isName)
+	for _, isName := range names {
+		state, err := imagestate.Load(ctx, r.Client, mt.Namespace, mt.Name, isName)
 		if err != nil {
 			continue
 		}

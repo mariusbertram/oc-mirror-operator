@@ -23,6 +23,7 @@ limitations under the License.
 package e2e
 
 import (
+	"encoding/json"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -31,6 +32,8 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	mirrorv1alpha1 "github.com/mariusbertram/oc-mirror-operator/api/v1alpha1"
+	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/imagestate"
 	"github.com/mariusbertram/oc-mirror-operator/test/utils"
 )
 
@@ -72,7 +75,7 @@ var _ = Describe("Cincinnati Graph-Data Image E2E", Ordered, Label("cluster"), f
 	})
 
 	Context("platform.graph builds and pushes the OSUS graph-data image", func() {
-		It("should set the graph-image-built-at annotation once the image is pushed", func() {
+		It("should record the graph-image-built-at time once the image is pushed", func() {
 			By("creating the MirrorTarget")
 			mtYAML := fmt.Sprintf(`
 apiVersion: mirror.openshift.io/v1alpha1
@@ -108,15 +111,23 @@ spec:
 			_, err = utils.Run(cmd)
 			Expect(err).NotTo(HaveOccurred(), "Failed to create ImageSet")
 
-			By("verifying the mirror.openshift.io/graph-image-built-at annotation appears within 5 minutes")
+			By("verifying the graph-image-built-at time is recorded within 5 minutes")
+			// The resolve cache, the graph build time included, is kept per
+			// (MirrorTarget, ImageSet) pair in the annotations of the pair's
+			// image-state ConfigMap, not on the shared ImageSet.
+			cmName := imagestate.ConfigMapName(targetName, imageSetName)
 			Eventually(func(g Gomega) {
-				cmd := exec.Command("kubectl", "get", "imageset", imageSetName,
+				cmd := exec.Command("kubectl", "get", "configmap", cmName,
 					"-n", ns,
-					"-o", `jsonpath={.metadata.annotations.mirror\.openshift\.io/graph-image-built-at}`)
+					"-o", `jsonpath={.metadata.annotations.mirror\.openshift\.io/resolved-catalog-digests}`)
 				output, err := utils.Run(cmd)
 				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(strings.TrimSpace(output)).NotTo(BeEmpty(),
-					"graph-image-built-at annotation not set yet — graph image build/push likely failed or is still running")
+				cache := map[string]string{}
+				if strings.TrimSpace(output) != "" {
+					g.Expect(json.Unmarshal([]byte(output), &cache)).To(Succeed())
+				}
+				g.Expect(cache[mirrorv1alpha1.GraphImageBuiltAnnotation]).NotTo(BeEmpty(),
+					"graph-image-built-at not recorded yet — graph image build/push likely failed or is still running")
 			}, 5*time.Minute, 10*time.Second).Should(Succeed(), func() string {
 				return graphDiagnosticDump(ns, imageSetName)
 			})

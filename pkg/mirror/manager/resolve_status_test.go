@@ -48,14 +48,23 @@ func TestReconcile_RecordsResolveInStatus(t *testing.T) {
 	if err := m.Client.Get(ctx, key, got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Status.ObservedGeneration != got.Generation {
-		t.Errorf("ObservedGeneration = %d, want %d (the resolve was not recorded)", got.Status.ObservedGeneration, got.Generation)
+	ts := got.Status.TargetStatus("test")
+	if ts == nil {
+		t.Fatalf("no status entry for MirrorTarget test: %+v", got.Status)
 	}
-	if got.Status.LastSuccessfulPollTime == nil {
+	if ts.ObservedGeneration != got.Generation {
+		t.Errorf("ObservedGeneration = %d, want %d (the resolve was not recorded)", ts.ObservedGeneration, got.Generation)
+	}
+	if ts.LastSuccessfulPollTime == nil {
 		t.Error("expected LastSuccessfulPollTime to be set by the resolve")
 	}
-	ready := apimeta.FindStatusCondition(got.Status.Conditions, conditionReady)
-	if ready == nil || ready.Reason == "Unbound" || ready.ObservedGeneration != got.Generation {
+	ready := apimeta.FindStatusCondition(ts.Conditions, conditionReady)
+	if ready == nil || ready.ObservedGeneration != got.Generation {
 		t.Errorf("Ready = %+v, want the manager's condition for generation %d", ready, got.Generation)
+	}
+	// The top-level status is the ImageSet controller's; the manager leaves
+	// it alone.
+	if c := apimeta.FindStatusCondition(got.Status.Conditions, conditionReady); c == nil || c.Reason != "Unbound" {
+		t.Errorf("top-level Ready = %+v, want it untouched", c)
 	}
 }

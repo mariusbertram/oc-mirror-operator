@@ -663,7 +663,7 @@ func (s *Server) handleImageFailures(w http.ResponseWriter, r *http.Request) {
 	// Each ImageSet owns its own state ConfigMap; load them individually
 	// rather than a consolidated per-target blob.
 	for _, isName := range mt.Spec.ImageSets {
-		state, err := imagestate.Load(r.Context(), c, mt.Namespace, isName)
+		state, err := imagestate.Load(r.Context(), c, mt.Namespace, mt.Name, isName)
 		if err != nil {
 			if apierrors.IsForbidden(err) {
 				http.Error(w, "forbidden: insufficient permissions", http.StatusForbidden)
@@ -757,7 +757,7 @@ func (s *Server) handleTargetProgress(w http.ResponseWriter, r *http.Request) {
 	var oldestCreated *time.Time
 	for _, isName := range mt.Spec.ImageSets {
 		isp := ImageSetProgress{Name: isName}
-		state, err := imagestate.Load(r.Context(), c, mt.Namespace, isName)
+		state, err := imagestate.Load(r.Context(), c, mt.Namespace, mt.Name, isName)
 		if err != nil {
 			http.Error(w, fmt.Sprintf("Failed to load image state for imageset %s: %v", isName, err), http.StatusInternalServerError)
 			return
@@ -765,7 +765,7 @@ func (s *Server) handleTargetProgress(w http.ResponseWriter, r *http.Request) {
 		isp.Total, isp.Mirrored, isp.Pending, isp.Failed = imagestate.Counts(state)
 
 		cm := &corev1.ConfigMap{}
-		if err := c.Get(r.Context(), client.ObjectKey{Name: imagestate.ConfigMapName(isName), Namespace: mt.Namespace}, cm); err == nil {
+		if err := c.Get(r.Context(), client.ObjectKey{Name: imagestate.ConfigMapName(mt.Name, isName), Namespace: mt.Namespace}, cm); err == nil {
 			created := cm.CreationTimestamp.Time
 			if !created.IsZero() && (oldestCreated == nil || created.Before(*oldestCreated)) {
 				oldestCreated = &created

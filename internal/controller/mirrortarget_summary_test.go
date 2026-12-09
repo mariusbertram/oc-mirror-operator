@@ -26,11 +26,11 @@ func newSummaryTestReconciler(t *testing.T, summary *imagestate.Summary) (*Mirro
 	// Per-ImageSet counters double-count a shared image: 3 + 2 = 5.
 	isA := &mirrorv1alpha1.ImageSet{
 		ObjectMeta: metav1.ObjectMeta{Name: "is-a", Namespace: "ns"},
-		Status:     mirrorv1alpha1.ImageSetStatus{TotalImages: 3, MirroredImages: 3},
+		Status:     mirrorv1alpha1.ImageSetStatus{Targets: []mirrorv1alpha1.ImageSetTargetStatus{{MirrorTarget: "mt", TotalImages: 3, MirroredImages: 3}}},
 	}
 	isB := &mirrorv1alpha1.ImageSet{
 		ObjectMeta: metav1.ObjectMeta{Name: "is-b", Namespace: "ns"},
-		Status:     mirrorv1alpha1.ImageSetStatus{TotalImages: 2, MirroredImages: 2},
+		Status:     mirrorv1alpha1.ImageSetStatus{Targets: []mirrorv1alpha1.ImageSetTargetStatus{{MirrorTarget: "mt", TotalImages: 2, MirroredImages: 2}}},
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(mt, isA, isB).Build()
 	if summary != nil {
@@ -74,13 +74,13 @@ func TestAggregateImageSetStatus_IgnoresSummaryForOtherImageSets(t *testing.T) {
 func TestImageSetCountsChangedPredicate(t *testing.T) {
 	base := &mirrorv1alpha1.ImageSet{
 		ObjectMeta: metav1.ObjectMeta{Name: "is", Namespace: "ns"},
-		Status:     mirrorv1alpha1.ImageSetStatus{TotalImages: 2, MirroredImages: 1, PendingImages: 1},
+		Status:     mirrorv1alpha1.ImageSetStatus{Targets: []mirrorv1alpha1.ImageSetTargetStatus{{MirrorTarget: "mt", TotalImages: 2, MirroredImages: 1, PendingImages: 1}}},
 	}
 	annotated := base.DeepCopy()
 	annotated.Annotations = map[string]string{"x": "y"}
 	annotated.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionTrue}}
 	progressed := base.DeepCopy()
-	progressed.Status.MirroredImages, progressed.Status.PendingImages = 2, 0
+	progressed.Status.Targets[0].MirroredImages, progressed.Status.Targets[0].PendingImages = 2, 0
 
 	tests := []struct {
 		name string

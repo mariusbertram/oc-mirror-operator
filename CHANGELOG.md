@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- An ImageSet listed by several MirrorTargets is mirrored into each target's
+  registry independently. Before, the targets shared one state ConfigMap and
+  the ImageSet status, so the second MirrorTarget took over the first one's
+  destinations and status.
+
+### Changed
+- Image state is kept per (MirrorTarget, ImageSet) pair; the old
+  `<imageset>-images` ConfigMap is adopted and removed on the manager's first
+  start.
+- `ImageSet.status.targets[]` holds one entry per MirrorTarget; the top-level
+  status summarises them.
+- Catalog build Jobs are per MirrorTarget (each catalog is rebuilt once after
+  the upgrade). `recollect`/`force-resync` are removed only after every
+  MirrorTarget handled them.
+
 ## [v0.1.13] - 2026-11-26
 
 ### Added
