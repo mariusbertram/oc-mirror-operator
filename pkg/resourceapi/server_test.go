@@ -1161,6 +1161,30 @@ var _ = Describe("ResourceAPI Server", func() {
 			Expect(getRR.Body.String()).NotTo(ContainSubstring("bitnami"))
 		})
 
+		It("round-trips paths on version edits, rejects malformed paths and allows clearing", func() {
+			url := fmt.Sprintf("/api/v1/imagesets/%s/helm-is/helm", ns)
+			save := func(version, paths string, status int) {
+				body := fmt.Sprintf(`{"repositories":[{"name":"repo","charts":[{"name":"chart","version":%q,"imagePaths":%s}]}]}`, version, paths)
+				rr := httptest.NewRecorder()
+				helmRouter.ServeHTTP(rr, writeRequest("PATCH", url, bytes.NewBufferString(body)))
+				Expect(rr.Code).To(Equal(status))
+			}
+			load := func() string {
+				rr := httptest.NewRecorder()
+				helmRouter.ServeHTTP(rr, httptest.NewRequest("GET", url, nil))
+				Expect(rr.Code).To(Equal(http.StatusOK))
+				return rr.Body.String()
+			}
+			for _, version := range []string{"1", "2"} {
+				save(version, `["{.spec.workers[*].image}"]`, http.StatusNoContent)
+				Expect(load()).To(ContainSubstring("{.spec.workers[*].image}"))
+			}
+			save("3", `["{.spec.workers[}"]`, http.StatusBadRequest)
+			Expect(load()).To(ContainSubstring("{.spec.workers[*].image}"))
+			save("3", "[]", http.StatusNoContent)
+			Expect(load()).NotTo(ContainSubstring("imagePaths"))
+		})
+
 		It("returns 400 for invalid JSON body on PATCH", func() {
 			url := fmt.Sprintf("/api/v1/imagesets/%s/helm-is/helm", ns)
 			req := writeRequest("PATCH", url, bytes.NewBufferString("{invalid json"))
@@ -1485,6 +1509,25 @@ var _ = Describe("ResourceAPI Server", func() {
 			rr := httptest.NewRecorder()
 			settingsRouter.ServeHTTP(rr, req)
 			Expect(rr.Code).To(Equal(http.StatusNotFound))
+		})
+
+		It("preserves architecture selection on independent edits and resets it to all", func() {
+			url := fmt.Sprintf("/api/v1/imagesets/%s/settings-is/settings", ns)
+			patch := func(body string) {
+				rr := httptest.NewRecorder()
+				settingsRouter.ServeHTTP(rr, writeRequest("PATCH", url, bytes.NewBufferString(body)))
+				Expect(rr.Code).To(Equal(http.StatusNoContent))
+			}
+			read := func() string {
+				rr := httptest.NewRecorder()
+				settingsRouter.ServeHTTP(rr, httptest.NewRequest("GET", url, nil))
+				return rr.Body.String()
+			}
+			patch(`{"architectures":["amd64","arm64"],"skipMissingArchitectures":true}`)
+			patch(`{"requireSignedImages":true}`)
+			Expect(read()).To(MatchJSON(`{"architectures":["amd64","arm64"],"skipMissingArchitectures":true,"requireSignedImages":true}`))
+			patch(`{"architectures":[],"skipMissingArchitectures":false}`)
+			Expect(read()).To(MatchJSON(`{"skipMissingArchitectures":false,"requireSignedImages":true}`))
 		})
 
 		It("updates requireSignedImages", func() {

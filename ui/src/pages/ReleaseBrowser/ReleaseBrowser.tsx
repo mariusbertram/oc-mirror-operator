@@ -200,7 +200,7 @@ export const ReleaseBrowser: React.FC = () => {
             onChange={(_e, checked) => { setKubeVirtContainer(checked); setDirty(true); }}
           />
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <label style={{ fontSize: 13 }} htmlFor="arch-input">Architectures:</label>
+            <label style={{ fontSize: 13 }} htmlFor="arch-input">Release payload architectures:</label>
             <TextInput
               id="arch-input"
               value={architectures}

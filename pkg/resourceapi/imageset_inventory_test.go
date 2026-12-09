@@ -20,6 +20,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
+const pendingSetName = "pending"
+
 func TestImageSetInventoryAndDetach(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := mirrorv1alpha1.AddToScheme(scheme); err != nil {
@@ -34,14 +36,14 @@ func TestImageSetInventoryAndDetach(t *testing.T) {
 			Spec:       mirrorv1alpha1.MirrorTargetSpec{Registry: "registry.example/mirror", ImageSets: refs},
 		}
 	}
-	first := target("owned", "first", "shared", "pending")
+	first := target("owned", "first", "shared", pendingSetName)
 	first.Status.ImageSetStatuses = []mirrorv1alpha1.ImageSetStatusSummary{
 		{Name: "shared", Found: true, Total: 8, Mirrored: 8},
 		{Name: "stale", Found: true},
 	}
 	second := target("owned", "second", "shared")
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(first, second, target("other", "first", "shared"),
-		set("owned", "shared"), set("owned", "pending"), set("owned", "unbound"), set("other", "shared")).Build()
+		set("owned", "shared"), set("owned", pendingSetName), set("owned", "unbound"), set("other", "shared")).Build()
 	s := NewServerForTest(c, "owned")
 	router := mux.NewRouter()
 	s.RegisterAPIRoutes(router)
@@ -60,15 +62,7 @@ func TestImageSetInventoryAndDetach(t *testing.T) {
 	}
 
 	rr := run(http.MethodGet, "/api/v1/imagesets", "")
-	var rows []imageSetInventoryRow
-	if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &rows) != nil || len(rows) != 4 {
-		t.Fatalf("unexpected inventory: %d %s", rr.Code, rr.Body.String())
-	}
-	if rows[0].Name != "pending" || !rows[0].AwaitingReconcile || !rows[0].Found ||
-		rows[1].Name != "shared" || rows[1].TargetName != "first" || rows[1].Mirrored != 8 ||
-		rows[2].TargetName != "second" || rows[3].Name != "unbound" || rows[3].TargetName != "" {
-		t.Fatalf("incorrect inventory: %+v", rows)
-	}
+	checkInventoryRows(t, rr)
 
 	const path = "/api/v1/targets/owned/first/imagesets/shared/detach"
 	for _, token := range []string{"", "no-caller-client"} {
@@ -114,12 +108,38 @@ func TestImageSetInventoryAndDetach(t *testing.T) {
 		t.Fatalf("detach retry should be idempotent: %d (%d updates)", rr.Code, updates)
 	}
 
+	checkDetachedObjects(t, c, first, second)
+
+	rr = run(http.MethodGet, "/api/v1/targets/first", "")
+	var detail TargetDetail
+	if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &detail) != nil || len(detail.ImageSets) != 2 ||
+		detail.ImageSets[0].Name != pendingSetName || !detail.ImageSets[0].AwaitingReconcile ||
+		detail.ImageSets[1].Name != "concurrent-edit" {
+		t.Fatalf("target detail should follow desired refs, not stale statuses: %d %s", rr.Code, rr.Body.String())
+	}
+}
+
+func checkInventoryRows(t *testing.T, rr *httptest.ResponseRecorder) {
+	t.Helper()
+	var rows []imageSetInventoryRow
+	if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &rows) != nil || len(rows) != 4 {
+		t.Fatalf("unexpected inventory: %d %s", rr.Code, rr.Body.String())
+	}
+	if rows[0].Name != pendingSetName || !rows[0].AwaitingReconcile || !rows[0].Found ||
+		rows[1].Name != "shared" || rows[1].TargetName != "first" || rows[1].Mirrored != 8 ||
+		rows[2].TargetName != "second" || rows[3].Name != "unbound" || rows[3].TargetName != "" {
+		t.Fatalf("incorrect inventory: %+v", rows)
+	}
+}
+
+func checkDetachedObjects(t *testing.T, c client.Client, first, second *mirrorv1alpha1.MirrorTarget) {
+	t.Helper()
 	ctx := context.Background()
 	stored := &mirrorv1alpha1.MirrorTarget{}
 	if err := c.Get(ctx, client.ObjectKeyFromObject(first), stored); err != nil {
 		t.Fatal(err)
 	}
-	if refs := stored.Spec.ImageSets; len(refs) != 2 || refs[0] != "pending" || refs[1] != "concurrent-edit" {
+	if refs := stored.Spec.ImageSets; len(refs) != 2 || refs[0] != pendingSetName || refs[1] != "concurrent-edit" {
 		t.Fatalf("detach did not preserve the other references: %v", refs)
 	}
 	if err := c.Get(ctx, client.ObjectKeyFromObject(second), stored); err != nil {
@@ -130,13 +150,5 @@ func TestImageSetInventoryAndDetach(t *testing.T) {
 	}
 	if err := c.Get(ctx, client.ObjectKey{Namespace: "owned", Name: "shared"}, &mirrorv1alpha1.ImageSet{}); err != nil {
 		t.Fatalf("detach removed the ImageSet: %v", err)
-	}
-
-	rr = run(http.MethodGet, "/api/v1/targets/first", "")
-	var detail TargetDetail
-	if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &detail) != nil || len(detail.ImageSets) != 2 ||
-		detail.ImageSets[0].Name != "pending" || !detail.ImageSets[0].AwaitingReconcile ||
-		detail.ImageSets[1].Name != "concurrent-edit" {
-		t.Fatalf("target detail should follow desired refs, not stale statuses: %d %s", rr.Code, rr.Body.String())
 	}
 }
