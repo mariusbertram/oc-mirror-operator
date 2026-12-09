@@ -819,7 +819,11 @@ func mergeIntoStateWithSig(dst imagestate.ImageState, images []mirror.TargetImag
 			// carried over as Mirrored — otherwise the registry keeps serving
 			// outdated chart content forever.
 			sigChanged := origin == imagestate.OriginHelmChart && existing.EntrySig != "" && existing.EntrySig != sig
-			if existing.State == "Mirrored" && !sigChanged {
+			// Likewise a different source at the same destination (e.g. an
+			// additional image re-pinned to another digest behind a fixed
+			// targetRepo/targetTag, #298): the destination still holds the
+			// old content, so the entry starts over as Pending.
+			if existing.State == "Mirrored" && !sigChanged && !sourceReplaced(existing, entry) {
 				entry.State = existing.State
 				entry.RetryCount = existing.RetryCount
 				entry.LastError = existing.LastError
@@ -997,6 +1001,46 @@ func cloneImageState(s imagestate.ImageState) imagestate.ImageState {
 	return out
 }
 
+// sourceReplaced reports whether next names different content than prev for
+// the same destination. Digest-pinned sources are compared by digest, so
+// another spelling of the same image (repo:tag@digest vs repo@digest, a
+// mirror of the same repository) is not a replacement; any other source is
+// compared as written. An empty source (not recorded) never counts.
+func sourceReplaced(prev, next *imagestate.ImageEntry) bool {
+	if prev == nil || next == nil || prev.Source == "" || next.Source == "" {
+		return false
+	}
+	return sourceIdentity(prev.Source) != sourceIdentity(next.Source)
+}
+
+// sourceIdentity is the digest of a digest-pinned reference, else the
+// reference itself.
+func sourceIdentity(ref string) string {
+	if d := extractDigest(ref); d != "" {
+		return d
+	}
+	return ref
+}
+
+// resetLifecycle clears everything entry recorded about copying its previous
+// source — state, retries, verification, drift baseline and architecture
+// reconcile — and sets its state to state (Pending for a fresh resolve).
+func resetLifecycle(entry *imagestate.ImageEntry, state string) {
+	if state == "" {
+		state = "Pending"
+	}
+	entry.State = state
+	entry.RetryCount = 0
+	entry.LastError = ""
+	entry.PermanentlyFailed = false
+	entry.NextRetryAt = nil
+	entry.SignatureVerified = false
+	entry.SourceDigest = ""
+	entry.Architectures = nil
+	entry.ArchRetryCount = 0
+	entry.ArchNextRetryAt = nil
+}
+
 // mergeWorkerUpdates applies any State/RetryCount/LastError changes that
 // happened in `live` (the in-memory map mutated by worker callbacks during
 // the resolve unlock window) into `resolved` (the freshly-resolved state).
@@ -1005,8 +1049,8 @@ func cloneImageState(s imagestate.ImageState) imagestate.ImageState {
 //   - Only destinations present in `resolved` are updated. Destinations
 //     that no longer exist in `resolved` are dropped (resolution is the
 //     authoritative spec view).
-//   - For destinations in both, fields where `live` carries newer worker
-//     observations override `resolved`'s defaults: if `live` is "Mirrored"
+//   - For destinations in both with the same source, fields where `live`
+//     carries newer worker observations override `resolved`'s defaults: if `live` is "Mirrored"
 //     or "Failed" we adopt that state + retryCount + lastError. We do not
 //     downgrade Mirrored/Failed back to Pending from `live`.
 //
@@ -1022,6 +1066,11 @@ func mergeWorkerUpdates(resolved, live imagestate.ImageState) imagestate.ImageSt
 		}
 		lEntry, ok := live[dest]
 		if !ok || lEntry == nil {
+			continue
+		}
+		// A worker result for the source this resolve replaced says nothing
+		// about the new one (#298).
+		if sourceReplaced(lEntry, rEntry) {
 			continue
 		}
 		if lEntry.State == "Mirrored" || lEntry.State == "Failed" {
@@ -1278,7 +1327,8 @@ func removeOwner(owners map[string][]string, dest, isName string) bool {
 //
 // Lifecycle fields of existing entries (State, RetryCount, LastError,
 // PermanentlyFailed, SourceDigest, SignatureVerified) are preserved — they
-// describe the one underlying mirrored image. Source is always refreshed.
+// describe the one underlying mirrored image — unless the source changed, in
+// which case they are reset (see resetLifecycle). Source is always refreshed.
 // The per-spec metadata (Origin, EntrySig, OriginRef, IsBundleImage) is
 // refreshed too when isName is the destination's only owner: after a spec
 // edit changes an entry's signature, a stale EntrySig would make the next
@@ -1298,6 +1348,14 @@ func mergeResolvedIntoConsolidated(state imagestate.ImageState, owners map[strin
 			continue
 		}
 		if existing, ok := state[dest]; ok {
+			// The destination is to hold different content now (#298):
+			// what was mirrored, retried or verified was the old source.
+			// Only for a destination isName owns alone: ImageSets that
+			// disagree about a shared destination would otherwise restart
+			// its copy on each other's every resolve.
+			if sourceReplaced(existing, newEntry) && onlyOwner(owners, dest, isName) {
+				resetLifecycle(existing, newEntry.State)
+			}
 			existing.Source = newEntry.Source
 			if onlyOwner(owners, dest, isName) {
 				existing.Origin = newEntry.Origin

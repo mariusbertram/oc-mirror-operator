@@ -560,6 +560,13 @@ func TestRunBatch_ArchitectureReconcile(t *testing.T) {
 			t.Errorf("%s report = %+v", d, r)
 		}
 	}
+	// Every report names the source it is for, so the manager can drop a
+	// result for a source the destination no longer has (#298).
+	for d, src := range map[string]string{"reg/backfill": "src/backfill", "reg/prune": "src/prune", "reg/plain": "src/plain"} {
+		if r := reports[d]; r.Source != src {
+			t.Errorf("%s report source = %q, want %q", d, r.Source, src)
+		}
+	}
 	if r := reports["reg/prune"]; len(r.Architectures) != 1 || r.Architectures[0] != "amd64" {
 		t.Errorf("prune report architectures = %v", r.Architectures)
 	}
