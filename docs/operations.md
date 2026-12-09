@@ -49,7 +49,8 @@ kubectl get imageset ocp-4-16-operators -n oc-mirror-operator -o jsonpath='{.sta
 |---|---|---|---|
 | ImageSet | `Ready=True` | `Collected` | Resolved; mirroring in progress or complete (message has the counts). |
 | ImageSet | `Ready=False` | `Empty` | Nothing resolved yet — wait, or check the manager log for resolve errors. |
-| ImageSet | `Ready=False` | `Unbound` | No, or more than one, `MirrorTarget` references this ImageSet. |
+| ImageSet | `Ready=False` | `Unbound` | No `MirrorTarget` lists this ImageSet. |
+| ImageSet | `Ready=False` | `StateSaveFailed` | The manager could not save a target's image state; the counts show the last saved state and the write is retried every tick. If the message says the state exceeds the ConfigMap size limit, split the ImageSet into smaller ones or narrow it (see [Where state lives](concepts.md#where-state-lives)); otherwise check the API server and the manager's RBAC. |
 | ImageSet | `CatalogReady=True` | `CatalogBuildSucceeded` | Filtered catalog image(s) built and pushed. |
 | ImageSet | `CatalogReady=False` | `WaitingForOperatorMirror` | Build deferred until no image of the ImageSet is pending (the message says how many are). Expected while mirroring. |
 | ImageSet | `CatalogReady=False` | `CatalogBuildRunning` | A catalog-build Job is running. |
