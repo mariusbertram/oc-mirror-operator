@@ -188,6 +188,10 @@ func (m *MirrorManager) resolveImageSet(ctx context.Context, is *mirrorv1alpha1.
 		annotations = map[string]string{}
 	}
 	_, recollect := annotations[mirrorv1alpha1.RecollectAnnotation]
+	// After a change of mt.Spec.Registry the cached release/catalog/graph
+	// results still describe the old destinations: collect them afresh, the
+	// same way a recollect does (#297).
+	forceCollect := recollect || hasForeignDestinations(currentState, mt.Spec.Registry)
 	newAnnotations := copyMap(annotations)
 
 	newState = make(imagestate.ImageState, len(currentState))
@@ -197,22 +201,19 @@ func (m *MirrorManager) resolveImageSet(ctx context.Context, is *mirrorv1alpha1.
 		if entry == nil {
 			continue
 		}
-		switch entry.Origin {
-		case imagestate.OriginRelease, imagestate.OriginOperator, imagestate.OriginAdditional, imagestate.OriginHelm, imagestate.OriginHelmChart:
-			// owned — handled below
-		default:
+		if !entry.Origin.Resolved() {
 			cp := *entry
 			newState[dest] = &cp
 		}
 	}
 
-	_, releaseHadError, err := m.resolveReleaseSection(ctx, collector, is, mt, currentState, newState, newAnnotations, recollect)
+	_, releaseHadError, err := m.resolveReleaseSection(ctx, collector, is, mt, currentState, newState, newAnnotations, forceCollect)
 	if err != nil {
 		return nil, false, false, fmt.Errorf("resolve releases: %w", err)
 	}
 	hadError = hadError || releaseHadError
 
-	_, operatorHadError, err := m.resolveOperatorSection(ctx, collector, resolver, is, mt, currentState, newState, newAnnotations, recollect)
+	_, operatorHadError, err := m.resolveOperatorSection(ctx, collector, resolver, is, mt, currentState, newState, newAnnotations, forceCollect)
 	if err != nil {
 		return nil, false, false, fmt.Errorf("resolve operators: %w", err)
 	}
@@ -235,7 +236,7 @@ func (m *MirrorManager) resolveImageSet(ctx context.Context, is *mirrorv1alpha1.
 	helmHadError := m.resolveHelmCharts(ctx, collector, is, mt, currentState, newState)
 	hadError = hadError || helmHadError
 
-	m.resolveGraphImage(ctx, is, mt, newAnnotations, recollect)
+	m.resolveGraphImage(ctx, is, mt, newAnnotations, forceCollect)
 
 	// Remove any entry matching spec.mirror.blockedImages, regardless of which
 	// origin produced it (including entries carried over from a previous
@@ -1042,8 +1043,13 @@ func mergeWorkerUpdates(resolved, live imagestate.ImageState) imagestate.ImageSt
 //   - a cache annotation carries an outdated operatorCacheVersion (operator
 //     binary was upgraded and filtering logic changed)
 //   - the configured pollInterval has elapsed since LastSuccessfulPollTime
+//   - an entry's destination lies outside mt.Spec.Registry (the registry was
+//     changed; see hasForeignDestinations)
 func shouldResolve(is *mirrorv1alpha1.ImageSet, mt *mirrorv1alpha1.MirrorTarget, currentState imagestate.ImageState) bool {
 	if len(currentState) == 0 {
+		return true
+	}
+	if hasForeignDestinations(currentState, mt.Spec.Registry) {
 		return true
 	}
 	if is.Annotations != nil {
@@ -1065,6 +1071,25 @@ func shouldResolve(is *mirrorv1alpha1.ImageSet, mt *mirrorv1alpha1.MirrorTarget,
 		return true
 	}
 	return time.Since(is.Status.LastSuccessfulPollTime.Time) >= pollInterval
+}
+
+// hasForeignDestinations reports whether state holds a resolver-owned entry
+// whose destination is not in registry — i.e. MirrorTarget.spec.registry was
+// changed after the entry was resolved. Such state must be resolved again,
+// bypassing the release/catalog caches, so every image is queued at the new
+// destination (#297). The check reads the persisted destinations themselves,
+// so it also holds after a manager restart.
+func hasForeignDestinations(state imagestate.ImageState, registry string) bool {
+	if registry == "" {
+		return false
+	}
+	inReg := inRegistry(registry)
+	for dest, entry := range state {
+		if entry != nil && entry.Origin.Resolved() && !inReg(dest) {
+			return true
+		}
+	}
+	return false
 }
 
 // effectivePollInterval returns the effective upstream-polling interval for

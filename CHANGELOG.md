@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Changing `MirrorTarget.spec.registry` re-resolves the target's ImageSets and
+  queues every image at the new destinations, also with polling disabled and
+  unchanged upstream digests; the release/catalog/graph caches no longer carry
+  the old destinations over, and each catalog is rebuilt in the new registry
+  (#297). Images in the old registry are not deleted.
+
 ## [v0.1.14] - 2026-12-09
 
 ### Fixed

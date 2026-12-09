@@ -726,13 +726,20 @@ func loadMirrorSnapshot(ctx context.Context, c client.Client, is *mirrorv1alpha1
 		}
 	}
 
+	// After a change of the MirrorTarget's registry the state still lists
+	// the old destinations until the manager has resolved it again (#297);
+	// those count as pending, so no catalog is built from them.
+	registryPrefix := strings.TrimSuffix(mt.Spec.Registry, "/") + "/"
+
 	hasOperator := false
 	legacySigSeen := false
-	for _, e := range state {
+	for dest, e := range state {
 		if e == nil {
 			continue
 		}
 		if e.State != "Mirrored" && !e.PermanentlyFailed {
+			snap.pending++
+		} else if mt.Spec.Registry != "" && e.Origin.Resolved() && !strings.HasPrefix(dest, registryPrefix) {
 			snap.pending++
 		}
 		if e.Origin != imagestate.OriginOperator {

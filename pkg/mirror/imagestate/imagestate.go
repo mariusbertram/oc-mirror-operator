@@ -55,6 +55,18 @@ const (
 	OriginHelmChart ImageOrigin = "helm-chart"
 )
 
+// Resolved reports whether entries of origin o are derived from the
+// ImageSet spec on every resolve, so their destinations always follow the
+// MirrorTarget's current registry. Entries of any other (legacy/unknown)
+// origin are carried over unchanged.
+func (o ImageOrigin) Resolved() bool {
+	switch o {
+	case OriginRelease, OriginOperator, OriginAdditional, OriginHelm, OriginHelmChart:
+		return true
+	}
+	return false
+}
+
 // ImageEntry tracks the mirroring state of a single image within one
 // ImageSet's own state. The destination image reference is the map key in
 // ImageState. Ownership is implicit: an entry only exists in the ImageSets

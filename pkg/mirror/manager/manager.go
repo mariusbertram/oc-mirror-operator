@@ -1409,6 +1409,7 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 			delete(is.Annotations, mirrorv1alpha1.ForceResyncAnnotation)
 		}
 		isView := m.filterByImageSetLocked(is.Name)
+		registryMoved := hasForeignDestinations(isView, mt.Spec.Registry)
 		if shouldResolve(&is, mt, isView) {
 			isCopy := is.DeepCopy()
 			isViewSnap := cloneImageState(isView)
@@ -1443,6 +1444,15 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 					_ = mergeResolvedIntoConsolidated(m.imageState, m.owners, newPerISState, is.Name)
 					m.recordOwnerMetaLocked(is.Name, newPerISState)
 					m.stateDirty = true
+				}
+				if registryMoved && !recollect {
+					// The catalog images were built into the old registry. A
+					// fresh honored marker (without a handled recollect) makes
+					// the ImageSet controller rebuild them once for this
+					// target, as soon as the new destinations are mirrored.
+					oclog.Printf("Registry of MirrorTarget %s changed to %s: re-resolved ImageSet %s for the new destinations\n", mt.Name, mt.Spec.Registry, is.Name)
+					honored := time.Now().UTC().Format(time.RFC3339Nano)
+					m.setTriggerLocked(is.Name, func(t *triggerState) { t.recollectHonored = honored })
 				}
 				if recollect {
 					if m.resetFailedForRecollectLocked(is.Name) {
@@ -1529,6 +1539,7 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 		}
 	}
 	newOrphans := make(imagestate.ImageState)
+	inTargetRegistry := inRegistry(mt.Spec.Registry)
 
 	for dest, entry := range m.imageState {
 		// Orphaned entry (no ImageSet references it anymore — e.g. blocked via
@@ -1538,7 +1549,14 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 		// drift-checking it here would keep re-mirroring an image nothing
 		// references, exactly what blocking is meant to prevent.
 		if len(m.owners[dest]) == 0 {
-			newOrphans[dest] = entry
+			// An entry outside the target registry was left behind by a
+			// change of spec.registry (#297). The cleanup Job would delete
+			// it from the old registry — with the credentials of the new
+			// one, and possibly while clusters still pull from there — so
+			// it is dropped without being staged for cleanup.
+			if mt.Spec.Registry == "" || inTargetRegistry(dest) {
+				newOrphans[dest] = entry
+			}
 			delete(m.imageState, dest)
 			delete(m.owners, dest)
 			delete(m.ownerMeta, dest)

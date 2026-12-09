@@ -152,3 +152,16 @@ func TestAdoptLegacyImageSetState(t *testing.T) {
 		}
 	})
 }
+
+func TestImageOriginResolved(t *testing.T) {
+	for _, o := range []ImageOrigin{OriginRelease, OriginOperator, OriginAdditional, OriginHelm, OriginHelmChart} {
+		if !o.Resolved() {
+			t.Errorf("%q.Resolved() = false, want true", o)
+		}
+	}
+	for _, o := range []ImageOrigin{"", "legacy"} {
+		if o.Resolved() {
+			t.Errorf("%q.Resolved() = true, want false", o)
+		}
+	}
+}
