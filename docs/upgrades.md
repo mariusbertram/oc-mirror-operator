@@ -82,7 +82,7 @@ layout changed).
 Only versions with user-visible changes are listed; see [CHANGELOG.md](../CHANGELOG.md)
 for everything else.
 
-### Unreleased — one ImageSet, several MirrorTargets
+### v0.1.14 — one ImageSet, several MirrorTargets
 
 An ImageSet may now be listed by several MirrorTargets, e.g. to mirror the same content
 into two registries. Previously the targets shared one state ConfigMap and one status,

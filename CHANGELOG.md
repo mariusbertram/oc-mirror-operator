@@ -7,9 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.1.14] - 2026-12-09
+
 ### Fixed
 - An ImageSet listed by several MirrorTargets is mirrored into each target's
-  registry independently. Before, the targets shared one state ConfigMap and
+  registry independently (#310). Before, the targets shared one state ConfigMap and
   the ImageSet status, so the second MirrorTarget took over the first one's
   destinations and status.
 
@@ -22,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Catalog build Jobs are per MirrorTarget (each catalog is rebuilt once after
   the upgrade). `recollect`/`force-resync` are removed only after every
   MirrorTarget handled them.
+- Kubernetes libraries (`k8s.io/api`, `apimachinery`, `client-go`,
+  `apiextensions-apiserver`) 0.37.3 (#304).
 
 ## [v0.1.13] - 2026-11-26
 
@@ -1170,7 +1174,8 @@ v0.0.13; its entries are merged into this section.
 - **E2E test suite**: Ginkgo/Gomega end-to-end tests for a KinD cluster
   covering the full mirroring lifecycle.
 
-[Unreleased]: https://github.com/mariusbertram/oc-mirror-operator/compare/v0.1.13...HEAD
+[Unreleased]: https://github.com/mariusbertram/oc-mirror-operator/compare/v0.1.14...HEAD
+[v0.1.14]: https://github.com/mariusbertram/oc-mirror-operator/compare/v0.1.13...v0.1.14
 [v0.1.13]: https://github.com/mariusbertram/oc-mirror-operator/compare/v0.1.12...v0.1.13
 [v0.1.12]: https://github.com/mariusbertram/oc-mirror-operator/compare/v0.1.11...v0.1.12
 [v0.1.11]: https://github.com/mariusbertram/oc-mirror-operator/compare/v0.1.10...v0.1.11
