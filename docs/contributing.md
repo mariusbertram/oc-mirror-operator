@@ -103,6 +103,11 @@ CI fails on any golangci-lint finding, including `prealloc` and `lll` in test fi
 | `dependency-review.yml` | PR | dependency review |
 | `release.yml` | tag `v*` | tests → parallel multi-arch component/plugin builds + platform scans/attestations → bundle + scans/attestations → GitHub release and catalog PR |
 
+Pin external actions in release workflows and their local composite actions to the
+full upstream commit SHA. Keep the corresponding version tag in a trailing comment
+so reviewers can trace the pin and Dependabot can propose updates. Run
+`ruby hack/check-release-actions.rb` from the repository root to reproduce the CI check.
+
 Every job declares least-privilege permissions. The e2e job reuses the component
 images and default 4.19 plugin exported by the `build` job; the independent plugin
 scan matrix builds each supported console profile without changing that tar-artifact
