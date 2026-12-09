@@ -181,16 +181,17 @@ func main() {
 	// generate self-signed certificates for the metrics server. While convenient for development and testing,
 	// this setup is not recommended for production.
 	if len(metricsCertPath) > 0 {
-		// Read the projected key pair on each scrape so issuance and rotation do
-		// not require a rollout. Missing metrics credentials only affect metrics.
+		// Read the projected key pair on each handshake so issuance and rotation
+		// do not require a rollout. Until the Secret exists, serve a self-signed
+		// certificate; missing metrics credentials only affect metrics.
+		getCertificate, err := metricsCertificate(setupLog, metricsCertPath, metricsCertName, metricsCertKey,
+			"oc-mirror-controller-manager-metrics-service")
+		if err != nil {
+			setupLog.Error(err, "unable to set up the metrics certificate")
+			os.Exit(1)
+		}
 		metricsServerOptions.TLSOpts = append(metricsServerOptions.TLSOpts, func(config *tls.Config) {
-			config.GetCertificate = func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-				pair, err := tls.LoadX509KeyPair(filepath.Join(metricsCertPath, metricsCertName), filepath.Join(metricsCertPath, metricsCertKey))
-				if err != nil {
-					return nil, err
-				}
-				return &pair, nil
-			}
+			config.GetCertificate = getCertificate
 		})
 	}
 

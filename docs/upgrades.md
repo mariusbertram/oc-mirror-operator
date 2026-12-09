@@ -1,8 +1,5 @@
 # Upgrading
 
-For controller metrics on Kubernetes, provision the serving certificate and CA in the operator namespace. OpenShift provisions both automatically. See [Controller metrics certificates](reference/metrics.md#controller-metrics-certificates).
-
-
 **Contents**
 
 - [Upgrading with OLM](#upgrading-with-olm)
@@ -127,6 +124,14 @@ If another workload uses one of these ServiceAccounts, keep it.
 
 OLM installations need none of this for the installation-level worker RBAC:
 OLM removes it together with the previous CSV.
+
+### Unreleased — verified controller metrics TLS
+
+The controller ServiceMonitor now verifies the metrics certificate instead of
+skipping verification. On OpenShift the service CA provisions the certificate
+and CA. On other clusters the controller serves a self-signed certificate until
+you provision them, and Prometheus reports an unknown authority for the target;
+see [Controller metrics certificates](reference/metrics.md#controller-metrics-certificates).
 
 ### v0.1.14 — one ImageSet, several MirrorTargets
 

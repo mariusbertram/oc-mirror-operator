@@ -20,6 +20,9 @@ On OpenShift, the service CA operator issues the serving certificate into Secret
 `oc-mirror-metrics-tls` and injects its CA into ConfigMap `oc-mirror-metrics-ca`.
 Prometheus verifies the name `oc-mirror-controller-manager-metrics-service.<namespace>.svc`.
 The controller reads the mounted certificate on each TLS handshake, including after rotation.
+Until the certificate is provisioned, it serves a self-signed certificate and logs
+`Metrics certificate not provisioned`; Prometheus then reports an unknown authority
+for the target.
 
 On other Kubernetes clusters, provision a server certificate with that DNS SAN in
 the operator namespace. Given the signed certificate chain, its private key and
