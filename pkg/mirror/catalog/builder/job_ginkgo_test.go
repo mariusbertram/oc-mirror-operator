@@ -428,6 +428,7 @@ var _ = Describe("buildJobSpec", func() {
 
 	It("sets security context", func() {
 		job := mgr.buildJobSpec("test-job", is, mt, "source:v1", "target:v1", nil)
+		Expect(job.Spec.Template.Spec.AutomountServiceAccountToken).To(HaveValue(BeFalse()))
 		podSec := job.Spec.Template.Spec.SecurityContext
 		Expect(*podSec.RunAsNonRoot).To(BeTrue())
 		Expect(podSec.SeccompProfile.Type).To(Equal(corev1.SeccompProfileTypeRuntimeDefault))

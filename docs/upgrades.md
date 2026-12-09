@@ -82,6 +82,49 @@ layout changed).
 Only versions with user-visible changes are listed; see [CHANGELOG.md](../CHANGELOG.md)
 for everything else.
 
+### Unreleased — legacy worker RBAC
+
+Workers and catalog builders no longer use an installation-wide identity: the
+controller creates a coordinator and a worker ServiceAccount per MirrorTarget
+(`<target>-coordinator`, `<target>-worker`), and new worker and catalog-builder
+pods do not mount a Kubernetes API token. Running jobs finish with their
+original pod spec.
+
+`kubectl apply -k` does not prune the objects older installations created, so
+remove them once after upgrading. Set `NS` to the operator namespace; the names
+below assume the default `oc-mirror-` prefix.
+
+- Installation-level worker RBAC (up to this release):
+  `rolebinding/oc-mirror-worker-pod-rolebinding`, `role/oc-mirror-worker-pod-role`
+  and `serviceaccount/oc-mirror-worker`.
+- Fixed-name identities from before v0.0.6: `oc-mirror-coordinator` and
+  `oc-mirror-worker` (ServiceAccount, Role and RoleBinding each).
+
+A MirrorTarget named `oc-mirror` owns objects with exactly the
+`oc-mirror-coordinator`/`oc-mirror-worker` names, so delete those only when
+they have no owner. Role bindings go first, ServiceAccounts last:
+
+```bash
+kubectl -n "$NS" delete rolebinding oc-mirror-worker-pod-rolebinding --ignore-not-found
+kubectl -n "$NS" delete role oc-mirror-worker-pod-role --ignore-not-found
+for kind in rolebinding role serviceaccount; do
+  for name in oc-mirror-coordinator oc-mirror-worker; do
+    owners=$(kubectl -n "$NS" get "$kind" "$name" \
+      -o jsonpath='{.metadata.ownerReferences[*].kind}' 2>/dev/null) || continue
+    if [ -z "$owners" ]; then
+      kubectl -n "$NS" delete "$kind" "$name"
+    else
+      echo "keeping $kind/$name (owned by $owners)"
+    fi
+  done
+done
+```
+
+If another workload uses one of these ServiceAccounts, keep it.
+
+OLM installations need none of this for the installation-level worker RBAC:
+OLM removes it together with the previous CSV.
+
 ### v0.1.14 — one ImageSet, several MirrorTargets
 
 An ImageSet may now be listed by several MirrorTargets, e.g. to mirror the same content
@@ -148,11 +191,8 @@ list channels explicitly.
 
 ServiceAccounts/Roles/RoleBindings are named `<target>-coordinator` and `<target>-worker`
 instead of the fixed `oc-mirror-coordinator`/`oc-mirror-worker`. The old fixed-name
-objects are orphaned and must be deleted once:
-
-```bash
-kubectl delete sa,role,rolebinding oc-mirror-coordinator oc-mirror-worker -n oc-mirror-operator
-```
+objects are orphaned and must be deleted once; see [Legacy worker RBAC](#unreleased--legacy-worker-rbac)
+for the commands and the ownership check.
 
 `KUBERNETES_SERVICE_HOST` is rewritten to the FQDN when `spec.proxy` is set, so pods
 behind a proxy reach the API server without extra `noProxy` entries.

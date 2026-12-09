@@ -332,9 +332,10 @@ func (m *CatalogBuildManager) buildJobSpec(
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: commonLabels},
 				Spec: corev1.PodSpec{
-					RestartPolicy: corev1.RestartPolicyNever,
-					NodeSelector:  mt.Spec.Worker.NodeSelector,
-					Tolerations:   mt.Spec.Worker.Tolerations,
+					AutomountServiceAccountToken: ptrBool(false),
+					RestartPolicy:                corev1.RestartPolicyNever,
+					NodeSelector:                 mt.Spec.Worker.NodeSelector,
+					Tolerations:                  mt.Spec.Worker.Tolerations,
 					SecurityContext: &corev1.PodSecurityContext{
 						RunAsNonRoot: ptrBool(true),
 						SeccompProfile: &corev1.SeccompProfile{
