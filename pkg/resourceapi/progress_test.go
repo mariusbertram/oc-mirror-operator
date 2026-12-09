@@ -36,7 +36,7 @@ func TestTargetProgress_CountsAndPercent(t *testing.T) {
 		"reg.io/pending:v1": {Source: "s3", State: "Pending"},
 		"reg.io/backoff:v1": {Source: "s4", State: "Failed", RetryCount: 9, PermanentlyFailed: true},
 	}
-	if err := imagestate.Save(context.Background(), c, "ns", "is", state, nil, nil); err != nil {
+	if err := imagestate.Save(context.Background(), c, "ns", "mt", "is", state, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 

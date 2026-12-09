@@ -3,6 +3,12 @@
 Status: Implemented (§3.1–§3.4 state partitioning/shared index/cleanup/gate rewiring; §3.5 check-time signature verification as `spec.mirror.requireSignedImages`, existence/shape check only — see note below).
 Issue: #104
 
+> **Superseded naming:** state is now kept per (MirrorTarget, ImageSet) pair
+> (`imagestate.ConfigMapName(mt, is)`, `<mt>-<is>-<hash>-imagestate`) so one
+> ImageSet can be mirrored by several MirrorTargets. Read `<imageset>-images`
+> below as "the pair's ConfigMap"; the partitioning, index and cleanup rules
+> are unchanged.
+
 ## 1. Problem
 
 `pkg/mirror/imagestate/` stores all per-image mirroring state for a

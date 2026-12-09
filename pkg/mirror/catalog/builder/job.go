@@ -94,8 +94,8 @@ func New() (*CatalogBuildManager, error) {
 // name and source catalog image reference. To avoid collisions when long names
 // get truncated, the final 8 characters are derived from a SHA-256 of all
 // inputs.
-func JobName(imageSetName, sourceCatalog string) string {
-	return safeJobName("catalog-build", imageSetName, sourceCatalog)
+func JobName(mtName, imageSetName, sourceCatalog string) string {
+	return safeJobName("catalog-build", mtName, imageSetName, sourceCatalog)
 }
 
 // safeJobName builds a DNS-1123 compliant Job name (max 63 chars) by
@@ -135,7 +135,7 @@ func safeJobName(prefix string, parts ...string) string { //nolint:unparam
 // jobNameCatalog and pullCatalog are deliberately separate: jobNameCatalog
 // (typically the ImageSet spec's raw, possibly-tag-based catalog reference)
 // determines the Job's identity, so callers computing status/rebuild
-// decisions via JobName(is.Name, jobNameCatalog) elsewhere keep seeing the
+// decisions via JobName(mt.Name, is.Name, jobNameCatalog) elsewhere keep seeing the
 // same Job across reconciles. pullCatalog is what actually gets pulled by
 // the Job — callers should pass a digest-pinned reference here (see
 // pkg/mirror/catalog.PinDigest) rather than a mutable tag, so the catalog
@@ -152,7 +152,7 @@ func (m *CatalogBuildManager) EnsureCatalogBuildJob(
 	targetRef string,
 	packages []mirrorv1alpha1.IncludePackage,
 ) error {
-	name := JobName(is.Name, jobNameCatalog)
+	name := JobName(mt.Name, is.Name, jobNameCatalog)
 
 	existing := &batchv1.Job{}
 	err := c.Get(ctx, client.ObjectKey{Name: name, Namespace: is.Namespace}, existing)

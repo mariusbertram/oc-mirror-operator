@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -45,8 +46,8 @@ func mustGzipJSON(v interface{}) []byte {
 // ImageSet's current spec: it writes the ImageSet's imagestate ConfigMap —
 // one operator entry per configured catalog in entryState, plus extra, and the
 // resolved catalog digests (sha256:aaaa… unless overridden) in the same
-// write — and advances ObservedGeneration. isName's object is re-read.
-func seedResolvedState(ctx context.Context, is *mirrorv1alpha1.ImageSet, entryState string, extra imagestate.ImageState, digests map[string]string) {
+// write — and advances mt's ObservedGeneration. isName's object is re-read.
+func seedResolvedState(ctx context.Context, is *mirrorv1alpha1.ImageSet, mt *mirrorv1alpha1.MirrorTarget, entryState string, extra imagestate.ImageState, digests map[string]string) {
 	Expect(k8sClient.Get(ctx, types.NamespacedName{Name: is.Name, Namespace: is.Namespace}, is)).To(Succeed())
 	state := imagestate.ImageState{}
 	if digests == nil {
@@ -65,13 +66,30 @@ func seedResolvedState(ctx context.Context, is *mirrorv1alpha1.ImageSet, entrySt
 	for dest, e := range extra {
 		state[dest] = e
 	}
-	Expect(imagestate.SaveWithCatalogDigests(ctx, k8sClient, is.Namespace, is.Name, state, digests, nil, nil)).To(Succeed())
+	Expect(imagestate.SaveWithCatalogDigests(ctx, k8sClient, is.Namespace, mt.Name, is.Name, state, digests, nil, nil)).To(Succeed())
 	DeferCleanup(func() {
-		_ = k8sClient.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: imagestate.ConfigMapName(is.Name), Namespace: is.Namespace}})
+		_ = k8sClient.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: imagestate.ConfigMapName(mt.Name, is.Name), Namespace: is.Namespace}})
 	})
-	is.Status.ObservedGeneration = is.Generation
+	is.Status.EnsureTargetStatus(mt.Name).ObservedGeneration = is.Generation
 	Expect(k8sClient.Status().Update(ctx, is)).To(Succeed())
 	Expect(k8sClient.Get(ctx, types.NamespacedName{Name: is.Name, Namespace: is.Namespace}, is)).To(Succeed())
+}
+
+const recollectRun1 = "run-1"
+
+// resolvedBy gives is a status entry for mt (as its manager writes on its
+// first resolve) unless it already has one.
+func resolvedBy(is *mirrorv1alpha1.ImageSet, mt *mirrorv1alpha1.MirrorTarget) *mirrorv1alpha1.ImageSet {
+	is.Status.EnsureTargetStatus(mt.Name)
+	return is
+}
+
+// setTargetStatus stands in for an earlier reconcile having written
+// MirrorTarget mtName's entry of the ImageSet's status. is is re-read.
+func setTargetStatus(ctx context.Context, is *mirrorv1alpha1.ImageSet, mtName string, mutate func(*mirrorv1alpha1.ImageSetTargetStatus)) {
+	Expect(k8sClient.Get(ctx, types.NamespacedName{Name: is.Name, Namespace: is.Namespace}, is)).To(Succeed())
+	mutate(is.Status.EnsureTargetStatus(mtName))
+	Expect(k8sClient.Status().Update(ctx, is)).To(Succeed())
 }
 
 func cleanupMT(ctx context.Context, name string) {
@@ -243,6 +261,7 @@ var _ = Describe("Coverage tests", func() {
 		var (
 			fakeScheme *runtime.Scheme
 			bgCtx      context.Context
+			snapMT     = &mirrorv1alpha1.MirrorTarget{ObjectMeta: metav1.ObjectMeta{Name: "mt", Namespace: ns}}
 		)
 
 		BeforeEach(func() {
@@ -255,7 +274,7 @@ var _ = Describe("Coverage tests", func() {
 		It("returns (false, false) when no ConfigMap exists", func() {
 			c := fake.NewClientBuilder().WithScheme(fakeScheme).Build()
 			is := &mirrorv1alpha1.ImageSet{ObjectMeta: metav1.ObjectMeta{Name: "no-cm", Namespace: ns}}
-			snap := loadMirrorSnapshot(bgCtx, c, is)
+			snap := loadMirrorSnapshot(bgCtx, c, resolvedBy(is, snapMT), snapMT)
 			complete, know := snap.complete, snap.knowState
 			Expect(complete).To(BeFalse())
 			Expect(know).To(BeFalse())
@@ -267,12 +286,12 @@ var _ = Describe("Coverage tests", func() {
 				"d2": {Source: "s2", State: "Mirrored", Origin: imagestate.OriginOperator},
 			}
 			cm := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: "all-mirrored-images", Namespace: ns},
+				ObjectMeta: metav1.ObjectMeta{Name: imagestate.ConfigMapName("mt", "all-mirrored"), Namespace: ns},
 				BinaryData: map[string][]byte{"images.json.gz": mustGzipJSON(state)},
 			}
 			c := fake.NewClientBuilder().WithScheme(fakeScheme).WithObjects(cm).Build()
 			is := &mirrorv1alpha1.ImageSet{ObjectMeta: metav1.ObjectMeta{Name: "all-mirrored", Namespace: ns}}
-			snap := loadMirrorSnapshot(bgCtx, c, is)
+			snap := loadMirrorSnapshot(bgCtx, c, resolvedBy(is, snapMT), snapMT)
 			complete, know := snap.complete, snap.knowState
 			Expect(complete).To(BeTrue())
 			Expect(know).To(BeTrue())
@@ -284,12 +303,12 @@ var _ = Describe("Coverage tests", func() {
 				"d2": {Source: "s2", State: "Pending", Origin: imagestate.OriginOperator},
 			}
 			cm := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: "partial-images", Namespace: ns},
+				ObjectMeta: metav1.ObjectMeta{Name: imagestate.ConfigMapName("mt", "partial"), Namespace: ns},
 				BinaryData: map[string][]byte{"images.json.gz": mustGzipJSON(state)},
 			}
 			c := fake.NewClientBuilder().WithScheme(fakeScheme).WithObjects(cm).Build()
 			is := &mirrorv1alpha1.ImageSet{ObjectMeta: metav1.ObjectMeta{Name: "partial", Namespace: ns}}
-			snap := loadMirrorSnapshot(bgCtx, c, is)
+			snap := loadMirrorSnapshot(bgCtx, c, resolvedBy(is, snapMT), snapMT)
 			complete, know := snap.complete, snap.knowState
 			Expect(complete).To(BeFalse())
 			Expect(know).To(BeTrue())
@@ -300,12 +319,12 @@ var _ = Describe("Coverage tests", func() {
 				"d1": {Source: "s1", State: "Mirrored", Origin: imagestate.OriginRelease},
 			}
 			cm := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: "no-ops-images", Namespace: ns},
+				ObjectMeta: metav1.ObjectMeta{Name: imagestate.ConfigMapName("mt", "no-ops"), Namespace: ns},
 				BinaryData: map[string][]byte{"images.json.gz": mustGzipJSON(state)},
 			}
 			c := fake.NewClientBuilder().WithScheme(fakeScheme).WithObjects(cm).Build()
 			is := &mirrorv1alpha1.ImageSet{ObjectMeta: metav1.ObjectMeta{Name: "no-ops", Namespace: ns}}
-			snap := loadMirrorSnapshot(bgCtx, c, is)
+			snap := loadMirrorSnapshot(bgCtx, c, resolvedBy(is, snapMT), snapMT)
 			complete, know := snap.complete, snap.knowState
 			Expect(complete).To(BeFalse())
 			Expect(know).To(BeTrue())
@@ -316,12 +335,12 @@ var _ = Describe("Coverage tests", func() {
 				"d1": {Source: "s1", State: "Failed", Origin: imagestate.OriginOperator, PermanentlyFailed: true},
 			}
 			cm := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: "permfail-images", Namespace: ns},
+				ObjectMeta: metav1.ObjectMeta{Name: imagestate.ConfigMapName("mt", "permfail"), Namespace: ns},
 				BinaryData: map[string][]byte{"images.json.gz": mustGzipJSON(state)},
 			}
 			c := fake.NewClientBuilder().WithScheme(fakeScheme).WithObjects(cm).Build()
 			is := &mirrorv1alpha1.ImageSet{ObjectMeta: metav1.ObjectMeta{Name: "permfail", Namespace: ns}}
-			snap := loadMirrorSnapshot(bgCtx, c, is)
+			snap := loadMirrorSnapshot(bgCtx, c, resolvedBy(is, snapMT), snapMT)
 			complete, know := snap.complete, snap.knowState
 			Expect(complete).To(BeTrue())
 			Expect(know).To(BeTrue())
@@ -340,7 +359,7 @@ var _ = Describe("Coverage tests", func() {
 				"d1": {Source: "s1", State: "Mirrored", Origin: imagestate.OriginOperator, EntrySig: oldSig},
 			}
 			cm := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: "spec-drift-images", Namespace: ns},
+				ObjectMeta: metav1.ObjectMeta{Name: imagestate.ConfigMapName("mt", "spec-drift"), Namespace: ns},
 				BinaryData: map[string][]byte{"images.json.gz": mustGzipJSON(state)},
 			}
 			c := fake.NewClientBuilder().WithScheme(fakeScheme).WithObjects(cm).Build()
@@ -350,7 +369,7 @@ var _ = Describe("Coverage tests", func() {
 					Operators: []mirrorv1alpha1.Operator{oldOp, newOp},
 				}},
 			}
-			snap := loadMirrorSnapshot(bgCtx, c, is)
+			snap := loadMirrorSnapshot(bgCtx, c, resolvedBy(is, snapMT), snapMT)
 			complete, know := snap.complete, snap.knowState
 			Expect(complete).To(BeFalse())
 			Expect(know).To(BeTrue())
@@ -364,7 +383,7 @@ var _ = Describe("Coverage tests", func() {
 				"d1": {Source: "s1", State: "Mirrored", Origin: imagestate.OriginOperator, EntrySig: sig},
 			}
 			cm := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: "spec-synced-images", Namespace: ns},
+				ObjectMeta: metav1.ObjectMeta{Name: imagestate.ConfigMapName("mt", "spec-synced"), Namespace: ns},
 				BinaryData: map[string][]byte{"images.json.gz": mustGzipJSON(state)},
 			}
 			c := fake.NewClientBuilder().WithScheme(fakeScheme).WithObjects(cm).Build()
@@ -374,7 +393,7 @@ var _ = Describe("Coverage tests", func() {
 					Operators: []mirrorv1alpha1.Operator{op},
 				}},
 			}
-			snap := loadMirrorSnapshot(bgCtx, c, is)
+			snap := loadMirrorSnapshot(bgCtx, c, resolvedBy(is, snapMT), snapMT)
 			complete, know := snap.complete, snap.knowState
 			Expect(complete).To(BeTrue())
 			Expect(know).To(BeTrue())
@@ -388,7 +407,7 @@ var _ = Describe("Coverage tests", func() {
 				"d1": {Source: "s1", State: "Mirrored", Origin: imagestate.OriginOperator, EntrySig: sig},
 			}
 			cm := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: "gen-lag-images", Namespace: ns},
+				ObjectMeta: metav1.ObjectMeta{Name: imagestate.ConfigMapName("mt", "gen-lag"), Namespace: ns},
 				BinaryData: map[string][]byte{"images.json.gz": mustGzipJSON(state)},
 			}
 			c := fake.NewClientBuilder().WithScheme(fakeScheme).WithObjects(cm).Build()
@@ -397,9 +416,9 @@ var _ = Describe("Coverage tests", func() {
 				Spec: mirrorv1alpha1.ImageSetSpec{Mirror: mirrorv1alpha1.Mirror{
 					Operators: []mirrorv1alpha1.Operator{op},
 				}},
-				Status: mirrorv1alpha1.ImageSetStatus{ObservedGeneration: 1},
+				Status: mirrorv1alpha1.ImageSetStatus{Targets: []mirrorv1alpha1.ImageSetTargetStatus{{MirrorTarget: "mt", ObservedGeneration: 1}}},
 			}
-			snap := loadMirrorSnapshot(bgCtx, c, is)
+			snap := loadMirrorSnapshot(bgCtx, c, resolvedBy(is, snapMT), snapMT)
 			complete, know := snap.complete, snap.knowState
 			Expect(complete).To(BeFalse())
 			Expect(know).To(BeTrue())
@@ -413,7 +432,7 @@ var _ = Describe("Coverage tests", func() {
 				"d1": {Source: "s1", State: "Mirrored", Origin: imagestate.OriginOperator, EntrySig: sig},
 			}
 			cm := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: "gen-match-images", Namespace: ns},
+				ObjectMeta: metav1.ObjectMeta{Name: imagestate.ConfigMapName("mt", "gen-match"), Namespace: ns},
 				BinaryData: map[string][]byte{"images.json.gz": mustGzipJSON(state)},
 			}
 			c := fake.NewClientBuilder().WithScheme(fakeScheme).WithObjects(cm).Build()
@@ -422,9 +441,9 @@ var _ = Describe("Coverage tests", func() {
 				Spec: mirrorv1alpha1.ImageSetSpec{Mirror: mirrorv1alpha1.Mirror{
 					Operators: []mirrorv1alpha1.Operator{op},
 				}},
-				Status: mirrorv1alpha1.ImageSetStatus{ObservedGeneration: 2},
+				Status: mirrorv1alpha1.ImageSetStatus{Targets: []mirrorv1alpha1.ImageSetTargetStatus{{MirrorTarget: "mt", ObservedGeneration: 2}}},
 			}
-			snap := loadMirrorSnapshot(bgCtx, c, is)
+			snap := loadMirrorSnapshot(bgCtx, c, resolvedBy(is, snapMT), snapMT)
 			complete, know := snap.complete, snap.knowState
 			Expect(complete).To(BeTrue())
 			Expect(know).To(BeTrue())
@@ -437,7 +456,7 @@ var _ = Describe("Coverage tests", func() {
 				"d1": {Source: "s1", State: "Mirrored", Origin: imagestate.OriginOperator},
 			}
 			cm := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: "legacy-state-images", Namespace: ns},
+				ObjectMeta: metav1.ObjectMeta{Name: imagestate.ConfigMapName("mt", "legacy-state"), Namespace: ns},
 				BinaryData: map[string][]byte{"images.json.gz": mustGzipJSON(state)},
 			}
 			c := fake.NewClientBuilder().WithScheme(fakeScheme).WithObjects(cm).Build()
@@ -447,7 +466,7 @@ var _ = Describe("Coverage tests", func() {
 					Operators: []mirrorv1alpha1.Operator{op},
 				}},
 			}
-			snap := loadMirrorSnapshot(bgCtx, c, is)
+			snap := loadMirrorSnapshot(bgCtx, c, resolvedBy(is, snapMT), snapMT)
 			complete, know := snap.complete, snap.knowState
 			Expect(complete).To(BeTrue())
 			Expect(know).To(BeTrue())
@@ -462,12 +481,12 @@ var _ = Describe("Coverage tests", func() {
 				"d5": nil,
 			}
 			cm := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: "mixed-pending-images", Namespace: ns},
+				ObjectMeta: metav1.ObjectMeta{Name: imagestate.ConfigMapName("mt", "mixed-pending"), Namespace: ns},
 				BinaryData: map[string][]byte{"images.json.gz": mustGzipJSON(state)},
 			}
 			c := fake.NewClientBuilder().WithScheme(fakeScheme).WithObjects(cm).Build()
 			is := &mirrorv1alpha1.ImageSet{ObjectMeta: metav1.ObjectMeta{Name: "mixed-pending", Namespace: ns}}
-			snap := loadMirrorSnapshot(bgCtx, c, is)
+			snap := loadMirrorSnapshot(bgCtx, c, resolvedBy(is, snapMT), snapMT)
 			Expect(snap.complete).To(BeFalse())
 			Expect(snap.knowState).To(BeTrue())
 			Expect(snap.pending).To(Equal(2), "Pending and retrying-Failed count as pending; PermanentlyFailed does not")
@@ -479,14 +498,14 @@ var _ = Describe("Coverage tests", func() {
 			key := mirrorv1alpha1.CatalogDigestAnnotationKey(sig)
 			digests := map[string]string{key: mirrorv1alpha1.OperatorCacheValue("sha256:" + strings.Repeat("c", 64))}
 			c := fake.NewClientBuilder().WithScheme(fakeScheme).Build()
-			Expect(imagestate.SaveWithCatalogDigests(bgCtx, c, ns, "with-digests", imagestate.ImageState{
+			Expect(imagestate.SaveWithCatalogDigests(bgCtx, c, ns, "mt", "with-digests", imagestate.ImageState{
 				"d1": {Source: "s1", State: "Mirrored", Origin: imagestate.OriginOperator, EntrySig: sig},
 			}, digests, nil, nil)).To(Succeed())
 			is := &mirrorv1alpha1.ImageSet{
 				ObjectMeta: metav1.ObjectMeta{Name: "with-digests", Namespace: ns},
 				Spec:       mirrorv1alpha1.ImageSetSpec{Mirror: mirrorv1alpha1.Mirror{Operators: []mirrorv1alpha1.Operator{op}}},
 			}
-			snap := loadMirrorSnapshot(bgCtx, c, is)
+			snap := loadMirrorSnapshot(bgCtx, c, resolvedBy(is, snapMT), snapMT)
 			Expect(snap.complete).To(BeTrue())
 			Expect(snap.digests).To(Equal(digests))
 		})
@@ -516,8 +535,10 @@ var _ = Describe("Coverage tests", func() {
 			return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}}
 		}
 
-		It("maps an ImageSet's own state ConfigMap to that ImageSet", func() {
-			Expect(r.imageStateConfigMapToRequests(context.Background(), cmNamed("is-own-images"))).To(Equal([]reconcile.Request{
+		It("maps a (MirrorTarget, ImageSet) state ConfigMap to its ImageSet", func() {
+			cm := cmNamed(imagestate.ConfigMapName("mt-a", "is-own"))
+			cm.Annotations = map[string]string{imagestate.ImageSetAnnotation: "is-own", imagestate.MirrorTargetAnnotation: "mt-a"}
+			Expect(r.imageStateConfigMapToRequests(context.Background(), cm)).To(Equal([]reconcile.Request{
 				{NamespacedName: types.NamespacedName{Name: "is-own", Namespace: ns}},
 			}))
 		})
@@ -532,37 +553,227 @@ var _ = Describe("Coverage tests", func() {
 		})
 	})
 
-	// ───────────────────── findOwningMirrorTarget ─────────────────────
+	// ───────────────────── ImageSet shared by several MirrorTargets ─────────────────────
 
-	Describe("findOwningMirrorTarget edge cases", func() {
-		It("returns error when multiple MirrorTargets reference the same ImageSet", func() {
+	Describe("ImageSet listed by two MirrorTargets", func() {
+		// newSharedSetup creates an ImageSet listed by two MirrorTargets with
+		// different registries.
+		newSharedSetup := func(prefix string, mirror mirrorv1alpha1.Mirror) (*mirrorv1alpha1.ImageSet, *mirrorv1alpha1.MirrorTarget, *mirrorv1alpha1.MirrorTarget) {
 			localCtx := context.Background()
-			isName := "is-multi-owner"
-
-			mt1 := &mirrorv1alpha1.MirrorTarget{
-				ObjectMeta: metav1.ObjectMeta{Name: "mt1-multi-owner", Namespace: ns},
-				Spec:       mirrorv1alpha1.MirrorTargetSpec{Registry: "r1", ImageSets: []string{isName}},
+			isName := prefix + "-is"
+			mtA := &mirrorv1alpha1.MirrorTarget{
+				ObjectMeta: metav1.ObjectMeta{Name: prefix + "-a", Namespace: ns},
+				Spec:       mirrorv1alpha1.MirrorTargetSpec{Registry: "reg-a.io/m", ImageSets: []string{isName}},
 			}
-			mt2 := &mirrorv1alpha1.MirrorTarget{
-				ObjectMeta: metav1.ObjectMeta{Name: "mt2-multi-owner", Namespace: ns},
-				Spec:       mirrorv1alpha1.MirrorTargetSpec{Registry: "r2", ImageSets: []string{isName}},
+			mtB := &mirrorv1alpha1.MirrorTarget{
+				ObjectMeta: metav1.ObjectMeta{Name: prefix + "-b", Namespace: ns},
+				Spec:       mirrorv1alpha1.MirrorTargetSpec{Registry: "reg-b.io/m", ImageSets: []string{isName}},
 			}
 			is := &mirrorv1alpha1.ImageSet{
 				ObjectMeta: metav1.ObjectMeta{Name: isName, Namespace: ns},
-				Spec:       mirrorv1alpha1.ImageSetSpec{Mirror: mirrorv1alpha1.Mirror{}},
+				Spec:       mirrorv1alpha1.ImageSetSpec{Mirror: mirror},
+			}
+			for _, obj := range []client.Object{mtA, mtB, is} {
+				Expect(k8sClient.Create(localCtx, obj)).To(Succeed())
+				DeferCleanup(func() { _ = k8sClient.Delete(localCtx, obj) })
+			}
+			return is, mtA, mtB
+		}
+		// managerWritesEntry stands in for a MirrorTarget's manager writing
+		// its own entry of status.targets.
+		managerWritesEntry := func(is *mirrorv1alpha1.ImageSet, mtName string, total, mirrored int, ready metav1.ConditionStatus, mutate func(*mirrorv1alpha1.ImageSetTargetStatus)) {
+			localCtx := context.Background()
+			Expect(k8sClient.Get(localCtx, client.ObjectKeyFromObject(is), is)).To(Succeed())
+			ts := is.Status.EnsureTargetStatus(mtName)
+			ts.TotalImages, ts.MirroredImages, ts.PendingImages = total, mirrored, total-mirrored
+			ts.ObservedGeneration = is.Generation
+			now := metav1.Now()
+			ts.LastSuccessfulPollTime = &now
+			setCondition(&ts.Conditions, conditionTypeReady, ready, "Collected", fmt.Sprintf("%d images", total), is.Generation)
+			if mutate != nil {
+				mutate(ts)
+			}
+			Expect(k8sClient.Status().Update(localCtx, is)).To(Succeed())
+		}
+
+		It("keeps one status entry per MirrorTarget and summarises them", func() {
+			localCtx := context.Background()
+			is, mtA, mtB := newSharedSetup("shared-status", mirrorv1alpha1.Mirror{})
+			r := &ImageSetReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+
+			targets, err := r.referencingMirrorTargets(localCtx, is)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(targets).To(HaveLen(2))
+			Expect(targets[0].Name).To(Equal(mtA.Name))
+
+			_, err = r.Reconcile(localCtx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(is)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(localCtx, client.ObjectKeyFromObject(is), is)).To(Succeed())
+			Expect(is.Status.Targets).To(HaveLen(2))
+			Expect(is.Status.TargetStatus(mtA.Name).Registry).To(Equal("reg-a.io/m"))
+			Expect(is.Status.TargetStatus(mtB.Name).Registry).To(Equal("reg-b.io/m"))
+			ready := apimeta.FindStatusCondition(is.Status.Conditions, conditionTypeReady)
+			Expect(ready).NotTo(BeNil())
+			Expect(ready.Status).To(Equal(metav1.ConditionFalse), "no manager has resolved yet")
+
+			managerWritesEntry(is, mtA.Name, 3, 3, metav1.ConditionTrue, nil)
+			managerWritesEntry(is, mtB.Name, 3, 1, metav1.ConditionTrue, nil)
+			_, err = r.Reconcile(localCtx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(is)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(localCtx, client.ObjectKeyFromObject(is), is)).To(Succeed())
+			Expect(is.Status.TotalImages).To(Equal(6))
+			Expect(is.Status.MirroredImages).To(Equal(4))
+			Expect(is.Status.TargetStatus(mtA.Name).MirroredImages).To(Equal(3), "each target keeps its own counts")
+			Expect(is.Status.TargetStatus(mtB.Name).MirroredImages).To(Equal(1))
+			Expect(is.Status.LastSuccessfulPollTime).NotTo(BeNil())
+			ready = apimeta.FindStatusCondition(is.Status.Conditions, conditionTypeReady)
+			Expect(ready.Status).To(Equal(metav1.ConditionTrue))
+
+			managerWritesEntry(is, mtB.Name, 3, 1, metav1.ConditionFalse, nil)
+			_, err = r.Reconcile(localCtx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(is)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(localCtx, client.ObjectKeyFromObject(is), is)).To(Succeed())
+			ready = apimeta.FindStatusCondition(is.Status.Conditions, conditionTypeReady)
+			Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+			Expect(ready.Message).To(HavePrefix(mtB.Name + ": "))
+
+			// mt-b drops the ImageSet: its entry goes, mt-a's stays.
+			Expect(k8sClient.Get(localCtx, client.ObjectKeyFromObject(mtB), mtB)).To(Succeed())
+			mtB.Spec.ImageSets = nil
+			Expect(k8sClient.Update(localCtx, mtB)).To(Succeed())
+			_, err = r.Reconcile(localCtx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(is)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(localCtx, client.ObjectKeyFromObject(is), is)).To(Succeed())
+			Expect(is.Status.Targets).To(HaveLen(1))
+			Expect(is.Status.TotalImages).To(Equal(3))
+			ready = apimeta.FindStatusCondition(is.Status.Conditions, conditionTypeReady)
+			Expect(ready.Status).To(Equal(metav1.ConditionTrue))
+
+			// No MirrorTarget left: Unbound.
+			Expect(k8sClient.Get(localCtx, client.ObjectKeyFromObject(mtA), mtA)).To(Succeed())
+			mtA.Spec.ImageSets = nil
+			Expect(k8sClient.Update(localCtx, mtA)).To(Succeed())
+			_, err = r.Reconcile(localCtx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(is)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(localCtx, client.ObjectKeyFromObject(is), is)).To(Succeed())
+			Expect(is.Status.Targets).To(BeEmpty())
+			Expect(apimeta.FindStatusCondition(is.Status.Conditions, conditionTypeReady).Reason).To(Equal(reasonUnbound))
+		})
+
+		It("removes recollect and force-resync only after every target handled them", func() {
+			localCtx := context.Background()
+			is, mtA, mtB := newSharedSetup("shared-trigger", mirrorv1alpha1.Mirror{})
+			Expect(k8sClient.Get(localCtx, client.ObjectKeyFromObject(is), is)).To(Succeed())
+			is.Annotations = map[string]string{
+				mirrorv1alpha1.RecollectAnnotation:   recollectRun1,
+				mirrorv1alpha1.ForceResyncAnnotation: "sync-1",
+			}
+			Expect(k8sClient.Update(localCtx, is)).To(Succeed())
+			r := &ImageSetReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			reconcileIS := func() {
+				_, err := r.Reconcile(localCtx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(is)})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(k8sClient.Get(localCtx, client.ObjectKeyFromObject(is), is)).To(Succeed())
 			}
 
-			Expect(k8sClient.Create(localCtx, mt1)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(localCtx, mt1) })
-			Expect(k8sClient.Create(localCtx, mt2)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(localCtx, mt2) })
-			Expect(k8sClient.Create(localCtx, is)).To(Succeed())
-			DeferCleanup(func() { _ = k8sClient.Delete(localCtx, is) })
+			managerWritesEntry(is, mtA.Name, 1, 1, metav1.ConditionTrue, func(ts *mirrorv1alpha1.ImageSetTargetStatus) {
+				ts.RecollectHandled, ts.ForceResyncHandled = recollectRun1, "sync-1"
+			})
+			reconcileIS()
+			Expect(is.Annotations).To(HaveKey(mirrorv1alpha1.RecollectAnnotation), "mt-b has not handled it yet")
+			Expect(is.Annotations).To(HaveKey(mirrorv1alpha1.ForceResyncAnnotation))
 
-			r := &ImageSetReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
-			_, err := r.findOwningMirrorTarget(localCtx, is)
-			Expect(err).To(HaveOccurred())
-			Expect(err.Error()).To(ContainSubstring("multiple MirrorTargets"))
+			managerWritesEntry(is, mtB.Name, 1, 1, metav1.ConditionTrue, func(ts *mirrorv1alpha1.ImageSetTargetStatus) {
+				ts.RecollectHandled = recollectRun1
+			})
+			reconcileIS()
+			Expect(is.Annotations).NotTo(HaveKey(mirrorv1alpha1.RecollectAnnotation))
+			Expect(is.Annotations).To(HaveKey(mirrorv1alpha1.ForceResyncAnnotation))
+			Expect(is.Status.TargetStatus(mtA.Name).RecollectHandled).To(BeEmpty(), "forgotten once the annotation is gone")
+			Expect(is.Status.TargetStatus(mtA.Name).ForceResyncHandled).To(Equal("sync-1"))
+		})
+
+		It("builds each target's catalog once that target has mirrored everything", func() {
+			localCtx := context.Background()
+			Expect(os.Setenv("OPERATOR_IMAGE", "test-operator:latest")).To(Succeed())
+			Expect(os.Setenv("MANAGER_IMAGE", "test-manager:latest")).To(Succeed())
+			Expect(os.Setenv("WORKER_IMAGE", "test-worker:latest")).To(Succeed())
+			bm, bmErr := builder.New()
+			Expect(bmErr).NotTo(HaveOccurred())
+			op := mirrorv1alpha1.Operator{Catalog: "quay.io/redhat/shared-catalog:v4.21"}
+			is, mtA, mtB := newSharedSetup("shared-catalog", mirrorv1alpha1.Mirror{Operators: []mirrorv1alpha1.Operator{op}})
+			r := &ImageSetReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), CatalogBuildMgr: bm}
+
+			seedResolvedState(localCtx, is, mtA, "Mirrored", nil, nil)
+			seedResolvedState(localCtx, is, mtB, "Pending", nil, nil)
+			_, err := r.Reconcile(localCtx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(is)})
+			Expect(err).NotTo(HaveOccurred())
+
+			jobA := &batchv1.Job{}
+			Expect(k8sClient.Get(localCtx, types.NamespacedName{Name: builder.JobName(mtA.Name, is.Name, op.Catalog), Namespace: ns}, jobA)).To(Succeed())
+			DeferCleanup(func() {
+				prop := metav1.DeletePropagationBackground
+				_ = k8sClient.Delete(localCtx, jobA, &client.DeleteOptions{PropagationPolicy: &prop})
+			})
+			Expect(jobA.Spec.Template.Spec.Containers[0].Env).To(ContainElement(And(
+				HaveField("Name", builder.EnvTargetRef), HaveField("Value", HavePrefix("reg-a.io/m")))),
+				"mt-a's catalog is pushed to mt-a's registry")
+			Expect(k8sClient.Get(localCtx, types.NamespacedName{Name: builder.JobName(mtB.Name, is.Name, op.Catalog), Namespace: ns}, &batchv1.Job{})).NotTo(Succeed(),
+				"mt-b still has pending images: its catalog must not be built yet")
+
+			Expect(k8sClient.Get(localCtx, client.ObjectKeyFromObject(is), is)).To(Succeed())
+			Expect(apimeta.FindStatusCondition(is.Status.TargetStatus(mtA.Name).Conditions, conditionCatalogReady).Reason).To(Equal("CatalogBuildRunning"))
+			Expect(is.Status.TargetStatus(mtA.Name).CatalogBuildSig).NotTo(BeEmpty())
+			Expect(apimeta.FindStatusCondition(is.Status.TargetStatus(mtB.Name).Conditions, conditionCatalogReady).Reason).To(Equal(reasonWaitingForOperatorMirror))
+			Expect(is.Status.TargetStatus(mtB.Name).CatalogBuildSig).To(BeEmpty())
+			top := apimeta.FindStatusCondition(is.Status.Conditions, conditionCatalogReady)
+			Expect(top).NotTo(BeNil())
+			Expect(top.Status).To(Equal(metav1.ConditionFalse))
+		})
+
+		It("cleans up only the removing MirrorTarget's copy of the ImageSet", func() {
+			localCtx := context.Background()
+			is, mtA, mtB := newSharedSetup("shared-cleanup", mirrorv1alpha1.Mirror{})
+			Expect(k8sClient.Get(localCtx, client.ObjectKeyFromObject(mtB), mtB)).To(Succeed())
+			mtB.Annotations = map[string]string{mirrorv1alpha1.CleanupPolicyAnnotation: mirrorv1alpha1.CleanupPolicyDelete}
+			mtB.Spec.ImageSets = nil
+			Expect(k8sClient.Update(localCtx, mtB)).To(Succeed())
+			mtB.Status.KnownImageSets = []string{is.Name}
+
+			Expect(imagestate.Save(localCtx, k8sClient, ns, mtA.Name, is.Name, imagestate.ImageState{
+				"reg-a.io/m/img:v1": {Source: "quay.io/img:v1", State: "Mirrored"},
+			}, mtA, k8sClient.Scheme())).To(Succeed())
+			Expect(imagestate.Save(localCtx, k8sClient, ns, mtB.Name, is.Name, imagestate.ImageState{
+				"reg-b.io/m/img:v1": {Source: "quay.io/img:v1", State: "Mirrored"},
+			}, mtB, k8sClient.Scheme())).To(Succeed())
+			DeferCleanup(func() {
+				for _, mt := range []string{mtA.Name, mtB.Name} {
+					_ = k8sClient.Delete(localCtx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: imagestate.ConfigMapName(mt, is.Name), Namespace: ns}})
+				}
+			})
+
+			Expect(os.Setenv("WORKER_IMAGE", "test-worker:latest")).To(Succeed())
+			r := &MirrorTargetReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			Expect(r.reconcileCleanup(localCtx, mtB)).To(Succeed())
+			Expect(mtB.Status.PendingCleanup).To(ConsistOf(is.Name))
+			job := &batchv1.Job{}
+			Expect(k8sClient.Get(localCtx, types.NamespacedName{Name: cleanupJobName(mtB.Name, is.Name), Namespace: ns}, job)).To(Succeed())
+			DeferCleanup(func() {
+				prop := metav1.DeletePropagationBackground
+				_ = k8sClient.Delete(localCtx, job, &client.DeleteOptions{PropagationPolicy: &prop})
+				_ = k8sClient.Delete(localCtx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: cleanupSnapshotCMName(mtB.Name, is.Name), Namespace: ns}})
+			})
+			snapshot, err := imagestate.LoadByConfigMapName(localCtx, k8sClient, ns, cleanupSnapshotCMName(mtB.Name, is.Name))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(snapshot).To(HaveKey("reg-b.io/m/img:v1"))
+			Expect(snapshot).NotTo(HaveKey("reg-a.io/m/img:v1"))
+
+			stateA, err := imagestate.Load(localCtx, k8sClient, ns, mtA.Name, is.Name)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(stateA).To(HaveKey("reg-a.io/m/img:v1"), "mt-a's state is untouched")
+			stateB, err := imagestate.Load(localCtx, k8sClient, ns, mtB.Name, is.Name)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(stateB).To(BeEmpty(), "mt-b's own state is consumed")
 		})
 	})
 
@@ -647,22 +858,22 @@ var _ = Describe("Coverage tests", func() {
 			}
 			is := &mirrorv1alpha1.ImageSet{
 				ObjectMeta: metav1.ObjectMeta{
-					Name:        isName,
-					Namespace:   ns,
-					Annotations: map[string]string{mirrorv1alpha1.RecollectHonoredAnnotation: "1"},
+					Name:      isName,
+					Namespace: ns,
 				},
 				Spec: mirrorv1alpha1.ImageSetSpec{
 					Mirror: mirrorv1alpha1.Mirror{Operators: []mirrorv1alpha1.Operator{op}},
 				},
 			}
 			Expect(k8sClient.Create(localCtx, is)).To(Succeed())
+			setTargetStatus(localCtx, is, mtName, func(ts *mirrorv1alpha1.ImageSetTargetStatus) { ts.RecollectHonored = "1" })
 			DeferCleanup(func() { _ = k8sClient.Delete(localCtx, is) })
 
 			r := &ImageSetReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), CatalogBuildMgr: bm}
-			jobName := builder.JobName(isName, "quay.io/redhat/catalog:v4.21")
+			jobName := builder.JobName(mtName, isName, "quay.io/redhat/catalog:v4.21")
 
 			// Bundle mirrored, but an additional image is still pending: no build.
-			seedResolvedState(localCtx, is, "Mirrored", imagestate.ImageState{
+			seedResolvedState(localCtx, is, mt, "Mirrored", imagestate.ImageState{
 				"reg.example.com/extra:v1": {Source: "quay.io/extra:v1", State: "Pending", Origin: imagestate.OriginAdditional},
 			}, nil)
 			Expect(r.reconcileCatalogBuildJobs(localCtx, is, mt, false)).To(Succeed())
@@ -675,7 +886,7 @@ var _ = Describe("Coverage tests", func() {
 			Expect(cond.Message).To(ContainSubstring("1 pending"))
 
 			// Everything mirrored: the build starts.
-			seedResolvedState(localCtx, is, "Mirrored", nil, nil)
+			seedResolvedState(localCtx, is, mt, "Mirrored", nil, nil)
 			Expect(r.reconcileCatalogBuildJobs(localCtx, is, mt, false)).To(Succeed())
 			job := &batchv1.Job{}
 			Expect(k8sClient.Get(localCtx, types.NamespacedName{Name: jobName, Namespace: ns}, job)).To(Succeed())
@@ -688,7 +899,7 @@ var _ = Describe("Coverage tests", func() {
 			cond = apimeta.FindStatusCondition(is.Status.Conditions, conditionCatalogReady)
 			Expect(cond).NotTo(BeNil())
 			Expect(cond.Reason).To(Equal("CatalogBuildRunning"))
-			Expect(is.Annotations[catalogBuildDigestsAnnotation]).NotTo(BeEmpty(),
+			Expect(is.Status.TargetStatus(mt.Name).CatalogBuildDigests).NotTo(BeEmpty(),
 				"the digests the build was started from must be recorded")
 		})
 
@@ -731,13 +942,13 @@ var _ = Describe("Coverage tests", func() {
 			}
 			Expect(k8sClient.Create(localCtx, is)).To(Succeed())
 			DeferCleanup(func() { _ = k8sClient.Delete(localCtx, is) })
-			seedResolvedState(localCtx, is, "Mirrored", nil, map[string]string{annoKey: mirrorv1alpha1.OperatorCacheValue(mirroredDigest)})
+			seedResolvedState(localCtx, is, mt, "Mirrored", nil, map[string]string{annoKey: mirrorv1alpha1.OperatorCacheValue(mirroredDigest)})
 
 			r := &ImageSetReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), CatalogBuildMgr: bm}
 			Expect(r.reconcileCatalogBuildJobs(localCtx, is, mt, false)).To(Succeed())
 
 			job := &batchv1.Job{}
-			Expect(k8sClient.Get(localCtx, types.NamespacedName{Name: builder.JobName(isName, op.Catalog), Namespace: ns}, job)).To(Succeed())
+			Expect(k8sClient.Get(localCtx, types.NamespacedName{Name: builder.JobName(mtName, isName, op.Catalog), Namespace: ns}, job)).To(Succeed())
 			DeferCleanup(func() {
 				prop := metav1.DeletePropagationBackground
 				_ = k8sClient.Delete(localCtx, job, &client.DeleteOptions{PropagationPolicy: &prop})
@@ -789,7 +1000,7 @@ var _ = Describe("Coverage tests", func() {
 			}
 			Expect(k8sClient.Create(localCtx, is)).To(Succeed())
 			DeferCleanup(func() { _ = k8sClient.Delete(localCtx, is) })
-			seedResolvedState(localCtx, is, "Mirrored", nil, map[string]string{digestAnnoKey: mirrorv1alpha1.OperatorCacheValue(resolvedDigest)})
+			seedResolvedState(localCtx, is, mt, "Mirrored", nil, map[string]string{digestAnnoKey: mirrorv1alpha1.OperatorCacheValue(resolvedDigest)})
 
 			r := &ImageSetReconciler{
 				Client:          k8sClient,
@@ -800,7 +1011,7 @@ var _ = Describe("Coverage tests", func() {
 
 			// The Job is still identified/tracked by the raw tag reference
 			// (stable across digest churn)...
-			jobName := builder.JobName(isName, "quay.io/redhat/pincat:v4.21")
+			jobName := builder.JobName(mtName, isName, "quay.io/redhat/pincat:v4.21")
 			job := &batchv1.Job{}
 			Expect(k8sClient.Get(localCtx, types.NamespacedName{Name: jobName, Namespace: ns}, job)).To(Succeed())
 			DeferCleanup(func() {
@@ -852,7 +1063,7 @@ var _ = Describe("Coverage tests", func() {
 			Expect(k8sClient.Create(localCtx, is)).To(Succeed())
 			DeferCleanup(func() { _ = k8sClient.Delete(localCtx, is) })
 			// Everything mirrored, but no digest recorded with the entries.
-			seedResolvedState(localCtx, is, "Mirrored", nil, map[string]string{
+			seedResolvedState(localCtx, is, mt, "Mirrored", nil, map[string]string{
 				mirrorv1alpha1.CatalogDigestAnnotationKey(mirrorv1alpha1.OperatorEntrySignature(op)): "",
 			})
 
@@ -863,7 +1074,7 @@ var _ = Describe("Coverage tests", func() {
 			}
 			Expect(r.reconcileCatalogBuildJobs(localCtx, is, mt, false)).To(Succeed())
 
-			jobName := builder.JobName(isName, "quay.io/redhat/nodigest:v4.21")
+			jobName := builder.JobName(mtName, isName, "quay.io/redhat/nodigest:v4.21")
 			j := &batchv1.Job{}
 			err := k8sClient.Get(localCtx, types.NamespacedName{Name: jobName, Namespace: ns}, j)
 			Expect(err).To(HaveOccurred(), "no job should be created without a resolved digest to pin to")
@@ -914,7 +1125,7 @@ var _ = Describe("Coverage tests", func() {
 			DeferCleanup(func() { _ = k8sClient.Delete(localCtx, is) })
 
 			// Pre-create the job with Succeeded status
-			jobName := builder.JobName(isName, "quay.io/test/catalog:v1")
+			jobName := builder.JobName(mtName, isName, "quay.io/test/catalog:v1")
 			job := &batchv1.Job{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      jobName,
@@ -992,7 +1203,7 @@ var _ = Describe("Coverage tests", func() {
 			DeferCleanup(func() { _ = k8sClient.Delete(localCtx, is) })
 
 			// Pre-create the job with Failed status
-			jobName := builder.JobName(isName, "quay.io/test/failcat:v1")
+			jobName := builder.JobName(mtName, isName, "quay.io/test/failcat:v1")
 			job := &batchv1.Job{
 				ObjectMeta: metav1.ObjectMeta{Name: jobName, Namespace: ns},
 				Spec: batchv1.JobSpec{
@@ -1051,10 +1262,6 @@ var _ = Describe("Coverage tests", func() {
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      isName,
 					Namespace: ns,
-					Annotations: map[string]string{
-						mirrorv1alpha1.RecollectHonoredAnnotation: "",
-						"mirror.openshift.io/catalog-build-sig":   "stale-sig",
-					},
 				},
 				Spec: mirrorv1alpha1.ImageSetSpec{
 					Mirror: mirrorv1alpha1.Mirror{
@@ -1065,10 +1272,11 @@ var _ = Describe("Coverage tests", func() {
 				},
 			}
 			Expect(k8sClient.Create(localCtx, is)).To(Succeed())
+			setTargetStatus(localCtx, is, mtName, func(ts *mirrorv1alpha1.ImageSetTargetStatus) { ts.CatalogBuildSig = "stale-sig" })
 			DeferCleanup(func() { _ = k8sClient.Delete(localCtx, is) })
 
 			// Pre-create an old job
-			jobName := builder.JobName(isName, "quay.io/test/rebuildcat:v1")
+			jobName := builder.JobName(mtName, isName, "quay.io/test/rebuildcat:v1")
 			oldJob := &batchv1.Job{
 				ObjectMeta: metav1.ObjectMeta{Name: jobName, Namespace: ns},
 				Spec: batchv1.JobSpec{
@@ -1089,13 +1297,13 @@ var _ = Describe("Coverage tests", func() {
 				Scheme:          k8sClient.Scheme(),
 				CatalogBuildMgr: bm,
 			}
-			seedResolvedState(localCtx, is, "Mirrored", nil, nil)
+			seedResolvedState(localCtx, is, mt, "Mirrored", nil, nil)
 			Expect(r.reconcileCatalogBuildJobs(localCtx, is, mt, false)).To(Succeed())
 
 			// The old job should be deleted and a new one created (or job recreated).
 			// Verify the annotation was updated with the new build sig.
 			Expect(k8sClient.Get(localCtx, types.NamespacedName{Name: isName, Namespace: ns}, is)).To(Succeed())
-			Expect(is.Annotations["mirror.openshift.io/catalog-build-sig"]).NotTo(Equal("stale-sig"))
+			Expect(is.Status.TargetStatus(mtName).CatalogBuildSig).NotTo(Equal("stale-sig"))
 			newJob := &batchv1.Job{}
 			Expect(k8sClient.Get(localCtx, types.NamespacedName{Name: jobName, Namespace: ns}, newJob)).To(Succeed())
 			Expect(newJob.UID).NotTo(Equal(oldJob.UID), "the stale job must have been replaced")
@@ -1135,21 +1343,18 @@ var _ = Describe("Coverage tests", func() {
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      isName,
 					Namespace: ns,
-					Annotations: map[string]string{
-						mirrorv1alpha1.RecollectHonoredAnnotation: "",
-						"mirror.openshift.io/catalog-build-sig":   buildSig,
-					},
 				},
 				Spec: mirrorv1alpha1.ImageSetSpec{Mirror: mirrorv1alpha1.Mirror{Operators: ops}},
 			}
 			Expect(k8sClient.Create(localCtx, is)).To(Succeed())
+			setTargetStatus(localCtx, is, mtName, func(ts *mirrorv1alpha1.ImageSetTargetStatus) { ts.CatalogBuildSig = buildSig })
 			DeferCleanup(func() { _ = k8sClient.Delete(localCtx, is) })
 
 			// Real callers only ever pass pollExpired=true when
 			// Status.LastSuccessfulPollTime is set and stale; set a realistic
 			// stale timestamp so the new poll-rebuild dedup (which compares
 			// against this value) does not mistake this for the zero-value case.
-			is.Status.LastSuccessfulPollTime = &metav1.Time{Time: time.Now().Add(-48 * time.Hour)}
+			is.Status.EnsureTargetStatus(mtName).LastSuccessfulPollTime = &metav1.Time{Time: time.Now().Add(-48 * time.Hour)}
 			Expect(k8sClient.Status().Update(localCtx, is)).To(Succeed())
 
 			r := &ImageSetReconciler{
@@ -1161,7 +1366,7 @@ var _ = Describe("Coverage tests", func() {
 			// pollExpired=true triggers rebuild even though sig matches
 			Expect(r.reconcileCatalogBuildJobs(localCtx, is, mt, true)).To(Succeed())
 
-			jobName := builder.JobName(isName, "quay.io/test/pollcat:v1")
+			jobName := builder.JobName(mtName, isName, "quay.io/test/pollcat:v1")
 			DeferCleanup(func() {
 				j := &batchv1.Job{}
 				if err := k8sClient.Get(localCtx, types.NamespacedName{Name: jobName, Namespace: ns}, j); err == nil {
@@ -1196,17 +1401,15 @@ var _ = Describe("Coverage tests", func() {
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      isName,
 					Namespace: ns,
-					Annotations: map[string]string{
-						"mirror.openshift.io/catalog-build-sig": buildSig,
-					},
 				},
 				Spec: mirrorv1alpha1.ImageSetSpec{Mirror: mirrorv1alpha1.Mirror{Operators: ops}},
 			}
 			Expect(k8sClient.Create(localCtx, is)).To(Succeed())
+			setTargetStatus(localCtx, is, mtName, func(ts *mirrorv1alpha1.ImageSetTargetStatus) { ts.CatalogBuildSig = buildSig })
 			DeferCleanup(func() { _ = k8sClient.Delete(localCtx, is) })
 
 			// Set CatalogReady=True on status
-			is.Status.Conditions = []metav1.Condition{
+			is.Status.EnsureTargetStatus(mtName).Conditions = []metav1.Condition{
 				{Type: conditionCatalogReady, Status: metav1.ConditionTrue, Reason: "CatalogBuildSucceeded",
 					Message: "ok", LastTransitionTime: metav1.Now()},
 			}
@@ -1221,7 +1424,7 @@ var _ = Describe("Coverage tests", func() {
 			Expect(r.reconcileCatalogBuildJobs(localCtx, is, mt, false)).To(Succeed())
 
 			// No job should be created since catalog is already ready and sig unchanged
-			jobName := builder.JobName(isName, "quay.io/test/skipcat:v1")
+			jobName := builder.JobName(mtName, isName, "quay.io/test/skipcat:v1")
 			j := &batchv1.Job{}
 			err := k8sClient.Get(localCtx, types.NamespacedName{Name: jobName, Namespace: ns}, j)
 			Expect(err).To(HaveOccurred(), "job should not exist when catalog is already ready")
@@ -1254,9 +1457,6 @@ var _ = Describe("Coverage tests", func() {
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      isName,
 					Namespace: ns,
-					Annotations: map[string]string{
-						"mirror.openshift.io/catalog-build-sig": "old-sig",
-					},
 				},
 				Spec: mirrorv1alpha1.ImageSetSpec{
 					Mirror: mirrorv1alpha1.Mirror{
@@ -1267,10 +1467,11 @@ var _ = Describe("Coverage tests", func() {
 				},
 			}
 			Expect(k8sClient.Create(localCtx, is)).To(Succeed())
+			setTargetStatus(localCtx, is, mtName, func(ts *mirrorv1alpha1.ImageSetTargetStatus) { ts.CatalogBuildSig = "old-sig" })
 			DeferCleanup(func() { _ = k8sClient.Delete(localCtx, is) })
 
 			// Set CatalogReady=True (simulates catalog was built in a prior reconcile).
-			is.Status.Conditions = []metav1.Condition{
+			is.Status.EnsureTargetStatus(mtName).Conditions = []metav1.Condition{
 				{Type: conditionCatalogReady, Status: metav1.ConditionTrue, Reason: "CatalogBuildSucceeded",
 					Message: "ok", LastTransitionTime: metav1.Now()},
 			}
@@ -1285,7 +1486,7 @@ var _ = Describe("Coverage tests", func() {
 				},
 			}
 			cm := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: isName + "-images", Namespace: ns},
+				ObjectMeta: metav1.ObjectMeta{Name: imagestate.ConfigMapName(mtName, isName), Namespace: ns},
 				BinaryData: map[string][]byte{"images.json.gz": mustGzipJSON(pendingState)},
 			}
 			Expect(k8sClient.Create(localCtx, cm)).To(Succeed())
@@ -1300,7 +1501,7 @@ var _ = Describe("Coverage tests", func() {
 			Expect(r.reconcileCatalogBuildJobs(localCtx, is, mt, false)).To(Succeed())
 
 			// No build job must have been created — rebuild is gated on images being mirrored.
-			jobName := builder.JobName(isName, "quay.io/test/rebuildgate:v1")
+			jobName := builder.JobName(mtName, isName, "quay.io/test/rebuildgate:v1")
 			j := &batchv1.Job{}
 			err := k8sClient.Get(localCtx, types.NamespacedName{Name: jobName, Namespace: ns}, j)
 			Expect(err).To(HaveOccurred(), "rebuild job must not be created while images are still pending")
@@ -1355,7 +1556,7 @@ var _ = Describe("Coverage tests", func() {
 			// would normally stay closed — but a CatalogBuildJob already
 			// exists (Pending by default), which must keep it open so a
 			// build already in flight is never abandoned mid-run.
-			jobName := builder.JobName(isName, "quay.io/redhat/jobrace:v1")
+			jobName := builder.JobName(mtName, isName, "quay.io/redhat/jobrace:v1")
 			job := &batchv1.Job{
 				ObjectMeta: metav1.ObjectMeta{Name: jobName, Namespace: ns},
 				Spec: batchv1.JobSpec{
@@ -1413,7 +1614,7 @@ var _ = Describe("Coverage tests", func() {
 				"d1": {Source: "s1", State: "Pending", Origin: imagestate.OriginOperator},
 			}
 			cm := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: isName + "-images", Namespace: ns},
+				ObjectMeta: metav1.ObjectMeta{Name: imagestate.ConfigMapName(mtName, isName), Namespace: ns},
 				BinaryData: map[string][]byte{"images.json.gz": mustGzipJSON(state)},
 			}
 			Expect(k8sClient.Create(localCtx, cm)).To(Succeed())
@@ -1454,9 +1655,6 @@ var _ = Describe("Coverage tests", func() {
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      isName,
 					Namespace: ns,
-					Annotations: map[string]string{
-						mirrorv1alpha1.RecollectHonoredAnnotation: "run-1",
-					},
 				},
 				Spec: mirrorv1alpha1.ImageSetSpec{
 					Mirror: mirrorv1alpha1.Mirror{
@@ -1465,26 +1663,27 @@ var _ = Describe("Coverage tests", func() {
 				},
 			}
 			Expect(k8sClient.Create(localCtx, is)).To(Succeed())
+			setTargetStatus(localCtx, is, mtName, func(ts *mirrorv1alpha1.ImageSetTargetStatus) { ts.RecollectHonored = recollectRun1 })
 			DeferCleanup(func() { _ = k8sClient.Delete(localCtx, is) })
 
 			r := &ImageSetReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), CatalogBuildMgr: bm}
 
 			// While images are pending the recollect value is not honored yet —
 			// it must still trigger the rebuild once mirroring finishes.
-			seedResolvedState(localCtx, is, "Pending", nil, nil)
+			seedResolvedState(localCtx, is, mt, "Pending", nil, nil)
 			Expect(r.reconcileCatalogBuildJobs(localCtx, is, mt, false)).To(Succeed())
 			Expect(k8sClient.Get(localCtx, types.NamespacedName{Name: isName, Namespace: ns}, is)).To(Succeed())
-			Expect(is.Annotations).NotTo(HaveKey("mirror.openshift.io/catalog-build-recollect-sig"))
+			Expect(is.Status.TargetStatus(mtName).CatalogBuildRecollect).To(BeEmpty())
 
-			seedResolvedState(localCtx, is, "Mirrored", nil, nil)
+			seedResolvedState(localCtx, is, mt, "Mirrored", nil, nil)
 			Expect(r.reconcileCatalogBuildJobs(localCtx, is, mt, false)).To(Succeed())
 
 			Expect(k8sClient.Get(localCtx, types.NamespacedName{Name: isName, Namespace: ns}, is)).To(Succeed())
-			Expect(is.Annotations["mirror.openshift.io/catalog-build-recollect-sig"]).To(Equal("run-1"),
+			Expect(is.Status.TargetStatus(mtName).CatalogBuildRecollect).To(Equal(recollectRun1),
 				"a fresh recollect value must be recorded as honored so it is not re-applied every reconcile")
 
 			DeferCleanup(func() {
-				jobName := builder.JobName(isName, "quay.io/redhat/recollectonce:v1")
+				jobName := builder.JobName(mtName, isName, "quay.io/redhat/recollectonce:v1")
 				j := &batchv1.Job{}
 				if err := k8sClient.Get(localCtx, types.NamespacedName{Name: jobName, Namespace: ns}, j); err == nil {
 					prop := metav1.DeletePropagationBackground
@@ -1528,19 +1727,19 @@ var _ = Describe("Coverage tests", func() {
 				"d1": {Source: "s1", State: "Mirrored", Origin: imagestate.OriginOperator, EntrySig: sig},
 			}
 			cm := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: isName + "-images", Namespace: ns},
+				ObjectMeta: metav1.ObjectMeta{Name: imagestate.ConfigMapName(mtName, isName), Namespace: ns},
 				BinaryData: map[string][]byte{"images.json.gz": mustGzipJSON(state)},
 			}
 			Expect(k8sClient.Create(localCtx, cm)).To(Succeed())
 			DeferCleanup(func() { _ = k8sClient.Delete(localCtx, cm) })
 
 			Expect(k8sClient.Get(localCtx, types.NamespacedName{Name: isName, Namespace: ns}, is)).To(Succeed())
-			is.Status.LastSuccessfulPollTime = &metav1.Time{Time: time.Now().Add(-48 * time.Hour)}
+			is.Status.EnsureTargetStatus(mtName).LastSuccessfulPollTime = &metav1.Time{Time: time.Now().Add(-48 * time.Hour)}
 			// Simulate the manager having already cleanly resolved this exact
 			// spec generation (see operatorImagesMirrored's ObservedGeneration
 			// guard) — otherwise the gate correctly stays closed regardless of
 			// what the imagestate ConfigMap says.
-			is.Status.ObservedGeneration = is.Generation
+			is.Status.EnsureTargetStatus(mtName).ObservedGeneration = is.Generation
 			Expect(k8sClient.Status().Update(localCtx, is)).To(Succeed())
 
 			r := &ImageSetReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), CatalogBuildMgr: bm}
@@ -1548,11 +1747,11 @@ var _ = Describe("Coverage tests", func() {
 			Expect(r.reconcileCatalogBuildJobs(localCtx, is, mt, true)).To(Succeed())
 
 			Expect(k8sClient.Get(localCtx, types.NamespacedName{Name: isName, Namespace: ns}, is)).To(Succeed())
-			Expect(is.Annotations["mirror.openshift.io/catalog-build-poll-sig"]).NotTo(BeEmpty(),
+			Expect(is.Status.TargetStatus(mtName).CatalogBuildPoll).NotTo(BeEmpty(),
 				"poll-forced rebuild must record the poll marker it honored, even starting from a nil annotation map")
 
 			DeferCleanup(func() {
-				jobName := builder.JobName(isName, "quay.io/redhat/pollnilanno:v1")
+				jobName := builder.JobName(mtName, isName, "quay.io/redhat/pollnilanno:v1")
 				j := &batchv1.Job{}
 				if err := k8sClient.Get(localCtx, types.NamespacedName{Name: jobName, Namespace: ns}, j); err == nil {
 					prop := metav1.DeletePropagationBackground
@@ -1587,9 +1786,6 @@ var _ = Describe("Coverage tests", func() {
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      isName,
 					Namespace: ns,
-					Annotations: map[string]string{
-						"mirror.openshift.io/catalog-build-sig": buildSig,
-					},
 				},
 				Spec: mirrorv1alpha1.ImageSetSpec{
 					Mirror: mirrorv1alpha1.Mirror{
@@ -1598,13 +1794,14 @@ var _ = Describe("Coverage tests", func() {
 				},
 			}
 			Expect(k8sClient.Create(localCtx, is)).To(Succeed())
+			setTargetStatus(localCtx, is, mtName, func(ts *mirrorv1alpha1.ImageSetTargetStatus) { ts.CatalogBuildSig = buildSig })
 			DeferCleanup(func() { _ = k8sClient.Delete(localCtx, is) })
 
 			state := imagestate.ImageState{
 				"d1": {Source: "s1", State: "Mirrored", Origin: imagestate.OriginOperator, EntrySig: sig},
 			}
 			cm := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: isName + "-images", Namespace: ns},
+				ObjectMeta: metav1.ObjectMeta{Name: imagestate.ConfigMapName(mtName, isName), Namespace: ns},
 				BinaryData: map[string][]byte{"images.json.gz": mustGzipJSON(state)},
 			}
 			Expect(k8sClient.Create(localCtx, cm)).To(Succeed())
@@ -1613,7 +1810,7 @@ var _ = Describe("Coverage tests", func() {
 			// A build job for this catalog is already active (default status,
 			// i.e. Pending) — the poll-expiry rebuild must not be forced while
 			// it is in flight.
-			jobName := builder.JobName(isName, "quay.io/redhat/pollbusy:v1")
+			jobName := builder.JobName(mtName, isName, "quay.io/redhat/pollbusy:v1")
 			job := &batchv1.Job{
 				ObjectMeta: metav1.ObjectMeta{Name: jobName, Namespace: ns},
 				Spec: batchv1.JobSpec{
@@ -1632,7 +1829,7 @@ var _ = Describe("Coverage tests", func() {
 			})
 
 			Expect(k8sClient.Get(localCtx, types.NamespacedName{Name: isName, Namespace: ns}, is)).To(Succeed())
-			is.Status.LastSuccessfulPollTime = &metav1.Time{Time: time.Now().Add(-48 * time.Hour)}
+			is.Status.EnsureTargetStatus(mtName).LastSuccessfulPollTime = &metav1.Time{Time: time.Now().Add(-48 * time.Hour)}
 			Expect(k8sClient.Status().Update(localCtx, is)).To(Succeed())
 
 			r := &ImageSetReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), CatalogBuildMgr: bm}
@@ -1640,7 +1837,7 @@ var _ = Describe("Coverage tests", func() {
 			Expect(r.reconcileCatalogBuildJobs(localCtx, is, mt, true)).To(Succeed())
 
 			Expect(k8sClient.Get(localCtx, types.NamespacedName{Name: isName, Namespace: ns}, is)).To(Succeed())
-			Expect(is.Annotations["mirror.openshift.io/catalog-build-poll-sig"]).To(BeEmpty(),
+			Expect(is.Status.TargetStatus(mtName).CatalogBuildPoll).To(BeEmpty(),
 				"poll-forced rebuild must not fire while the existing build job is still Pending/Running")
 		})
 
@@ -1676,21 +1873,20 @@ var _ = Describe("Coverage tests", func() {
 				Expect(k8sClient.Create(localCtx, mt)).To(Succeed())
 				DeferCleanup(func() { _ = k8sClient.Delete(localCtx, mt) })
 
-				annotations := map[string]string{catalogBuildSigAnnotation: bm.BuildSignature(ops)}
-				if builtDigests != "" {
-					annotations[catalogBuildDigestsAnnotation] = builtDigests
-				}
 				is := &mirrorv1alpha1.ImageSet{
-					ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Annotations: annotations},
+					ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 					Spec:       mirrorv1alpha1.ImageSetSpec{Mirror: mirrorv1alpha1.Mirror{Operators: ops}},
 				}
 				Expect(k8sClient.Create(localCtx, is)).To(Succeed())
 				DeferCleanup(func() { _ = k8sClient.Delete(localCtx, is) })
-				setCondition(&is.Status.Conditions, conditionCatalogReady, metav1.ConditionTrue, "CatalogBuildSucceeded", "built", is.Generation)
-				Expect(k8sClient.Status().Update(localCtx, is)).To(Succeed())
+				setTargetStatus(localCtx, is, mt.Name, func(ts *mirrorv1alpha1.ImageSetTargetStatus) {
+					ts.CatalogBuildSig = bm.BuildSignature(ops)
+					ts.CatalogBuildDigests = builtDigests
+					setCondition(&ts.Conditions, conditionCatalogReady, metav1.ConditionTrue, "CatalogBuildSucceeded", "built", is.Generation)
+				})
 
 				job := &batchv1.Job{
-					ObjectMeta: metav1.ObjectMeta{Name: builder.JobName(name, ops[0].Catalog), Namespace: ns},
+					ObjectMeta: metav1.ObjectMeta{Name: builder.JobName(mt.Name, name, ops[0].Catalog), Namespace: ns},
 					Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
 						Containers:    []corev1.Container{{Name: "build", Image: "busybox"}},
 						RestartPolicy: corev1.RestartPolicyNever,
@@ -1730,35 +1926,35 @@ var _ = Describe("Coverage tests", func() {
 				is, oldJob := setup("is-content-changed", ops, fpA)
 
 				// The manager resolved a newer catalog digest; its bundles are still pending.
-				seedResolvedState(localCtx, is, "Pending", nil, map[string]string{key: mirrorv1alpha1.OperatorCacheValue(digestB)})
+				seedResolvedState(localCtx, is, mt, "Pending", nil, map[string]string{key: mirrorv1alpha1.OperatorCacheValue(digestB)})
 				Expect(r.reconcileCatalogBuildJobs(localCtx, is, mt, false)).To(Succeed())
 				current := &batchv1.Job{}
 				Expect(k8sClient.Get(localCtx, types.NamespacedName{Name: oldJob.Name, Namespace: ns}, current)).To(Succeed())
 				Expect(current.UID).To(Equal(oldJob.UID), "the existing catalog must be kept while the new content is pending")
 				Expect(k8sClient.Get(localCtx, types.NamespacedName{Name: is.Name, Namespace: ns}, is)).To(Succeed())
-				Expect(is.Annotations[catalogBuildDigestsAnnotation]).To(Equal(fpA))
+				Expect(is.Status.TargetStatus(mt.Name).CatalogBuildDigests).To(Equal(fpA))
 				Expect(apimeta.FindStatusCondition(is.Status.Conditions, conditionCatalogReady).Reason).To(Equal(reasonWaitingForOperatorMirror))
 
 				// Mirroring finished: rebuild, pinned to the new digest.
-				seedResolvedState(localCtx, is, "Mirrored", nil, map[string]string{key: mirrorv1alpha1.OperatorCacheValue(digestB)})
+				seedResolvedState(localCtx, is, mt, "Mirrored", nil, map[string]string{key: mirrorv1alpha1.OperatorCacheValue(digestB)})
 				Expect(r.reconcileCatalogBuildJobs(localCtx, is, mt, false)).To(Succeed())
 				Expect(k8sClient.Get(localCtx, types.NamespacedName{Name: oldJob.Name, Namespace: ns}, current)).To(Succeed())
 				Expect(current.UID).NotTo(Equal(oldJob.UID))
 				Expect(sourceCatalogOf(oldJob.Name)).To(Equal("quay.io/redhat/contentcat@" + digestB))
 				Expect(k8sClient.Get(localCtx, types.NamespacedName{Name: is.Name, Namespace: ns}, is)).To(Succeed())
-				Expect(is.Annotations[catalogBuildDigestsAnnotation]).NotTo(Equal(fpA))
+				Expect(is.Status.TargetStatus(mt.Name).CatalogBuildDigests).NotTo(Equal(fpA))
 			})
 
 			It("rebuilds a catalog built before digests were recorded once everything is mirrored", func() {
 				op := mirrorv1alpha1.Operator{Catalog: "quay.io/redhat/legacybuilt:v1"}
 				is, oldJob := setup("is-legacy-built", []mirrorv1alpha1.Operator{op}, "")
-				seedResolvedState(localCtx, is, "Mirrored", nil, nil)
+				seedResolvedState(localCtx, is, mt, "Mirrored", nil, nil)
 				Expect(r.reconcileCatalogBuildJobs(localCtx, is, mt, false)).To(Succeed())
 				current := &batchv1.Job{}
 				Expect(k8sClient.Get(localCtx, types.NamespacedName{Name: oldJob.Name, Namespace: ns}, current)).To(Succeed())
 				Expect(current.UID).NotTo(Equal(oldJob.UID))
 				Expect(k8sClient.Get(localCtx, types.NamespacedName{Name: is.Name, Namespace: ns}, is)).To(Succeed())
-				Expect(is.Annotations[catalogBuildDigestsAnnotation]).NotTo(BeEmpty())
+				Expect(is.Status.TargetStatus(mt.Name).CatalogBuildDigests).NotTo(BeEmpty())
 			})
 
 			It("lets a running build finish before starting the rebuild for new content", func() {
@@ -1767,14 +1963,14 @@ var _ = Describe("Coverage tests", func() {
 				key := mirrorv1alpha1.CatalogDigestAnnotationKey(mirrorv1alpha1.OperatorEntrySignature(op))
 				fpA := catalogDigestsFingerprint(map[string]string{key: mirrorv1alpha1.OperatorCacheValue(digestA)}, ops)
 				is, running := setup("is-rebuild-busy", ops, fpA, false)
-				seedResolvedState(localCtx, is, "Mirrored", nil, map[string]string{key: mirrorv1alpha1.OperatorCacheValue(digestB)})
+				seedResolvedState(localCtx, is, mt, "Mirrored", nil, map[string]string{key: mirrorv1alpha1.OperatorCacheValue(digestB)})
 
 				Expect(r.reconcileCatalogBuildJobs(localCtx, is, mt, false)).To(Succeed())
 				current := &batchv1.Job{}
 				Expect(k8sClient.Get(localCtx, types.NamespacedName{Name: running.Name, Namespace: ns}, current)).To(Succeed())
 				Expect(current.UID).To(Equal(running.UID), "a running build is never killed")
 				Expect(k8sClient.Get(localCtx, types.NamespacedName{Name: is.Name, Namespace: ns}, is)).To(Succeed())
-				Expect(is.Annotations[catalogBuildDigestsAnnotation]).To(Equal(fpA),
+				Expect(is.Status.TargetStatus(mt.Name).CatalogBuildDigests).To(Equal(fpA),
 					"the new content must not be recorded as built while the old build is still running")
 				Expect(apimeta.FindStatusCondition(is.Status.Conditions, conditionCatalogReady).Reason).To(Equal("CatalogBuildRunning"))
 
@@ -1793,7 +1989,7 @@ var _ = Describe("Coverage tests", func() {
 				key := mirrorv1alpha1.CatalogDigestAnnotationKey(mirrorv1alpha1.OperatorEntrySignature(op))
 				fpA := catalogDigestsFingerprint(map[string]string{key: mirrorv1alpha1.OperatorCacheValue(digestA)}, ops)
 				is, oldJob := setup("is-unchanged", ops, fpA)
-				seedResolvedState(localCtx, is, "Mirrored", nil, map[string]string{key: mirrorv1alpha1.OperatorCacheValue(digestA)})
+				seedResolvedState(localCtx, is, mt, "Mirrored", nil, map[string]string{key: mirrorv1alpha1.OperatorCacheValue(digestA)})
 				Expect(r.reconcileCatalogBuildJobs(localCtx, is, mt, false)).To(Succeed())
 				current := &batchv1.Job{}
 				Expect(k8sClient.Get(localCtx, types.NamespacedName{Name: oldJob.Name, Namespace: ns}, current)).To(Succeed())
@@ -1827,7 +2023,7 @@ var _ = Describe("Coverage tests", func() {
 			DeferCleanup(func() { _ = k8sClient.Delete(localCtx, is) })
 
 			running := &batchv1.Job{
-				ObjectMeta: metav1.ObjectMeta{Name: builder.JobName(isName, opA.Catalog), Namespace: ns},
+				ObjectMeta: metav1.ObjectMeta{Name: builder.JobName(mt.Name, isName, opA.Catalog), Namespace: ns},
 				Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
 					Containers:    []corev1.Container{{Name: "build", Image: "busybox"}},
 					RestartPolicy: corev1.RestartPolicyNever,
@@ -1839,11 +2035,11 @@ var _ = Describe("Coverage tests", func() {
 				_ = k8sClient.Delete(localCtx, running, &client.DeleteOptions{PropagationPolicy: &prop})
 			})
 
-			seedResolvedState(localCtx, is, "Pending", nil, nil)
+			seedResolvedState(localCtx, is, mt, "Pending", nil, nil)
 			r := &ImageSetReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), CatalogBuildMgr: bm}
 			Expect(r.reconcileCatalogBuildJobs(localCtx, is, mt, false)).To(Succeed())
 
-			Expect(k8sClient.Get(localCtx, types.NamespacedName{Name: builder.JobName(isName, opB.Catalog), Namespace: ns}, &batchv1.Job{})).NotTo(Succeed())
+			Expect(k8sClient.Get(localCtx, types.NamespacedName{Name: builder.JobName(mt.Name, isName, opB.Catalog), Namespace: ns}, &batchv1.Job{})).NotTo(Succeed())
 			Expect(k8sClient.Get(localCtx, types.NamespacedName{Name: isName, Namespace: ns}, is)).To(Succeed())
 			Expect(apimeta.FindStatusCondition(is.Status.Conditions, conditionCatalogReady).Reason).To(Equal(reasonWaitingForOperatorMirror))
 		})
@@ -1861,11 +2057,13 @@ var _ = Describe("Coverage tests", func() {
 
 			op := mirrorv1alpha1.Operator{Catalog: "quay.io/redhat/nodigest-loop:v1"}
 			is := &mirrorv1alpha1.ImageSet{
-				ObjectMeta: metav1.ObjectMeta{Name: "is-nodigest-loop", Namespace: ns, Annotations: map[string]string{
-					catalogBuildSigAnnotation:     bm.BuildSignature([]mirrorv1alpha1.Operator{op}),
-					catalogBuildDigestsAnnotation: "built-earlier",
-				}},
-				Spec: mirrorv1alpha1.ImageSetSpec{Mirror: mirrorv1alpha1.Mirror{Operators: []mirrorv1alpha1.Operator{op}}},
+				ObjectMeta: metav1.ObjectMeta{Name: "is-nodigest-loop", Namespace: ns},
+				Spec:       mirrorv1alpha1.ImageSetSpec{Mirror: mirrorv1alpha1.Mirror{Operators: []mirrorv1alpha1.Operator{op}}},
+				Status: mirrorv1alpha1.ImageSetStatus{Targets: []mirrorv1alpha1.ImageSetTargetStatus{{
+					MirrorTarget:        "mt",
+					CatalogBuildSig:     bm.BuildSignature([]mirrorv1alpha1.Operator{op}),
+					CatalogBuildDigests: "built-earlier",
+				}}},
 			}
 			updates := 0
 			c := interceptor.NewClient(
@@ -1878,12 +2076,12 @@ var _ = Describe("Coverage tests", func() {
 				}},
 			)
 			// Everything mirrored, but no digest recorded for the catalog.
-			Expect(imagestate.SaveWithCatalogDigests(context.Background(), c, ns, is.Name, imagestate.ImageState{
+			Expect(imagestate.SaveWithCatalogDigests(context.Background(), c, ns, "mt", is.Name, imagestate.ImageState{
 				"d1": {Source: "s1", State: "Mirrored", Origin: imagestate.OriginOperator, EntrySig: mirrorv1alpha1.OperatorEntrySignature(op)},
 			}, nil, nil, nil)).To(Succeed())
 
 			r := &ImageSetReconciler{Client: c, Scheme: fakeScheme, CatalogBuildMgr: bm}
-			mt := &mirrorv1alpha1.MirrorTarget{Spec: mirrorv1alpha1.MirrorTargetSpec{Registry: "reg.example.com"}}
+			mt := &mirrorv1alpha1.MirrorTarget{ObjectMeta: metav1.ObjectMeta{Name: "mt"}, Spec: mirrorv1alpha1.MirrorTargetSpec{Registry: "reg.example.com"}}
 			for range 2 {
 				Expect(c.Get(context.Background(), types.NamespacedName{Name: is.Name, Namespace: ns}, is)).To(Succeed())
 				Expect(r.reconcileCatalogBuildJobs(context.Background(), is, mt, false)).To(Succeed())
@@ -1909,8 +2107,8 @@ var _ = Describe("Coverage tests", func() {
 			}
 			Expect(k8sClient.Create(localCtx, is)).To(Succeed())
 			DeferCleanup(func() { _ = k8sClient.Delete(localCtx, is) })
-			seedResolvedState(localCtx, is, "Mirrored", nil, nil)
-			is.Status.ObservedGeneration = is.Generation - 1
+			seedResolvedState(localCtx, is, mt, "Mirrored", nil, nil)
+			is.Status.EnsureTargetStatus(mt.Name).ObservedGeneration = is.Generation - 1
 			Expect(k8sClient.Status().Update(localCtx, is)).To(Succeed())
 
 			r := &ImageSetReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
@@ -1952,7 +2150,7 @@ var _ = Describe("Coverage tests", func() {
 			Expect(k8sClient.Create(localCtx, is)).To(Succeed())
 			DeferCleanup(func() { _ = k8sClient.Delete(localCtx, is) })
 
-			is.Status.LastSuccessfulPollTime = &metav1.Time{Time: time.Now().Add(-48 * time.Hour)}
+			is.Status.EnsureTargetStatus(mtName).LastSuccessfulPollTime = &metav1.Time{Time: time.Now().Add(-48 * time.Hour)}
 			Expect(k8sClient.Status().Update(localCtx, is)).To(Succeed())
 
 			r := newImageSetReconciler()
@@ -2093,7 +2291,7 @@ var _ = Describe("Coverage tests", func() {
 				"d1": {Source: "s1", State: "Mirrored", Origin: imagestate.OriginAdditional},
 			}
 			removedISCM := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: removedIS + "-images", Namespace: ns},
+				ObjectMeta: metav1.ObjectMeta{Name: imagestate.ConfigMapName(mtName, removedIS), Namespace: ns},
 				BinaryData: map[string][]byte{"images.json.gz": mustGzipJSON(state)},
 			}
 			Expect(k8sClient.Create(localCtx, removedISCM)).To(Succeed())
@@ -2860,7 +3058,7 @@ var _ = Describe("Coverage tests", func() {
 			Expect(k8sClient.Status().Update(localCtx, mt)).To(Succeed())
 
 			corruptCM := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: removedIS + "-images", Namespace: ns},
+				ObjectMeta: metav1.ObjectMeta{Name: imagestate.ConfigMapName(mtName, removedIS), Namespace: ns},
 				BinaryData: map[string][]byte{"images.json.gz": []byte("not-a-gzip-stream")},
 			}
 			Expect(k8sClient.Create(localCtx, corruptCM)).To(Succeed())
@@ -3266,7 +3464,7 @@ var _ = Describe("Coverage tests", func() {
 
 			state := imagestate.ImageState{"d1": {Source: "s1", State: "Mirrored", Origin: imagestate.OriginAdditional}}
 			cm := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: removedIS + "-images", Namespace: ns},
+				ObjectMeta: metav1.ObjectMeta{Name: imagestate.ConfigMapName(mtName, removedIS), Namespace: ns},
 				BinaryData: map[string][]byte{"images.json.gz": mustGzipJSON(state)},
 			}
 			Expect(k8sClient.Create(localCtx, cm)).To(Succeed())
@@ -3307,10 +3505,11 @@ var _ = Describe("Coverage tests", func() {
 			Expect(k8sClient.Create(localCtx, is)).To(Succeed())
 			DeferCleanup(func() { _ = k8sClient.Delete(localCtx, is) })
 
-			is.Status.TotalImages = 10
-			is.Status.MirroredImages = 5
-			is.Status.PendingImages = 3
-			is.Status.FailedImages = 2
+			ts := is.Status.EnsureTargetStatus(mtName)
+			ts.TotalImages = 10
+			ts.MirroredImages = 5
+			ts.PendingImages = 3
+			ts.FailedImages = 2
 			Expect(k8sClient.Status().Update(localCtx, is)).To(Succeed())
 
 			mt := &mirrorv1alpha1.MirrorTarget{
@@ -3364,7 +3563,7 @@ var _ = Describe("Coverage tests", func() {
 				"d2": {Source: "s2", State: "Pending", Origin: imagestate.OriginAdditional},
 			}
 			cm := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: isName + "-images", Namespace: ns},
+				ObjectMeta: metav1.ObjectMeta{Name: imagestate.ConfigMapName(mtName, isName), Namespace: ns},
 				BinaryData: map[string][]byte{"images.json.gz": mustGzipJSON(state)},
 			}
 			Expect(k8sClient.Create(localCtx, cm)).To(Succeed())
@@ -3497,7 +3696,7 @@ var _ = Describe("Coverage tests", func() {
 
 			mt := &mirrorv1alpha1.MirrorTarget{ObjectMeta: metav1.ObjectMeta{Name: mtName, Namespace: ns}}
 			corruptCM := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: isName + "-images", Namespace: ns},
+				ObjectMeta: metav1.ObjectMeta{Name: imagestate.ConfigMapName(mtName, isName), Namespace: ns},
 				BinaryData: map[string][]byte{"images.json.gz": []byte("not-a-gzip-stream")},
 			}
 			Expect(k8sClient.Create(localCtx, corruptCM)).To(Succeed())
@@ -3518,7 +3717,7 @@ var _ = Describe("Coverage tests", func() {
 
 			state := imagestate.ImageState{"d1": {Source: "s1", State: "Mirrored", Origin: imagestate.OriginAdditional}}
 			isCM := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: isName + "-images", Namespace: ns},
+				ObjectMeta: metav1.ObjectMeta{Name: imagestate.ConfigMapName(mtName, isName), Namespace: ns},
 				BinaryData: map[string][]byte{"images.json.gz": mustGzipJSON(state)},
 			}
 			Expect(k8sClient.Create(localCtx, isCM)).To(Succeed())
@@ -3547,7 +3746,7 @@ var _ = Describe("Coverage tests", func() {
 
 			state := imagestate.ImageState{"d-shared": {Source: "s-shared", State: "Mirrored", Origin: imagestate.OriginAdditional}}
 			isCM := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: isName + "-images", Namespace: ns},
+				ObjectMeta: metav1.ObjectMeta{Name: imagestate.ConfigMapName(mtName, isName), Namespace: ns},
 				BinaryData: map[string][]byte{"images.json.gz": mustGzipJSON(state)},
 			}
 			Expect(k8sClient.Create(localCtx, isCM)).To(Succeed())
@@ -3571,7 +3770,7 @@ var _ = Describe("Coverage tests", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(gotIdx.Names("d-shared")).NotTo(ContainElement(isName))
 
-			Expect(k8sClient.Get(localCtx, types.NamespacedName{Name: isName + "-images", Namespace: ns}, &corev1.ConfigMap{})).To(HaveOccurred())
+			Expect(k8sClient.Get(localCtx, types.NamespacedName{Name: imagestate.ConfigMapName(mtName, isName), Namespace: ns}, &corev1.ConfigMap{})).To(HaveOccurred())
 		})
 
 		It("never deletes an image a remaining ImageSet still uses, even if the index no longer lists it as shared", func() {
@@ -3594,11 +3793,11 @@ var _ = Describe("Coverage tests", func() {
 				"d-exclusive": {Source: "s-exclusive", State: "Mirrored", Origin: imagestate.OriginAdditional},
 				"d-live":      {Source: "s-live", State: "Mirrored", Origin: imagestate.OriginAdditional},
 			}
-			Expect(imagestate.Save(localCtx, k8sClient, ns, isName, removedState, nil, nil)).To(Succeed())
+			Expect(imagestate.Save(localCtx, k8sClient, ns, mtName, isName, removedState, nil, nil)).To(Succeed())
 			keptState := imagestate.ImageState{"d-live": {Source: "s-live", State: "Mirrored", Origin: imagestate.OriginAdditional}}
-			Expect(imagestate.Save(localCtx, k8sClient, ns, keptIS, keptState, nil, nil)).To(Succeed())
+			Expect(imagestate.Save(localCtx, k8sClient, ns, mtName, keptIS, keptState, nil, nil)).To(Succeed())
 			DeferCleanup(func() {
-				_ = k8sClient.Delete(localCtx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: keptIS + "-images", Namespace: ns}})
+				_ = k8sClient.Delete(localCtx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: imagestate.ConfigMapName(mtName, keptIS), Namespace: ns}})
 			})
 
 			r := &MirrorTargetReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
@@ -3627,7 +3826,7 @@ var _ = Describe("Coverage tests", func() {
 				"d-shared":    {Source: "s-shared", State: "Mirrored", Origin: imagestate.OriginAdditional},
 			}
 			isCM := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Name: isName + "-images", Namespace: ns},
+				ObjectMeta: metav1.ObjectMeta{Name: imagestate.ConfigMapName(mtName, isName), Namespace: ns},
 				BinaryData: map[string][]byte{"images.json.gz": mustGzipJSON(state)},
 			}
 			Expect(k8sClient.Create(localCtx, isCM)).To(Succeed())
@@ -3660,7 +3859,7 @@ var _ = Describe("Coverage tests", func() {
 				_ = k8sClient.Delete(localCtx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: mtName + "-images-index", Namespace: ns}})
 			})
 
-			Expect(k8sClient.Get(localCtx, types.NamespacedName{Name: isName + "-images", Namespace: ns}, &corev1.ConfigMap{})).To(HaveOccurred())
+			Expect(k8sClient.Get(localCtx, types.NamespacedName{Name: imagestate.ConfigMapName(mtName, isName), Namespace: ns}, &corev1.ConfigMap{})).To(HaveOccurred())
 		})
 	})
 
@@ -3792,9 +3991,9 @@ var _ = Describe("Coverage tests", func() {
 				// deleting the orphan by digest would remove this one too.
 				"reg.example.com/pinned:sha256-1111111111111111111111111111111111111111111111111111111111111111": {Source: "s3", State: "Mirrored", Origin: imagestate.OriginOperator},
 			}
-			Expect(imagestate.Save(localCtx, k8sClient, ns, isName, live, nil, nil)).To(Succeed())
+			Expect(imagestate.Save(localCtx, k8sClient, ns, mtName, isName, live, nil, nil)).To(Succeed())
 			DeferCleanup(func() {
-				_ = k8sClient.Delete(localCtx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: isName + "-images", Namespace: ns}})
+				_ = k8sClient.Delete(localCtx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: imagestate.ConfigMapName(mtName, isName), Namespace: ns}})
 			})
 
 			r := &MirrorTargetReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
@@ -3825,9 +4024,9 @@ var _ = Describe("Coverage tests", func() {
 
 			state := imagestate.ImageState{"reg.example.com/readded:v1": {Source: "s", State: "Mirrored", Origin: imagestate.OriginOperator}}
 			Expect(imagestate.SaveRaw(localCtx, k8sClient, ns, imagestate.OrphansConfigMapName(mtName), state, nil, nil)).To(Succeed())
-			Expect(imagestate.Save(localCtx, k8sClient, ns, isName, state, nil, nil)).To(Succeed())
+			Expect(imagestate.Save(localCtx, k8sClient, ns, mtName, isName, state, nil, nil)).To(Succeed())
 			DeferCleanup(func() {
-				_ = k8sClient.Delete(localCtx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: isName + "-images", Namespace: ns}})
+				_ = k8sClient.Delete(localCtx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: imagestate.ConfigMapName(mtName, isName), Namespace: ns}})
 			})
 
 			r := &MirrorTargetReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}

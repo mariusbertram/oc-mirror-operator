@@ -65,7 +65,7 @@ operator is namespace-scoped: informers are restricted to the operator namespace
 | Reconciler | Watches | Creates / maintains |
 |---|---|---|
 | `MirrorTargetReconciler` | MirrorTarget, ImageSet create/delete and status-count changes (for aggregation), the manager's `<target>-images-summary` ConfigMap, owned objects | Coordinator/worker ServiceAccounts, Roles, RoleBindings; NetworkPolicies; the manager Deployment (`Recreate` strategy, so two managers never run at once) and Service; the Resource API Deployment/Service/RBAC (shared per namespace); Route/Ingress/HTTPRoute; cleanup Jobs; `status` aggregation; finalizer that deletes the manager and waits for its pods on deletion. |
-| `ImageSetReconciler` | ImageSet, MirrorTarget (to requeue its ImageSets), `*-images` ConfigMaps | Catalog-build Jobs, gated on the ImageSet being fully mirrored and pinned to the catalog digest stored with the state; the `CatalogReady` condition; `catalog-build-*` bookkeeping annotations. |
+| `ImageSetReconciler` | ImageSet, MirrorTarget (to requeue its ImageSets), image-state ConfigMaps | Catalog-build Jobs per listing MirrorTarget, each gated on that target having mirrored the whole ImageSet and pinned to the catalog digest stored with its state; the per-target `CatalogReady` condition and build bookkeeping in `status.targets[]`; the top-level status summarised from all targets; removal of `recollect`/`force-resync` once every target handled them. |
 | `MirrorExportReconciler` | MirrorExport, owned Job/ConfigMap/RBAC | Export ServiceAccount/Role scoped to one ConfigMap, the artifacts ConfigMap, the export-build Job; `Ready` condition and `status.totalImages`. |
 | `ConsolePluginReconciler` | The `ConsolePlugin` CR (cluster-scoped, OpenShift only) | Plugin Deployment, Service, RBAC, the `ConsolePlugin` CR with a cleanup finalizer. Skipped when the CRD or `PLUGIN_IMAGE` is absent. |
 | `MonitoringReconciler` | timer (10 min) | `oc-mirror-controller` and `oc-mirror-manager` ServiceMonitors, the `PrometheusRule`, the Grafana/console dashboard ConfigMap. ServiceMonitors/PrometheusRule are skipped without prometheus-operator CRDs, the dashboard outside OpenShift. |
@@ -81,7 +81,7 @@ immediately after a worker callback (`urgentFlush`). Each tick (`reconcile()`):
 | Phase | Work |
 |---|---|
 | **cleanup** | List worker pods; drop finished ones from `inProgress`; reset images of failed/stuck (Pending > 15 min) pods to `Pending`; delete finished pods. |
-| **A load** | On first tick, load every referenced ImageSet's `*-images` ConfigMap (and migrate a legacy consolidated map) into the in-memory `imageState`/`owners`. |
+| **A load** | On first tick, load the state ConfigMap of every referenced (MirrorTarget, ImageSet) pair (adopting a legacy per-ImageSet or consolidated map) into the in-memory `imageState`/`owners`. |
 | **B resolve** | For each ImageSet in `spec.imageSets`: honour `force-resync`; if `shouldResolve()` (empty state, `recollect`, generation change, stale cache version, poll interval elapsed), run `resolveImageSet` outside the mutex with a 1 h timeout and merge the result. |
 | **C drift** | Every `checkExistInterval`, start a background sweep (3 parallel `HEAD`s, matching regclient's per-registry limit; 2 min timeout each, timed-out checks retried once at the end of the sweep) over mirrored and permanently failed images. |
 | **D classify** | Orphan entries → `<target>-images-orphans`; `Failed` with < `maxRetries` retries whose backoff (`nextRetryAt`) has passed → `Pending`; collect pending images, bundle images first. |
@@ -198,7 +198,9 @@ base layers are transferred once per batch instead of once per image.
 See [Concepts → Where state lives](concepts.md#where-state-lives) for the list of
 objects. Design notes:
 
-- State is **partitioned per ImageSet** (`<imageset>-images`) with a small
+- State is **partitioned per (MirrorTarget, ImageSet) pair** — an ImageSet listed by
+  several MirrorTargets is mirrored, tracked, built and cleaned up independently for
+  each of them — with a small
   **shared-image index** (`<target>-images-index`) listing destinations referenced by
   more than one ImageSet. Cleanup consults the index (and the live state of remaining
   ImageSets) so a shared image is never deleted. Rationale and consistency rules are in

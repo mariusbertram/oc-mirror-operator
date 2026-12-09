@@ -137,7 +137,7 @@ See [Architecture](architecture.md) for the internals of each.
 
 | Object | Owner | Content |
 |---|---|---|
-| `<imageset>-images` ConfigMap | manager | Gzip-compressed JSON: destination → `{source, state, retryCount, lastError, permanentlyFailed, origin, entrySig, originRef, catalog, …}`. ~30 bytes per image; 50 000 images fit comfortably under the 1 MiB ConfigMap limit. Also carries the resolved catalog digests as an annotation. |
+| `<target>-<imageset>-<hash>-imagestate` ConfigMap | manager | One per (MirrorTarget, ImageSet) pair. Gzip-compressed JSON: destination → `{source, state, retryCount, lastError, permanentlyFailed, origin, entrySig, originRef, catalog, …}`. ~30 bytes per image; 50 000 images fit comfortably under the 1 MiB ConfigMap limit. Also carries the resolved catalog digests as an annotation. |
 | `<target>-images-index` ConfigMap | manager | Destinations referenced by more than one `ImageSet` (so cleanup never deletes a shared image). Only exists when something is shared. |
 | `<target>-images-summary` ConfigMap | manager | MirrorTarget-level image counts, deduplicated across `ImageSet`s, written on every state flush. The controller copies them into `MirrorTarget.status` instead of decoding every state ConfigMap. |
 | `<target>-images-orphans` ConfigMap | manager → controller | Images that dropped out of every `ImageSet` (spec narrowing, blocked). Consumed by the cleanup Job when `cleanup-policy=Delete`. |
@@ -146,9 +146,9 @@ See [Architecture](architecture.md) for the internals of each.
 | `oc-mirror-<target>-<slug>-packages` / `-upstream-packages` | manager | Package/channel/version listing of the filtered and the upstream catalog, for the console plugin. |
 | `<target>-signatures` ConfigMap | manager | Verified GPG signatures of mirrored release payloads. |
 | `<target>-worker-token` Secret | manager | Bearer token workers use for the status API. |
-| `ImageSet.status` | manager (counts, `Ready`) and controller (`CatalogReady`) | Counters, conditions, `failedImageDetails`, `lastSuccessfulPollTime`, `observedGeneration`. |
+| `ImageSet.status` | manager (its `targets[]` entry: counts, `Ready`) and controller (`CatalogReady`, top-level summary) | Per MirrorTarget in `targets[]`: counters, conditions, `failedImageDetails`, `lastSuccessfulPollTime`, `observedGeneration`; the top-level fields summarise them. |
 | `MirrorTarget.status` | controller | Aggregated counters, per-ImageSet summary, `pendingCleanup`, conditions. |
-| `ImageSet` annotations | manager | Resolution cache (`catalog-digest-<sig>`, `release-digest-<sig>`, `graph-image-built`); catalog build bookkeeping (`catalog-build-*`). Do not edit. |
+| `ImageSet` annotations | user | Only the one-shot triggers (`recollect`, `force-resync`); the resolution cache lives on the image-state ConfigMap, the catalog build bookkeeping in `status.targets[]`. |
 
 Nothing needs a PersistentVolume; a manager restart reloads everything from the
 ConfigMaps and re-adopts running worker pods.

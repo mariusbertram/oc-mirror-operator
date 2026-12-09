@@ -145,7 +145,8 @@ func TestParseFlags(t *testing.T) {
 		ok     bool
 		wantCM string
 	}{
-		{"derives ConfigMap from ImageSet", []string{"--namespace=ns", "--registry=reg", "--imageset=is"}, true, "is-images"},
+		{"derives ConfigMap from MirrorTarget and ImageSet", []string{"--namespace=ns", "--registry=reg", "--mirrortarget=mt", "--imageset=is"}, true, imagestate.ConfigMapName("mt", "is")},
+		{"imageset without mirrortarget", []string{"--namespace=ns", "--registry=reg", "--imageset=is"}, false, ""},
 		{"explicit ConfigMap", []string{"--namespace=ns", "--registry=reg", "--configmap=orph", "--insecure"}, true, "orph"},
 		{"missing registry", []string{"--namespace=ns", "--imageset=is"}, false, ""},
 		{"missing imageset and configmap", []string{"--namespace=ns", "--registry=reg"}, false, ""},

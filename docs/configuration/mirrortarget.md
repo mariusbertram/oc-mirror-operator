@@ -322,7 +322,10 @@ spec:
 
 Names of `ImageSet`s in the same namespace. Adding a name starts mirroring; removing one
 stops it and, with the [cleanup policy](#cleanup-policy), deletes its exclusive images.
-An `ImageSet` may appear in only one `MirrorTarget`.
+An `ImageSet` may be listed by several `MirrorTarget`s — for example to mirror the same
+content into two registries. Each MirrorTarget mirrors, tracks, builds catalogs for and
+cleans up its copy independently; the ImageSet's `status.targets[]` has one entry per
+MirrorTarget.
 
 ## Throughput: concurrency and batch size
 

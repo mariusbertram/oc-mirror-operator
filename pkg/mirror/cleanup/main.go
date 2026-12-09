@@ -15,10 +15,13 @@ import (
 
 // Options are the cleanup subcommand's flags.
 type Options struct {
-	ImageSet  string
-	Namespace string
-	Registry  string
-	Insecure  bool
+	ImageSet string
+	// MirrorTarget, with ImageSet, selects the state ConfigMap of that
+	// MirrorTarget's copy of the ImageSet.
+	MirrorTarget string
+	Namespace    string
+	Registry     string
+	Insecure     bool
 	// ConfigMap overrides the ConfigMap name derived from ImageSet.
 	ConfigMap string
 }
@@ -29,10 +32,11 @@ func ParseFlags(args []string) (Options, bool) {
 	var o Options
 	fs := flag.NewFlagSet("cleanup", flag.ContinueOnError)
 	fs.StringVar(&o.ImageSet, "imageset", "", "Name of the ImageSet to clean up")
+	fs.StringVar(&o.MirrorTarget, "mirrortarget", "", "Name of the MirrorTarget whose copy of the ImageSet to clean up")
 	fs.StringVar(&o.Namespace, "namespace", "", "Namespace of the ImageSet")
 	fs.StringVar(&o.Registry, "registry", "", "Target registry URL")
 	fs.BoolVar(&o.Insecure, "insecure", false, "Allow insecure registry")
-	fs.StringVar(&o.ConfigMap, "configmap", "", "Override ConfigMap name (default: derived from --imageset)")
+	fs.StringVar(&o.ConfigMap, "configmap", "", "Override ConfigMap name (default: derived from --mirrortarget and --imageset)")
 	if err := fs.Parse(args); err != nil {
 		oclog.Printf("flag parse error: %v", err)
 		return o, false
@@ -41,12 +45,12 @@ func ParseFlags(args []string) (Options, bool) {
 		oclog.Println("ERROR: --namespace and --registry are required")
 		return o, false
 	}
-	if o.ImageSet == "" && o.ConfigMap == "" {
-		oclog.Println("ERROR: --imageset or --configmap is required")
+	if (o.ImageSet == "" || o.MirrorTarget == "") && o.ConfigMap == "" {
+		oclog.Println("ERROR: --mirrortarget and --imageset, or --configmap, are required")
 		return o, false
 	}
 	if o.ConfigMap == "" {
-		o.ConfigMap = imagestate.ConfigMapName(o.ImageSet)
+		o.ConfigMap = imagestate.ConfigMapName(o.MirrorTarget, o.ImageSet)
 	}
 	return o, true
 }

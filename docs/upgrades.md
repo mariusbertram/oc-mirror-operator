@@ -82,6 +82,24 @@ layout changed).
 Only versions with user-visible changes are listed; see [CHANGELOG.md](../CHANGELOG.md)
 for everything else.
 
+### Unreleased — one ImageSet, several MirrorTargets
+
+An ImageSet may now be listed by several MirrorTargets, e.g. to mirror the same content
+into two registries. Previously the targets shared one state ConfigMap and one status,
+so the second target took over the first one's destinations and status.
+
+- State moves from `<imageset>-images` to one ConfigMap per (MirrorTarget, ImageSet)
+  pair. The manager adopts the old map on its first start and deletes it; nothing is
+  mirrored again.
+- `ImageSet.status` gains `targets[]`, one entry per MirrorTarget. The top-level
+  counts and conditions are now a summary of all entries (counts summed, `Ready` True
+  only when True for every target). Tools reading the top-level fields keep working.
+- Catalog build Jobs are named per MirrorTarget, so every operator catalog is rebuilt
+  once after the upgrade. The `mirror.openshift.io/catalog-build-*` and
+  `recollect-honored` annotations are removed from ImageSets.
+- `recollect` and `force-resync` stay on the ImageSet until every listing MirrorTarget
+  has handled them.
+
 ### v0.1.13 — architecture selection
 
 New optional fields `spec.mirror.architectures` and `spec.mirror.skipMissingArchitectures`

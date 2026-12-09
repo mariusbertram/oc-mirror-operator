@@ -41,11 +41,11 @@ func newFakeClient() *fake.ClientBuilder {
 
 // --- ConfigMapName ---
 
-func TestConfigMapName(t *testing.T) {
-	if got := ConfigMapName("my-imageset"); got != "my-imageset-images" {
+func TestLegacyConfigMapName(t *testing.T) {
+	if got := LegacyConfigMapName("my-imageset"); got != "my-imageset-images" {
 		t.Fatalf("expected my-imageset-images, got %s", got)
 	}
-	if got := ConfigMapName(""); got != "-images" {
+	if got := LegacyConfigMapName(""); got != "-images" {
 		t.Fatalf("expected -images, got %s", got)
 	}
 }
@@ -236,7 +236,7 @@ func TestDecode_CorruptGzippedJSON(t *testing.T) {
 
 func TestLoad_MissingConfigMap(t *testing.T) {
 	c := newFakeClient().Build()
-	state, err := Load(context.Background(), c, "ns", "missing")
+	state, err := Load(context.Background(), c, "ns", "mt", "missing")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -249,11 +249,11 @@ func TestLoad_ExistingConfigMap(t *testing.T) {
 	original := ImageState{"dest": {Source: "src", State: testStateMirrored}}
 	data, _ := encode(original)
 	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "test-is-images", Namespace: "ns"},
+		ObjectMeta: metav1.ObjectMeta{Name: ConfigMapName("mt", "test-is"), Namespace: "ns"},
 		BinaryData: map[string][]byte{"images.json.gz": data},
 	}
 	c := newFakeClient().WithRuntimeObjects(cm).Build()
-	state, err := Load(context.Background(), c, "ns", "test-is")
+	state, err := Load(context.Background(), c, "ns", "mt", "test-is")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -317,15 +317,15 @@ func TestCatalogDigests_RoundtripInOneConfigMap(t *testing.T) {
 	c := newFakeClient().Build()
 	ctx := context.Background()
 	digests := map[string]string{"mirror.openshift.io/catalog-digest-abc": "v1:sha256:1"}
-	if err := SaveWithCatalogDigests(ctx, c, "ns", "is", ImageState{"d": {Source: "s", State: "Pending"}}, digests, nil, nil); err != nil {
+	if err := SaveWithCatalogDigests(ctx, c, "ns", "mt", "is", ImageState{"d": {Source: "s", State: "Pending"}}, digests, nil, nil); err != nil {
 		t.Fatalf("save: %v", err)
 	}
 	// Update in place: the new digests replace the old ones in the same write.
 	digests2 := map[string]string{"mirror.openshift.io/catalog-digest-abc": "v1:sha256:2"}
-	if err := SaveWithCatalogDigests(ctx, c, "ns", "is", ImageState{"d": {Source: "s", State: testStateMirrored}}, digests2, nil, nil); err != nil {
+	if err := SaveWithCatalogDigests(ctx, c, "ns", "mt", "is", ImageState{"d": {Source: "s", State: testStateMirrored}}, digests2, nil, nil); err != nil {
 		t.Fatalf("update: %v", err)
 	}
-	state, loaded, err := LoadWithCatalogDigests(ctx, c, "ns", "is")
+	state, loaded, err := LoadWithCatalogDigests(ctx, c, "ns", "mt", "is")
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -336,18 +336,18 @@ func TestCatalogDigests_RoundtripInOneConfigMap(t *testing.T) {
 
 func TestSaveWithCatalogDigests_NoDigestsWritesNoAnnotation(t *testing.T) {
 	c := newFakeClient().Build()
-	if err := SaveWithCatalogDigests(context.Background(), c, "ns", "is", ImageState{}, nil, nil, nil); err != nil {
+	if err := SaveWithCatalogDigests(context.Background(), c, "ns", "mt", "is", ImageState{}, nil, nil, nil); err != nil {
 		t.Fatalf("save: %v", err)
 	}
 	cm := &corev1.ConfigMap{}
-	_ = c.Get(context.Background(), types.NamespacedName{Namespace: "ns", Name: ConfigMapName("is")}, cm)
+	_ = c.Get(context.Background(), types.NamespacedName{Namespace: "ns", Name: ConfigMapName("mt", "is")}, cm)
 	if _, ok := cm.Annotations[CatalogDigestsAnnotation]; ok {
 		t.Fatal("no annotation expected without digests")
 	}
 }
 
 func TestLoadWithCatalogDigests_MissingConfigMap(t *testing.T) {
-	state, digests, err := LoadWithCatalogDigests(context.Background(), newFakeClient().Build(), "ns", "missing")
+	state, digests, err := LoadWithCatalogDigests(context.Background(), newFakeClient().Build(), "ns", "mt", "missing")
 	if err != nil || state == nil || digests == nil || len(state) != 0 || len(digests) != 0 {
 		t.Fatalf("expected empty non-nil results, got %v %v %v", state, digests, err)
 	}
@@ -359,23 +359,23 @@ func TestLoadWithCatalogDigests_Errors(t *testing.T) {
 			return fmt.Errorf("get failed")
 		},
 	})
-	if _, _, err := LoadWithCatalogDigests(context.Background(), failing, "ns", "is"); err == nil {
+	if _, _, err := LoadWithCatalogDigests(context.Background(), failing, "ns", "mt", "is"); err == nil {
 		t.Fatal("expected get error")
 	}
 
 	corrupt := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: ConfigMapName("corrupt"), Namespace: "ns"},
+		ObjectMeta: metav1.ObjectMeta{Name: ConfigMapName("mt", "corrupt"), Namespace: "ns"},
 		BinaryData: map[string][]byte{"images.json.gz": []byte("not gzip")},
 	}
 	badAnno := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: ConfigMapName("bad-anno"), Namespace: "ns",
+		ObjectMeta: metav1.ObjectMeta{Name: ConfigMapName("mt", "bad-anno"), Namespace: "ns",
 			Annotations: map[string]string{CatalogDigestsAnnotation: "{not json"}},
 	}
 	c := newFakeClient().WithRuntimeObjects(corrupt, badAnno).Build()
-	if _, _, err := LoadWithCatalogDigests(context.Background(), c, "ns", "corrupt"); err == nil {
+	if _, _, err := LoadWithCatalogDigests(context.Background(), c, "ns", "mt", "corrupt"); err == nil {
 		t.Fatal("expected decode error for corrupt entries")
 	}
-	if _, _, err := LoadWithCatalogDigests(context.Background(), c, "ns", "bad-anno"); err == nil || !strings.Contains(err.Error(), CatalogDigestsAnnotation) {
+	if _, _, err := LoadWithCatalogDigests(context.Background(), c, "ns", "mt", "bad-anno"); err == nil || !strings.Contains(err.Error(), CatalogDigestsAnnotation) {
 		t.Fatalf("expected annotation decode error, got %v", err)
 	}
 }
@@ -644,7 +644,7 @@ func TestMigrate_SplitsExclusiveAndSharedEntries(t *testing.T) {
 		t.Fatalf("migrate error: %v", err)
 	}
 
-	isAState, err := Load(context.Background(), c, "ns", "is-a")
+	isAState, err := Load(context.Background(), c, "ns", "my-mt", "is-a")
 	if err != nil {
 		t.Fatalf("load is-a: %v", err)
 	}
@@ -658,7 +658,7 @@ func TestMigrate_SplitsExclusiveAndSharedEntries(t *testing.T) {
 		t.Fatalf("unexpected shared entry for is-a: %v", isAState["dest-shared"])
 	}
 
-	isBState, err := Load(context.Background(), c, "ns", "is-b")
+	isBState, err := Load(context.Background(), c, "ns", "my-mt", "is-b")
 	if err != nil {
 		t.Fatalf("load is-b: %v", err)
 	}
@@ -744,11 +744,11 @@ func TestMigrate_DeleteErrorNonNotFound(t *testing.T) {
 
 func TestSaveRaw_MarksFormat(t *testing.T) {
 	c := newFakeClient().Build()
-	if err := Save(context.Background(), c, "ns", "is", ImageState{}, nil, nil); err != nil {
+	if err := Save(context.Background(), c, "ns", "mt", "is", ImageState{}, nil, nil); err != nil {
 		t.Fatalf("save: %v", err)
 	}
 	cm := &corev1.ConfigMap{}
-	_ = c.Get(context.Background(), types.NamespacedName{Namespace: "ns", Name: ConfigMapName("is")}, cm)
+	_ = c.Get(context.Background(), types.NamespacedName{Namespace: "ns", Name: ConfigMapName("mt", "is")}, cm)
 	if cm.Annotations[FormatAnnotation] != FormatPerImageSet {
 		t.Fatalf("format annotation = %q", cm.Annotations[FormatAnnotation])
 	}
@@ -758,8 +758,10 @@ func TestMigrate_KeepsStateOfImageSetNamedLikeMirrorTarget(t *testing.T) {
 	state := ImageState{"reg.io/a:v1": {Source: "s", State: testStateMirrored, Origin: OriginAdditional}}
 
 	t.Run("annotated", func(t *testing.T) {
+		// The legacy per-ImageSet ConfigMap of ImageSet "mirror" shares the
+		// legacy consolidated name of MirrorTarget "mirror".
 		c := newFakeClient().Build()
-		if err := Save(context.Background(), c, "ns", "mirror", state, nil, nil); err != nil {
+		if err := SaveRaw(context.Background(), c, "ns", LegacyConfigMapName("mirror"), state, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		assertMigrationKeepsState(t, c)
@@ -783,7 +785,7 @@ func assertMigrationKeepsState(t *testing.T, c client.Client) {
 	if err := MigrateConsolidatedToPerImageSet(context.Background(), c, "ns", "mirror", nil, nil); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	got, err := Load(context.Background(), c, "ns", "mirror")
+	got, err := LoadByConfigMapName(context.Background(), c, "ns", LegacyConfigMapName("mirror"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -793,8 +795,7 @@ func assertMigrationKeepsState(t *testing.T, c client.Client) {
 }
 
 // A genuine legacy map whose referencing ImageSets include one named like
-// the MirrorTarget migrates that ImageSet into the very same ConfigMap,
-// which must then not be deleted.
+// the MirrorTarget migrates every ImageSet into its per-target ConfigMap.
 func TestMigrate_LegacyWithImageSetNamedLikeMirrorTarget(t *testing.T) {
 	legacy := map[string]*legacyImageEntry{
 		"dest-own":   {Source: "s1", State: testStateMirrored, Refs: []legacyImageRef{{ImageSet: "mirror", Origin: OriginAdditional}}},
@@ -814,11 +815,11 @@ func TestMigrate_LegacyWithImageSetNamedLikeMirrorTarget(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 
-	own, _ := Load(context.Background(), c, "ns", "mirror")
+	own, _ := Load(context.Background(), c, "ns", "mirror", "mirror")
 	if len(own) != 1 || own["dest-own"] == nil {
 		t.Errorf("same-named ImageSet state = %v, want only dest-own", own)
 	}
-	other, _ := Load(context.Background(), c, "ns", "other")
+	other, _ := Load(context.Background(), c, "ns", "mirror", "other")
 	if other["dest-other"] == nil {
 		t.Errorf("other ImageSet state = %v", other)
 	}
@@ -826,7 +827,7 @@ func TestMigrate_LegacyWithImageSetNamedLikeMirrorTarget(t *testing.T) {
 	if err := MigrateConsolidatedToPerImageSet(context.Background(), c, "ns", "mirror", nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if again, _ := Load(context.Background(), c, "ns", "mirror"); len(again) != 1 {
+	if again, _ := Load(context.Background(), c, "ns", "mirror", "mirror"); len(again) != 1 {
 		t.Errorf("second migration changed the state: %v", again)
 	}
 }

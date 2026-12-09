@@ -26,7 +26,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
@@ -189,7 +188,6 @@ func (m *MirrorManager) resolveImageSet(ctx context.Context, is *mirrorv1alpha1.
 		annotations = map[string]string{}
 	}
 	_, recollect := annotations[mirrorv1alpha1.RecollectAnnotation]
-	annotationsChanged := false
 	newAnnotations := copyMap(annotations)
 
 	newState = make(imagestate.ImageState, len(currentState))
@@ -208,21 +206,15 @@ func (m *MirrorManager) resolveImageSet(ctx context.Context, is *mirrorv1alpha1.
 		}
 	}
 
-	releaseChanged, releaseHadError, err := m.resolveReleaseSection(ctx, collector, is, mt, currentState, newState, newAnnotations, recollect)
+	_, releaseHadError, err := m.resolveReleaseSection(ctx, collector, is, mt, currentState, newState, newAnnotations, recollect)
 	if err != nil {
 		return nil, false, false, fmt.Errorf("resolve releases: %w", err)
 	}
-	if releaseChanged {
-		annotationsChanged = true
-	}
 	hadError = hadError || releaseHadError
 
-	operatorChanged, operatorHadError, err := m.resolveOperatorSection(ctx, collector, resolver, is, mt, currentState, newState, newAnnotations, recollect)
+	_, operatorHadError, err := m.resolveOperatorSection(ctx, collector, resolver, is, mt, currentState, newState, newAnnotations, recollect)
 	if err != nil {
 		return nil, false, false, fmt.Errorf("resolve operators: %w", err)
-	}
-	if operatorChanged {
-		annotationsChanged = true
 	}
 	hadError = hadError || operatorHadError
 
@@ -243,9 +235,7 @@ func (m *MirrorManager) resolveImageSet(ctx context.Context, is *mirrorv1alpha1.
 	helmHadError := m.resolveHelmCharts(ctx, collector, is, mt, currentState, newState)
 	hadError = hadError || helmHadError
 
-	if m.resolveGraphImage(ctx, is, mt, newAnnotations, recollect) {
-		annotationsChanged = true
-	}
+	m.resolveGraphImage(ctx, is, mt, newAnnotations, recollect)
 
 	// Remove any entry matching spec.mirror.blockedImages, regardless of which
 	// origin produced it (including entries carried over from a previous
@@ -256,26 +246,12 @@ func (m *MirrorManager) resolveImageSet(ctx context.Context, is *mirrorv1alpha1.
 	filterBlockedImages(newState, is.Spec.Mirror.BlockedImages)
 
 	// Drop any annotation whose sig is no longer in spec.
-	if pruneObsoleteCacheAnnotations(newAnnotations, is) {
-		annotationsChanged = true
-	}
+	pruneObsoleteCacheAnnotations(newAnnotations, is)
 
-	// Clear the recollect annotation if it was honored, and leave a durable
-	// marker the ImageSet controller turns into one catalog rebuild.
-	if recollect {
-		delete(newAnnotations, mirrorv1alpha1.RecollectAnnotation)
-		newAnnotations[mirrorv1alpha1.RecollectHonoredAnnotation] = time.Now().UTC().Format(time.RFC3339Nano)
-		annotationsChanged = true
-	}
-
-	if annotationsChanged {
-		if err := m.patchImageSetAnnotations(ctx, is, newAnnotations); err != nil {
-			oclog.Printf("Warning: failed to patch annotations on ImageSet %s: %v\n", is.Name, err)
-		}
-	}
-	// Reflect what newState was resolved against onto the caller's copy, so
-	// the caller can record the matching catalog digests alongside newState
-	// (see MirrorManager.catalogDigests) even if the patch above failed.
+	// The resolve-cache annotations describe what THIS MirrorTarget resolved;
+	// the caller stores them in its own state ConfigMap of the ImageSet
+	// (other MirrorTargets may mirror the same ImageSet), never on the
+	// ImageSet itself. Recollect bookkeeping is the caller's as well.
 	is.Annotations = newAnnotations
 
 	stateChanged = !equalState(currentState, newState)
@@ -944,17 +920,6 @@ func filterBlockedImages(state imagestate.ImageState, blocked []mirrorv1alpha1.B
 	}
 }
 
-// catalogDigestsOf returns only the catalog-digest cache annotations.
-func catalogDigestsOf(annotations map[string]string) map[string]string {
-	out := make(map[string]string)
-	for k, v := range annotations {
-		if strings.HasPrefix(k, mirrorv1alpha1.CatalogDigestAnnotationPrefix) {
-			out[k] = v
-		}
-	}
-	return out
-}
-
 func pruneObsoleteCacheAnnotations(annotations map[string]string, is *mirrorv1alpha1.ImageSet) bool {
 	desired := map[string]bool{}
 	arch := is.Spec.Mirror.Platform.Architectures
@@ -979,50 +944,6 @@ func pruneObsoleteCacheAnnotations(annotations map[string]string, is *mirrorv1al
 		}
 	}
 	return removed
-}
-
-// patchImageSetAnnotations re-applies the manager-owned cache annotations to
-// the ImageSet using retry-on-conflict.
-//
-// is.Annotations must still hold the annotations the resolve started from:
-// the recollect annotation is only removed if it still has the value that
-// was honored, so a recollect requested while the resolve was running is
-// kept for the next one instead of being silently dropped.
-func (m *MirrorManager) patchImageSetAnnotations(ctx context.Context, is *mirrorv1alpha1.ImageSet, desired map[string]string) error {
-	honoredRecollect, recollectHonored := is.Annotations[mirrorv1alpha1.RecollectAnnotation]
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		fresh := &mirrorv1alpha1.ImageSet{}
-		if err := m.Client.Get(ctx, client.ObjectKey{Namespace: is.Namespace, Name: is.Name}, fresh); err != nil {
-			if apierrors.IsNotFound(err) {
-				return nil
-			}
-			return err
-		}
-		if fresh.Annotations == nil {
-			fresh.Annotations = map[string]string{}
-		}
-		for k, v := range fresh.Annotations {
-			if strings.HasPrefix(k, mirrorv1alpha1.CatalogDigestAnnotationPrefix) ||
-				strings.HasPrefix(k, mirrorv1alpha1.ReleaseDigestAnnotationPrefix) ||
-				k == mirrorv1alpha1.GraphImageBuiltAnnotation {
-				delete(fresh.Annotations, k)
-			}
-			if k == mirrorv1alpha1.RecollectAnnotation && recollectHonored && v == honoredRecollect {
-				if _, keep := desired[k]; !keep {
-					delete(fresh.Annotations, k)
-				}
-			}
-		}
-		for k, v := range desired {
-			if strings.HasPrefix(k, mirrorv1alpha1.CatalogDigestAnnotationPrefix) ||
-				strings.HasPrefix(k, mirrorv1alpha1.ReleaseDigestAnnotationPrefix) ||
-				k == mirrorv1alpha1.GraphImageBuiltAnnotation ||
-				k == mirrorv1alpha1.RecollectHonoredAnnotation {
-				fresh.Annotations[k] = v
-			}
-		}
-		return m.Client.Update(ctx, fresh)
-	})
 }
 
 func equalState(a, b imagestate.ImageState) bool {
@@ -1273,27 +1194,6 @@ func (m *MirrorManager) resetFailedForRecollectLocked(isName string) bool {
 	return changed
 }
 
-// clearForceResyncAnnotation removes the one-shot ForceResyncAnnotation from
-// the ImageSet after resetImageSetToPendingLocked has applied its effect, so
-// it doesn't keep re-triggering on every subsequent reconcile. Runs outside
-// m.mu — it's a network call, matching patchImageSetAnnotations.
-func (m *MirrorManager) clearForceResyncAnnotation(ctx context.Context, is *mirrorv1alpha1.ImageSet) error {
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		fresh := &mirrorv1alpha1.ImageSet{}
-		if err := m.Client.Get(ctx, client.ObjectKey{Namespace: is.Namespace, Name: is.Name}, fresh); err != nil {
-			if apierrors.IsNotFound(err) {
-				return nil
-			}
-			return err
-		}
-		if _, ok := fresh.Annotations[mirrorv1alpha1.ForceResyncAnnotation]; !ok {
-			return nil
-		}
-		delete(fresh.Annotations, mirrorv1alpha1.ForceResyncAnnotation)
-		return m.Client.Update(ctx, fresh)
-	})
-}
-
 // hasOwner reports whether isName is among owners[dest].
 func hasOwner(owners map[string][]string, dest, isName string) bool {
 	for _, n := range owners[dest] {
@@ -1416,6 +1316,13 @@ func (m *MirrorManager) loadPartitionedState(ctx context.Context, mt *mirrorv1al
 		oclog.Printf("Warning: failed to migrate legacy consolidated state: %v\n", err)
 	}
 
+	// Needed to decide which MirrorTarget adopts legacy per-ImageSet state.
+	mtList := &mirrorv1alpha1.MirrorTargetList{}
+	if err := m.Client.List(ctx, mtList, client.InNamespace(m.Namespace)); err != nil {
+		oclog.Printf("Warning: failed to list MirrorTargets: %v\n", err)
+		mtList = nil
+	}
+
 	imageState := make(imagestate.ImageState)
 	owners := make(map[string][]string)
 	ownerMeta := make(map[string]map[string]specMeta)
@@ -1425,7 +1332,11 @@ func (m *MirrorManager) loadPartitionedState(ctx context.Context, mt *mirrorv1al
 		if !containsString(mt.Spec.ImageSets, is.Name) {
 			continue
 		}
-		isState, digests, loadErr := imagestate.LoadWithCatalogDigests(ctx, m.Client, m.Namespace, is.Name)
+		if _, err := imagestate.AdoptLegacyImageSetState(ctx, m.Client, m.Namespace, m.TargetName, is.Name,
+			m.mayAdoptLegacyState(mt, is.Name, mtList), inRegistry(mt.Spec.Registry), mt, m.Scheme); err != nil {
+			oclog.Printf("Warning: failed to adopt legacy state of ImageSet %s: %v\n", is.Name, err)
+		}
+		isState, digests, loadErr := imagestate.LoadWithCatalogDigests(ctx, m.Client, m.Namespace, m.TargetName, is.Name)
 		if loadErr != nil {
 			oclog.Printf("Warning: failed to load state for ImageSet %s: %v\n", is.Name, loadErr)
 			continue
@@ -1434,7 +1345,7 @@ func (m *MirrorManager) loadPartitionedState(ctx context.Context, mt *mirrorv1al
 			// State written before digests were recorded alongside it: adopt
 			// the ImageSet's own cache annotations once, which were written by
 			// the same resolve that produced this state.
-			digests = catalogDigestsOf(is.Annotations)
+			digests = resolveCacheOf(is.Annotations)
 		}
 		catalogDigests[is.Name] = digests
 		for dest, entry := range isState {

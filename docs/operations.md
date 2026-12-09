@@ -132,16 +132,18 @@ The manager re-resolves every entry of the `ImageSet` **ignoring the resolution 
 (Cincinnati graph, catalog FBC, Helm charts are fetched again), gives failed images —
 including permanently failed ones — a fresh retry cycle, rebuilds the OSUS graph image if
 enabled, and asks for a rebuild of the filtered catalog once all images are mirrored.
-Already mirrored images are left alone. The annotation is removed once the recollect has
-been honoured; the value is irrelevant, it just has to change to trigger again. A
-recollect requested while a resolution is already running is not lost — the manager only
-removes the value it actually honoured.
+Already mirrored images are left alone. Every MirrorTarget listing the ImageSet honours
+the recollect on its own and records the value in its `status.targets[]` entry
+(`recollectHandled`); the annotation is removed once all of them have. The value is
+irrelevant, it just has to change to trigger again. A recollect requested while a
+resolution is already running is not lost — only the value actually honoured is
+recorded.
 
 A permanently failed image keeps its `permanentlyFailed` marker while it is retried, so
 it still counts as failed (not pending) in the status and does not hold back the catalog
-build. When the manager honours a recollect it records the
-`mirror.openshift.io/recollect-honored` annotation; the ImageSet controller turns each
-new value into exactly one catalog rebuild once mirroring has finished.
+build. When a manager honours a recollect it records a new `recollectHonored` value in
+its target's status entry; the ImageSet controller turns each new value into exactly one
+rebuild of that target's catalog once its mirroring has finished.
 
 Use it after fixing credentials or network problems, after an upstream image reappeared,
 and after spec edits that the cache does not detect (see

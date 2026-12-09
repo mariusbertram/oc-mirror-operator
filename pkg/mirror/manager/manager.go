@@ -189,6 +189,13 @@ type MirrorManager struct {
 	// it can see — never to a digest resolved moments ago whose Pending
 	// entries haven't been flushed yet.
 	catalogDigests map[string]map[string]string
+	// triggers holds, per ImageSet, the one-shot annotation values (recollect,
+	// force-resync) this MirrorTarget has handled and the marker of its last
+	// honored recollect. Several MirrorTargets may mirror the same ImageSet,
+	// so a manager never removes those annotations: it records what it
+	// handled in its own entry of ImageSet.status.targets (Phase G), and the
+	// ImageSet controller removes an annotation once every target has.
+	triggers       map[string]triggerState
 	lastDriftCheck time.Time // last time a drift-check sweep was started
 	stateDirty     bool      // true when imageState/owners has unsaved changes
 	summaryWritten bool      // true once the MirrorTarget summary ConfigMap was written
@@ -1360,6 +1367,15 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 		m.loadPartitionedState(ctx, mt, imageSets)
 	}
 
+	// From here on every listed ImageSet is seen as this MirrorTarget sees
+	// it: status, cache annotations and pending triggers are its own (see
+	// targetViewLocked).
+	for i := range imageSets.Items {
+		if containsString(mt.Spec.ImageSets, imageSets.Items[i].Name) {
+			imageSets.Items[i] = *m.targetViewLocked(&imageSets.Items[i])
+		}
+	}
+
 	// Forget ImageSets that were removed from spec.imageSets since the state
 	// was loaded, so their images stop being dispatched, drift-checked and
 	// flushed. Cleanup of a removed ImageSet is the MirrorTarget
@@ -1384,25 +1400,20 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 		if !containsString(mt.Spec.ImageSets, is.Name) {
 			continue
 		}
-		if _, forceResync := is.Annotations[mirrorv1alpha1.ForceResyncAnnotation]; forceResync {
+		if value, forceResync := is.Annotations[mirrorv1alpha1.ForceResyncAnnotation]; forceResync {
 			if m.resetImageSetToPendingLocked(is.Name) {
 				m.stateDirty = true
-				m.statusDirty = true
 				oclog.Printf("Force resync requested for ImageSet %s: reset all owned images to Pending\n", is.Name)
 			}
-			isCopy := is.DeepCopy()
-			m.mu.Unlock()
-			if err := m.clearForceResyncAnnotation(ctx, isCopy); err != nil {
-				oclog.Printf("Warning: failed to clear force-resync annotation on ImageSet %s: %v\n", is.Name, err)
-			}
-			m.mu.Lock()
+			m.setTriggerLocked(is.Name, func(t *triggerState) { t.forceResyncHandled = value })
+			delete(is.Annotations, mirrorv1alpha1.ForceResyncAnnotation)
 		}
 		isView := m.filterByImageSetLocked(is.Name)
 		if shouldResolve(&is, mt, isView) {
 			isCopy := is.DeepCopy()
 			isViewSnap := cloneImageState(isView)
 			m.mu.Unlock()
-			_, recollect := is.Annotations[mirrorv1alpha1.RecollectAnnotation]
+			recollectValue, recollect := is.Annotations[mirrorv1alpha1.RecollectAnnotation]
 			resolveCtx, cancelResolve := context.WithTimeout(ctx, resolveTimeout)
 			newPerISState, resolved, hadError, resolveErr := m.resolveImageSet(resolveCtx, isCopy, mt, isViewSnap)
 			cancelResolve()
@@ -1433,15 +1444,24 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 					m.recordOwnerMetaLocked(is.Name, newPerISState)
 					m.stateDirty = true
 				}
-				if recollect && m.resetFailedForRecollectLocked(is.Name) {
-					oclog.Printf("Recollect for ImageSet %s: reset failed images to Pending for a fresh retry cycle\n", is.Name)
-					m.stateDirty = true
-					m.statusDirty = true
+				if recollect {
+					if m.resetFailedForRecollectLocked(is.Name) {
+						oclog.Printf("Recollect for ImageSet %s: reset failed images to Pending for a fresh retry cycle\n", is.Name)
+						m.stateDirty = true
+					}
+					// Recorded as handled, plus a fresh honored marker the
+					// ImageSet controller turns into exactly one catalog
+					// rebuild for this target.
+					honored := time.Now().UTC().Format(time.RFC3339Nano)
+					m.setTriggerLocked(is.Name, func(t *triggerState) {
+						t.recollectHandled = recollectValue
+						t.recollectHonored = honored
+					})
 				}
 				// Either merged just above, or equal to what's already in
-				// memory — so the digests this resolve used now describe
+				// memory — so the cache keys this resolve used now describe
 				// is.Name's entries in m.imageState.
-				if m.setCatalogDigestsLocked(is.Name, catalogDigestsOf(isCopy.Annotations)) {
+				if m.setCatalogDigestsLocked(is.Name, resolveCacheOf(isCopy.Annotations)) {
 					m.stateDirty = true
 				}
 			}
@@ -1658,7 +1678,7 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 				continue
 			}
 			isView := m.filterByImageSetLocked(is.Name)
-			m.updateImageSetStatusLocked(ctx, &is, isView, justResolvedISes[is.Name] && !hadErrorISes[is.Name])
+			m.updateImageSetStatusLocked(ctx, mt, &is, isView, justResolvedISes[is.Name] && !hadErrorISes[is.Name])
 		}
 		m.statusDirty = false
 	}
@@ -1702,6 +1722,11 @@ func (m *MirrorManager) dropRemovedImageSetsLocked(mt *mirrorv1alpha1.MirrorTarg
 	for isName := range m.catalogDigests {
 		if !containsString(mt.Spec.ImageSets, isName) {
 			delete(m.catalogDigests, isName)
+		}
+	}
+	for isName := range m.triggers {
+		if !containsString(mt.Spec.ImageSets, isName) {
+			delete(m.triggers, isName)
 		}
 	}
 	return changed
@@ -1811,7 +1836,7 @@ func (m *MirrorManager) flushPartitionedState(ctx context.Context, mt *mirrorv1a
 
 	var firstErr error
 	for isName, state := range perImageSet {
-		if err := imagestate.SaveWithCatalogDigests(ctx, m.Client, m.Namespace, isName, state, m.catalogDigests[isName], mt, m.Scheme); err != nil && firstErr == nil {
+		if err := imagestate.SaveWithCatalogDigests(ctx, m.Client, m.Namespace, m.TargetName, isName, state, m.catalogDigests[isName], mt, m.Scheme); err != nil && firstErr == nil {
 			firstErr = fmt.Errorf("save state for imageset %s: %w", isName, err)
 		}
 	}
@@ -2041,22 +2066,39 @@ func (m *MirrorManager) saveGlobalResources(ctx context.Context, mt *mirrorv1alp
 // the next full pollInterval (default 24h) instead of the next tick.
 //
 // Caller must hold m.mu.
-func (m *MirrorManager) updateImageSetStatusLocked(ctx context.Context, is *mirrorv1alpha1.ImageSet, isView imagestate.ImageState, justResolved bool) {
+func (m *MirrorManager) updateImageSetStatusLocked(ctx context.Context, mt *mirrorv1alpha1.MirrorTarget, is *mirrorv1alpha1.ImageSet, isView imagestate.ImageState, justResolved bool) {
 	total, mirrored, pending, failed := imagestate.Counts(isView)
+	trig := m.triggers[is.Name]
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		latestIS := &mirrorv1alpha1.ImageSet{}
 		if err := m.Client.Get(ctx, client.ObjectKeyFromObject(is), latestIS); err != nil {
 			return err
 		}
 
-		latestIS.Status.TotalImages = total
-		latestIS.Status.MirroredImages = mirrored
-		latestIS.Status.PendingImages = pending
-		latestIS.Status.FailedImages = failed
+		// Only this MirrorTarget's own entry is written: other targets
+		// mirroring the same ImageSet own theirs, and the ImageSet
+		// controller derives the top-level summary from all of them.
+		ts := latestIS.Status.EnsureTargetStatus(mt.Name)
+		ts.Registry = mt.Spec.Registry
+		ts.TotalImages = total
+		ts.MirroredImages = mirrored
+		ts.PendingImages = pending
+		ts.FailedImages = failed
 		if justResolved {
-			latestIS.Status.ObservedGeneration = latestIS.Generation
+			ts.ObservedGeneration = latestIS.Generation
 			now := metav1.Now()
-			latestIS.Status.LastSuccessfulPollTime = &now
+			ts.LastSuccessfulPollTime = &now
+		}
+		// Handled values are only written while the annotation is still
+		// set; the ImageSet controller clears them once it removed it.
+		if v, ok := latestIS.Annotations[mirrorv1alpha1.RecollectAnnotation]; ok && v == trig.recollectHandled {
+			ts.RecollectHandled = trig.recollectHandled
+		}
+		if v, ok := latestIS.Annotations[mirrorv1alpha1.ForceResyncAnnotation]; ok && v == trig.forceResyncHandled {
+			ts.ForceResyncHandled = trig.forceResyncHandled
+		}
+		if trig.recollectHonored != "" {
+			ts.RecollectHonored = trig.recollectHonored
 		}
 
 		details := make([]mirrorv1alpha1.FailedImageDetail, 0)
@@ -2076,7 +2118,7 @@ func (m *MirrorManager) updateImageSetStatusLocked(ctx context.Context, is *mirr
 		if totalFailed > maxFailedImageDetails {
 			details = details[:maxFailedImageDetails]
 		}
-		latestIS.Status.FailedImageDetails = details
+		ts.FailedImageDetails = details
 
 		readyStatus := metav1.ConditionTrue
 		readyReason := "Collected"
@@ -2096,10 +2138,16 @@ func (m *MirrorManager) updateImageSetStatusLocked(ctx context.Context, is *mirr
 			readyReason = "Empty"
 			readyMsg = "no images resolved yet"
 		}
-		setReadyCondition(&latestIS.Status.Conditions, readyStatus, readyReason, readyMsg, latestIS.Generation)
+		setReadyCondition(&ts.Conditions, readyStatus, readyReason, readyMsg, latestIS.Generation)
 
-		// Update the passed-in object as well so that the caller sees the changes
-		is.Status = latestIS.Status
+		// Update the passed-in view as well so that the caller sees the changes.
+		is.Status.TotalImages, is.Status.MirroredImages = total, mirrored
+		is.Status.PendingImages, is.Status.FailedImages = pending, failed
+		is.Status.ObservedGeneration = ts.ObservedGeneration
+		is.Status.LastSuccessfulPollTime = ts.LastSuccessfulPollTime
+		is.Status.FailedImageDetails = ts.FailedImageDetails
+		is.Status.Conditions = ts.Conditions
+		is.Status.Targets = nil
 
 		return m.Client.Status().Update(ctx, latestIS)
 	})

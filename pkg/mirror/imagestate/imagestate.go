@@ -14,6 +14,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -181,9 +183,40 @@ func (idx SharedIndex) Names(dest string) []string {
 	return idx[dest]
 }
 
-// ConfigMapName returns the ConfigMap name owned by a single ImageSet.
-func ConfigMapName(imageSetName string) string {
-	return imageSetName + "-images"
+// MirrorTargetAnnotation and ImageSetAnnotation are set on every per-pair
+// state ConfigMap (see ConfigMapName) and name the MirrorTarget and ImageSet
+// it belongs to, so watchers can map the ConfigMap back without parsing its
+// (hashed) name.
+const (
+	MirrorTargetAnnotation = "mirror.openshift.io/mirrortarget"
+	ImageSetAnnotation     = "mirror.openshift.io/imageset"
+)
+
+// ConfigMapName returns the name of the state ConfigMap of ImageSet isName
+// as mirrored by MirrorTarget mtName. An ImageSet may be listed by several
+// MirrorTargets, each mirroring it into its own registry, so the state —
+// whose keys are destinations in that registry — is kept per pair.
+//
+// The readable part is truncated and a hash of both full names is appended,
+// so distinct pairs never share a name ("a-b"+"c" vs "a"+"b-c") and no name
+// collides with the legacy "<name>-images" ConfigMaps.
+func ConfigMapName(mtName, isName string) string {
+	sum := sha256.Sum256([]byte(mtName + "\x00" + isName))
+	return fmt.Sprintf("%s-%s-%s-imagestate", truncateName(mtName, 100), truncateName(isName, 100), hex.EncodeToString(sum[:4]))
+}
+
+func truncateName(name string, maxLen int) string {
+	if len(name) <= maxLen {
+		return name
+	}
+	return strings.TrimRight(name[:maxLen], "-.")
+}
+
+// LegacyConfigMapName returns the name of the per-ImageSet state ConfigMap
+// written before state was kept per (MirrorTarget, ImageSet) pair. Only
+// AdoptLegacyImageSetState reads it.
+func LegacyConfigMapName(isName string) string {
+	return isName + "-images"
 }
 
 // IndexConfigMapName returns the shared-image index ConfigMap name for a
@@ -228,16 +261,21 @@ func Counts(state ImageState) (total, mirrored, pending, failed int) {
 	return
 }
 
-// Load reads the ImageState owned by a single ImageSet. Returns an empty
-// ImageState (not nil) if the ConfigMap does not exist yet.
-func Load(ctx context.Context, c client.Client, namespace, imageSetName string) (ImageState, error) {
-	return LoadByConfigMapName(ctx, c, namespace, ConfigMapName(imageSetName))
+// Load reads the ImageState of ImageSet isName as mirrored by MirrorTarget
+// mtName. Returns an empty ImageState (not nil) if the ConfigMap does not
+// exist yet.
+func Load(ctx context.Context, c client.Client, namespace, mtName, isName string) (ImageState, error) {
+	return LoadByConfigMapName(ctx, c, namespace, ConfigMapName(mtName, isName))
 }
 
-// Save writes the ImageState to the given ImageSet's own ConfigMap
-// ("<imageSetName>-images").
-func Save(ctx context.Context, c client.Client, namespace, imageSetName string, state ImageState, owner metav1.Object, scheme *runtime.Scheme) error {
-	return SaveRaw(ctx, c, namespace, ConfigMapName(imageSetName), state, owner, scheme)
+// Save writes the ImageState of ImageSet isName as mirrored by MirrorTarget
+// mtName (see ConfigMapName).
+func Save(ctx context.Context, c client.Client, namespace, mtName, isName string, state ImageState, owner metav1.Object, scheme *runtime.Scheme) error {
+	return saveRaw(ctx, c, namespace, ConfigMapName(mtName, isName), state, pairAnnotations(mtName, isName), owner, scheme)
+}
+
+func pairAnnotations(mtName, isName string) map[string]string {
+	return map[string]string{MirrorTargetAnnotation: mtName, ImageSetAnnotation: isName}
 }
 
 // CatalogDigestsAnnotation is set on an ImageSet's own state ConfigMap and
@@ -261,24 +299,28 @@ const FormatPerImageSet = "v2"
 
 // SaveWithCatalogDigests is Save plus CatalogDigestsAnnotation, written in
 // the same ConfigMap update as the entries.
-func SaveWithCatalogDigests(ctx context.Context, c client.Client, namespace, imageSetName string, state ImageState, digests map[string]string, owner metav1.Object, scheme *runtime.Scheme) error {
-	var annotations map[string]string
+func SaveWithCatalogDigests(ctx context.Context, c client.Client, namespace, mtName, isName string, state ImageState, digests map[string]string, owner metav1.Object, scheme *runtime.Scheme) error {
+	annotations := pairAnnotations(mtName, isName)
 	if len(digests) > 0 {
 		raw, err := json.Marshal(digests)
 		if err != nil {
 			return fmt.Errorf("encode catalog digests: %w", err)
 		}
-		annotations = map[string]string{CatalogDigestsAnnotation: string(raw)}
+		annotations[CatalogDigestsAnnotation] = string(raw)
 	}
-	return saveRaw(ctx, c, namespace, ConfigMapName(imageSetName), state, annotations, owner, scheme)
+	return saveRaw(ctx, c, namespace, ConfigMapName(mtName, isName), state, annotations, owner, scheme)
 }
 
 // LoadWithCatalogDigests is Load plus the CatalogDigestsAnnotation read from
 // the same ConfigMap object, so entries and digests always come from one
 // consistent write. Both are empty (not nil) when the ConfigMap is missing.
-func LoadWithCatalogDigests(ctx context.Context, c client.Client, namespace, imageSetName string) (ImageState, map[string]string, error) {
+func LoadWithCatalogDigests(ctx context.Context, c client.Client, namespace, mtName, isName string) (ImageState, map[string]string, error) {
+	return loadWithCatalogDigests(ctx, c, namespace, ConfigMapName(mtName, isName))
+}
+
+func loadWithCatalogDigests(ctx context.Context, c client.Client, namespace, cmName string) (ImageState, map[string]string, error) {
 	cm := &corev1.ConfigMap{}
-	err := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: ConfigMapName(imageSetName)}, cm)
+	err := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: cmName}, cm)
 	if err != nil {
 		if errors.IsNotFound(err) {
 			return make(ImageState), map[string]string{}, nil
@@ -296,6 +338,73 @@ func LoadWithCatalogDigests(ctx context.Context, c client.Client, namespace, ima
 		}
 	}
 	return state, digests, nil
+}
+
+// AdoptLegacyImageSetState moves the legacy per-ImageSet state ConfigMap
+// "<isName>-images" (written before state was kept per MirrorTarget and
+// ImageSet) into the per-pair ConfigMap of (mtName, isName), then deletes the
+// legacy one. It is a no-op when the pair ConfigMap already exists or there is
+// no legacy ConfigMap.
+//
+// The legacy entries hold destinations in the registry of the MirrorTarget
+// that wrote them, so only that MirrorTarget may adopt them; any other one
+// would turn them into orphans on its next resolve. mayAdopt receives the
+// legacy ConfigMap's controller reference (nil if it has none) and decides.
+//
+// Several MirrorTargets listing the ImageSet all wrote that one ConfigMap, so
+// its content may be another target's even when the controller reference
+// names this one. Only entries keep accepts (destinations in this target's
+// registry) are adopted; the rest are dropped without becoming orphans, so
+// no cleanup ever deletes them from the other registry. When entries were
+// dropped the stored catalog digests are dropped too: they describe the
+// resolve that produced the foreign entries, and without them the target
+// simply resolves afresh.
+// Returns whether the state was adopted.
+func AdoptLegacyImageSetState(ctx context.Context, c client.Client, namespace, mtName, isName string, mayAdopt func(controller *metav1.OwnerReference) bool, keep func(dest string) bool, owner metav1.Object, scheme *runtime.Scheme) (bool, error) {
+	pair := &corev1.ConfigMap{}
+	err := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: ConfigMapName(mtName, isName)}, pair)
+	if err == nil {
+		return false, nil
+	}
+	if !errors.IsNotFound(err) {
+		return false, fmt.Errorf("get image state configmap: %w", err)
+	}
+
+	legacy := &corev1.ConfigMap{}
+	err = c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: LegacyConfigMapName(isName)}, legacy)
+	if errors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("get legacy image state configmap: %w", err)
+	}
+	// "<name>-images" may also be the legacy consolidated per-MirrorTarget
+	// ConfigMap (see MigrateConsolidatedToPerImageSet), which carries no
+	// format annotation; that one is not per-ImageSet state.
+	if legacy.Annotations[FormatAnnotation] != FormatPerImageSet {
+		return false, nil
+	}
+	if !mayAdopt(metav1.GetControllerOf(legacy)) {
+		return false, nil
+	}
+
+	state, digests, err := loadWithCatalogDigests(ctx, c, namespace, legacy.Name)
+	if err != nil {
+		return false, err
+	}
+	for dest := range state {
+		if !keep(dest) {
+			delete(state, dest)
+			digests = nil
+		}
+	}
+	if err := SaveWithCatalogDigests(ctx, c, namespace, mtName, isName, state, digests, owner, scheme); err != nil {
+		return false, fmt.Errorf("save adopted image state: %w", err)
+	}
+	if err := c.Delete(ctx, legacy); err != nil && !errors.IsNotFound(err) {
+		return true, fmt.Errorf("delete legacy image state configmap: %w", err)
+	}
+	return true, nil
 }
 
 // LoadByConfigMapName reads the ImageState from a ConfigMap with the given name.
@@ -583,7 +692,7 @@ func MigrateConsolidatedToPerImageSet(ctx context.Context, c client.Client, name
 	}
 
 	for isName, state := range perImageSet {
-		if saveErr := Save(ctx, c, namespace, isName, state, owner, scheme); saveErr != nil {
+		if saveErr := Save(ctx, c, namespace, mtName, isName, state, owner, scheme); saveErr != nil {
 			return fmt.Errorf("migrate state for imageset %s: %w", isName, saveErr)
 		}
 	}
@@ -593,11 +702,6 @@ func MigrateConsolidatedToPerImageSet(ctx context.Context, c client.Client, name
 		}
 	}
 
-	// An ImageSet named like the MirrorTarget was just migrated into this
-	// very ConfigMap — it now holds that ImageSet's state and must stay.
-	if _, reused := perImageSet[mtName]; reused {
-		return nil
-	}
 	if delErr := c.Delete(ctx, cm); delErr != nil && !errors.IsNotFound(delErr) {
 		return fmt.Errorf("delete legacy consolidated image state configmap: %w", delErr)
 	}

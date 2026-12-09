@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -46,33 +47,17 @@ const conditionCatalogReady = "CatalogReady"
 // digest to pin the build to. Shared with tests, which assert on it too.
 const reasonWaitingForOperatorMirror = "WaitingForOperatorMirror"
 
-// catalogBuildSigAnnotation caches the signature (operator image + packages)
-// of the last catalog build, so a spec change can be detected without
-// recomputing it against a stale build.
-const catalogBuildSigAnnotation = "mirror.openshift.io/catalog-build-sig"
-
-// catalogBuildDigestsAnnotation records the fingerprint of the resolved
-// catalog digests (see catalogDigestsFingerprint) the current catalog images
-// were built from, so a change in resolved upstream content triggers a
-// rebuild once it is fully mirrored.
-const catalogBuildDigestsAnnotation = "mirror.openshift.io/catalog-build-digests"
-
-// catalogRecollectSigAnnotation records the
-// mirrorv1alpha1.RecollectHonoredAnnotation value that was last honored as a
-// catalog rebuild trigger. The manager writes a new, unique value each time
-// it honors a recollect and never removes it, so comparing against this
-// record turns each recollect into exactly one rebuild — also when the build
-// has to wait until the re-resolved images are mirrored.
-const catalogRecollectSigAnnotation = "mirror.openshift.io/catalog-build-recollect-sig"
-
-// catalogPollSigAnnotation records the is.Status.LastSuccessfulPollTime value
-// that was last honored as a poll-expiry catalog rebuild trigger. That
-// timestamp is owned by the Manager pod and can stay unchanged for a long
-// time after it goes stale, so without this dedup every reconcile that finds
-// the rebuilt job freshly terminal (Succeeded/Failed) would see pollExpired
-// still true and force yet another rebuild — an unbounded loop of real
-// builds, each pushing a fresh catalog image to the registry.
-const catalogPollSigAnnotation = "mirror.openshift.io/catalog-build-poll-sig"
+// legacyCatalogBuildAnnotations are the catalog-build markers kept on the
+// ImageSet before catalogs were built per MirrorTarget. They now live in each
+// target's status entry (ImageSetTargetStatus.CatalogBuild*); the old
+// annotations are removed.
+var legacyCatalogBuildAnnotations = []string{
+	"mirror.openshift.io/catalog-build-sig",
+	"mirror.openshift.io/catalog-build-digests",
+	"mirror.openshift.io/catalog-build-recollect-sig",
+	"mirror.openshift.io/catalog-build-poll-sig",
+	mirrorv1alpha1.RecollectHonoredAnnotation,
+}
 
 // reasonUnbound is the Ready reason while no MirrorTarget references the
 // ImageSet.
@@ -102,68 +87,68 @@ func (r *ImageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 		return ctrl.Result{}, err
 	}
 
-	// 1. Find the MirrorTarget(s) that reference this ImageSet via spec.imageSets.
-	mt, err := r.findOwningMirrorTarget(ctx, is)
+	// 1. Find every MirrorTarget that lists this ImageSet in spec.imageSets.
+	// Each one mirrors it into its own registry and has its own entry in
+	// status.targets.
+	targets, err := r.referencingMirrorTargets(ctx, is)
 	if err != nil {
-		l.Info("No MirrorTarget references this ImageSet", "imageSet", is.Name, "reason", err.Error())
-		setCondition(&is.Status.Conditions, conditionTypeReady, metav1.ConditionFalse, reasonUnbound, err.Error(), is.Generation)
-		_ = r.Status().Update(ctx, is)
-		return ctrl.Result{RequeueAfter: 1 * time.Minute}, nil
+		return ctrl.Result{}, err
 	}
-	// The manager owns Ready once the ImageSet is bound, but only writes it
-	// after its first resolve, which for a large catalog takes minutes.
-	// Replace a stale "Unbound" right away so the status does not claim no
-	// MirrorTarget references the ImageSet while one is already working on
-	// it (#189).
-	if c := apimeta.FindStatusCondition(is.Status.Conditions, conditionTypeReady); c != nil && c.Reason == reasonUnbound {
-		setCondition(&is.Status.Conditions, conditionTypeReady, metav1.ConditionFalse, "Resolving",
-			fmt.Sprintf("bound to MirrorTarget %s; waiting for its manager to resolve the images", mt.Name), is.Generation)
-		if err := r.Status().Update(ctx, is); err != nil {
+	if len(targets) == 0 {
+		l.Info("No MirrorTarget references this ImageSet", "imageSet", is.Name)
+		if err := r.writeStatus(ctx, is, targets); err != nil {
 			return ctrl.Result{}, err
 		}
+		return ctrl.Result{RequeueAfter: 1 * time.Minute}, nil
+	}
+	if err := r.removeLegacyCatalogBuildAnnotations(ctx, is); err != nil {
+		return ctrl.Result{}, err
+	}
+	// Create every target's entry up front: pointers into status.targets
+	// stay valid only while no entry is appended.
+	for _, mt := range targets {
+		is.Status.EnsureTargetStatus(mt.Name)
 	}
 
-	// 2. Compute poll state. Determines whether a periodic upstream re-check is due.
-	pollInterval := 24 * time.Hour
-	if mt.Spec.PollInterval != nil && mt.Spec.PollInterval.Duration > 0 {
-		pollInterval = mt.Spec.PollInterval.Duration
-		if pollInterval < 10*time.Minute {
-			pollInterval = 10 * time.Minute
+	// 2. Per target: poll state and CatalogBuildJobs. A catalog advertises
+	// what is in ONE registry, so its build is gated on that target's
+	// mirroring alone.
+	requeueAfter := time.Duration(0)
+	catalogErr := false
+	for _, mt := range targets {
+		pollInterval, pollingEnabled := catalogPollInterval(mt)
+		pollExpired := false
+		if ts := is.Status.TargetStatus(mt.Name); pollingEnabled && ts != nil && ts.LastSuccessfulPollTime != nil {
+			pollExpired = time.Since(ts.LastSuccessfulPollTime.Time) >= pollInterval
+		}
+		if pollingEnabled && (requeueAfter == 0 || pollInterval < requeueAfter) {
+			requeueAfter = pollInterval
+		}
+
+		// A CatalogBuildJob is only ever created (or recreated) once this
+		// target has no pending images of the ImageSet left — see
+		// mirrorSnapshot.
+		if err := r.reconcileCatalogBuildJobs(ctx, is, mt, pollExpired); err != nil {
+			l.Error(err, "Failed to reconcile catalog build jobs", "mirrorTarget", mt.Name)
+			if ts := is.Status.TargetStatus(mt.Name); ts != nil {
+				setCondition(&ts.Conditions, conditionCatalogReady, metav1.ConditionFalse, "CatalogBuildFailed", err.Error(), is.Generation)
+			}
+			catalogErr = true
 		}
 	}
-	pollingEnabled := mt.Spec.PollInterval == nil || mt.Spec.PollInterval.Duration > 0
-	pollExpired := false
-	if pollingEnabled && is.Status.LastSuccessfulPollTime != nil {
-		pollExpired = time.Since(is.Status.LastSuccessfulPollTime.Time) >= pollInterval
+
+	// 3. One-shot annotations: every target handles them on its own (see
+	// ImageSetTargetStatus.RecollectHandled); remove them once all have.
+	if err := r.reconcileOneShotAnnotations(ctx, is, targets); err != nil {
+		return ctrl.Result{}, err
 	}
 
-	// 3. Ensure a CatalogBuildJob exists for each configured operator catalog.
-	// A job is only ever created (or recreated) once the ImageSet has no
-	// pending images left at all — see mirrorSnapshot.
-	if err := r.reconcileCatalogBuildJobs(ctx, is, mt, pollExpired); err != nil {
-		l.Error(err, "Failed to reconcile catalog build jobs")
-		setCondition(&is.Status.Conditions, conditionCatalogReady, metav1.ConditionFalse, "CatalogBuildFailed", err.Error(), is.Generation)
-		_ = r.Status().Update(ctx, is)
-		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
+	// Image-list resolution, the per-target state ConfigMaps and each
+	// target's counts/Ready/poll status are owned by that MirrorTarget's
+	// Manager pod. The controller derives the top-level summary from them.
+	if err := r.writeStatus(ctx, is, targets); err != nil {
+		return ctrl.Result{}, err
 	}
-
-	// Image-list resolution + state ConfigMap + ImageSet.Status counts are
-	// owned by the per-MirrorTarget Manager pod. The Manager has the
-	// upstream registry credentials (via DOCKER_CONFIG) and runs the only
-	// writer to imagestate, avoiding races with the controller. The
-	// controller's job here is limited to:
-	//   - validating bindings (done above)
-	//   - keeping CatalogBuild jobs in sync (done above)
-	//   - requeueing on pollInterval so MirrorTarget changes propagate
-	//
-	// The Manager publishes:
-	//   - imagestate ConfigMap (per ImageSet)
-	//   - is.Status.{TotalImages,MirroredImages,PendingImages,FailedImages}
-	//   - is.Status.ObservedGeneration / LastSuccessfulPollTime
-	//   - is.Status.Conditions for "Ready"
-	//
-	// The controller leaves these fields alone.
-	_ = pollExpired // currently used only by reconcileCatalogBuildJobs
 
 	// Expose the last successful poll time as a Prometheus gauge so dashboards
 	// and alerts can detect stale ImageSets without querying the API server.
@@ -173,53 +158,302 @@ func (r *ImageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (r
 		)
 	}
 
-	if pollingEnabled {
-		return ctrl.Result{RequeueAfter: pollInterval}, nil
+	if catalogErr {
+		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
+	}
+	if requeueAfter > 0 {
+		return ctrl.Result{RequeueAfter: requeueAfter}, nil
 	}
 	return ctrl.Result{}, nil
 }
 
-// findOwningMirrorTarget returns the single MirrorTarget that references this
-// ImageSet in its spec.imageSets list. Returns an error when zero or more than
-// one MirrorTarget references the ImageSet (ambiguous ownership).
-func (r *ImageSetReconciler) findOwningMirrorTarget(ctx context.Context, is *mirrorv1alpha1.ImageSet) (*mirrorv1alpha1.MirrorTarget, error) {
+// catalogPollInterval returns how often mt re-checks upstream content
+// (default 24h, at least 10m) and whether polling is enabled at all.
+func catalogPollInterval(mt *mirrorv1alpha1.MirrorTarget) (time.Duration, bool) {
+	if mt.Spec.PollInterval == nil {
+		return 24 * time.Hour, true
+	}
+	if mt.Spec.PollInterval.Duration <= 0 {
+		return 0, false
+	}
+	if mt.Spec.PollInterval.Duration < 10*time.Minute {
+		return 10 * time.Minute, true
+	}
+	return mt.Spec.PollInterval.Duration, true
+}
+
+// referencingMirrorTargets returns every MirrorTarget in the ImageSet's
+// namespace that lists it in spec.imageSets, sorted by name.
+func (r *ImageSetReconciler) referencingMirrorTargets(ctx context.Context, is *mirrorv1alpha1.ImageSet) ([]*mirrorv1alpha1.MirrorTarget, error) {
 	mtList := &mirrorv1alpha1.MirrorTargetList{}
 	if err := r.List(ctx, mtList, client.InNamespace(is.Namespace)); err != nil {
 		return nil, fmt.Errorf("failed to list MirrorTargets: %w", err)
 	}
-
-	var matches []*mirrorv1alpha1.MirrorTarget
+	var targets []*mirrorv1alpha1.MirrorTarget
 	for i := range mtList.Items {
-		for _, name := range mtList.Items[i].Spec.ImageSets {
-			if name == is.Name {
-				matches = append(matches, &mtList.Items[i])
+		if slices.Contains(mtList.Items[i].Spec.ImageSets, is.Name) {
+			targets = append(targets, &mtList.Items[i])
+		}
+	}
+	sort.Slice(targets, func(i, j int) bool { return targets[i].Name < targets[j].Name })
+	return targets, nil
+}
+
+// removeLegacyCatalogBuildAnnotations drops the catalog-build markers that
+// were kept on the ImageSet before catalogs were built per MirrorTarget.
+func (r *ImageSetReconciler) removeLegacyCatalogBuildAnnotations(ctx context.Context, is *mirrorv1alpha1.ImageSet) error {
+	found := false
+	for _, k := range legacyCatalogBuildAnnotations {
+		if _, ok := is.Annotations[k]; ok {
+			found = true
+		}
+	}
+	if !found {
+		return nil
+	}
+	return r.updateAnnotations(ctx, is, func(a map[string]string) {
+		for _, k := range legacyCatalogBuildAnnotations {
+			delete(a, k)
+		}
+	})
+}
+
+// reconcileOneShotAnnotations removes the recollect and force-resync
+// annotations once every MirrorTarget listing the ImageSet has handled their
+// current value. Managers never remove them themselves: the first one would
+// otherwise take the trigger away from all others.
+func (r *ImageSetReconciler) reconcileOneShotAnnotations(ctx context.Context, is *mirrorv1alpha1.ImageSet, targets []*mirrorv1alpha1.MirrorTarget) error {
+	handledBy := map[string]func(*mirrorv1alpha1.ImageSetTargetStatus) string{
+		mirrorv1alpha1.RecollectAnnotation:   func(ts *mirrorv1alpha1.ImageSetTargetStatus) string { return ts.RecollectHandled },
+		mirrorv1alpha1.ForceResyncAnnotation: func(ts *mirrorv1alpha1.ImageSetTargetStatus) string { return ts.ForceResyncHandled },
+	}
+	done := map[string]string{}
+	for key, handled := range handledBy {
+		value, ok := is.Annotations[key]
+		if !ok {
+			continue
+		}
+		all := true
+		for _, mt := range targets {
+			ts := is.Status.TargetStatus(mt.Name)
+			if ts == nil || handled(ts) != value {
+				all = false
 				break
 			}
 		}
+		if all {
+			done[key] = value
+		}
+	}
+	if len(done) == 0 {
+		return nil
+	}
+	return r.updateAnnotations(ctx, is, func(a map[string]string) {
+		for key, value := range done {
+			// A new value set meanwhile is a new trigger and stays.
+			if a[key] == value {
+				delete(a, key)
+			}
+		}
+	})
+}
+
+// updateAnnotations applies mutate to a fresh copy of the ImageSet's
+// annotations and updates it, retrying on conflict; is receives the result.
+func (r *ImageSetReconciler) updateAnnotations(ctx context.Context, is *mirrorv1alpha1.ImageSet, mutate func(map[string]string)) error {
+	return utilretry.RetryOnConflict(utilretry.DefaultRetry, func() error {
+		fresh := &mirrorv1alpha1.ImageSet{}
+		if err := r.Get(ctx, client.ObjectKeyFromObject(is), fresh); err != nil {
+			return err
+		}
+		if fresh.Annotations == nil {
+			fresh.Annotations = map[string]string{}
+		}
+		mutate(fresh.Annotations)
+		if err := r.Update(ctx, fresh); err != nil {
+			return err
+		}
+		is.Annotations = fresh.Annotations
+		is.ResourceVersion = fresh.ResourceVersion
+		is.Generation = fresh.Generation
+		return nil
+	})
+}
+
+// writeStatus persists the fields of status.targets the controller owns (the
+// CatalogReady condition and the CatalogBuild* markers) from is onto a fresh
+// copy of the ImageSet — the managers concurrently write their own fields of
+// the same entries — and recomputes the top-level summary. When targets is
+// given, the entries are synced to exactly those MirrorTargets: entries of
+// ones that no longer list the ImageSet are dropped. is receives the stored
+// status.
+func (r *ImageSetReconciler) writeStatus(ctx context.Context, is *mirrorv1alpha1.ImageSet, targets ...[]*mirrorv1alpha1.MirrorTarget) error {
+	return utilretry.RetryOnConflict(utilretry.DefaultRetry, func() error {
+		fresh := &mirrorv1alpha1.ImageSet{}
+		if err := r.Get(ctx, client.ObjectKeyFromObject(is), fresh); err != nil {
+			return err
+		}
+		if len(targets) > 0 {
+			targets := targets[0]
+			kept := fresh.Status.Targets[:0:0]
+			for _, ts := range fresh.Status.Targets {
+				for _, mt := range targets {
+					if mt.Name == ts.MirrorTarget {
+						kept = append(kept, ts)
+						break
+					}
+				}
+			}
+			fresh.Status.Targets = kept
+			for _, mt := range targets {
+				fresh.Status.EnsureTargetStatus(mt.Name).Registry = mt.Spec.Registry
+			}
+		} else {
+			// Entries this reconcile added in memory (a target's first
+			// catalog step) are written too; the next full reconcile prunes
+			// any whose MirrorTarget has gone meanwhile.
+			for _, src := range is.Status.Targets {
+				fresh.Status.EnsureTargetStatus(src.MirrorTarget)
+			}
+		}
+		for i := range fresh.Status.Targets {
+			fts := &fresh.Status.Targets[i]
+			if src := is.Status.TargetStatus(fts.MirrorTarget); src != nil {
+				fts.CatalogBuildSig = src.CatalogBuildSig
+				fts.CatalogBuildDigests = src.CatalogBuildDigests
+				fts.CatalogBuildRecollect = src.CatalogBuildRecollect
+				fts.CatalogBuildPoll = src.CatalogBuildPoll
+				if c := apimeta.FindStatusCondition(src.Conditions, conditionCatalogReady); c != nil {
+					apimeta.SetStatusCondition(&fts.Conditions, *c)
+				} else {
+					apimeta.RemoveStatusCondition(&fts.Conditions, conditionCatalogReady)
+				}
+			}
+			// A handled trigger is forgotten once its annotation is gone,
+			// so the same value set again later is a new trigger.
+			if _, ok := fresh.Annotations[mirrorv1alpha1.RecollectAnnotation]; !ok {
+				fts.RecollectHandled = ""
+			}
+			if _, ok := fresh.Annotations[mirrorv1alpha1.ForceResyncAnnotation]; !ok {
+				fts.ForceResyncHandled = ""
+			}
+		}
+		summarizeTargets(fresh)
+		if err := r.Status().Update(ctx, fresh); err != nil {
+			return err
+		}
+		is.Status = fresh.Status
+		is.ResourceVersion = fresh.ResourceVersion
+		return nil
+	})
+}
+
+// summarizeTargets derives the ImageSet's top-level status from its
+// status.targets entries: image counts are summed, ObservedGeneration and
+// LastSuccessfulPollTime are the oldest among the targets, and Ready /
+// CatalogReady are True only when True for every target.
+func summarizeTargets(is *mirrorv1alpha1.ImageSet) {
+	st := &is.Status
+	st.TotalImages, st.MirroredImages, st.PendingImages, st.FailedImages = 0, 0, 0, 0
+	st.FailedImageDetails = nil
+	st.ObservedGeneration = 0
+	st.LastSuccessfulPollTime = nil
+
+	if len(st.Targets) == 0 {
+		setCondition(&st.Conditions, conditionTypeReady, metav1.ConditionFalse, reasonUnbound,
+			fmt.Sprintf("no MirrorTarget references ImageSet %s", is.Name), is.Generation)
+		apimeta.RemoveStatusCondition(&st.Conditions, conditionCatalogReady)
+		return
 	}
 
-	switch len(matches) {
-	case 0:
-		return nil, fmt.Errorf("no MirrorTarget references ImageSet %s", is.Name)
-	case 1:
-		return matches[0], nil
-	default:
-		names := make([]string, len(matches))
-		for i, m := range matches {
-			names[i] = m.Name
+	var details []mirrorv1alpha1.FailedImageDetail
+	for i, ts := range st.Targets {
+		st.TotalImages += ts.TotalImages
+		st.MirroredImages += ts.MirroredImages
+		st.PendingImages += ts.PendingImages
+		st.FailedImages += ts.FailedImages
+		details = append(details, ts.FailedImageDetails...)
+		if i == 0 || ts.ObservedGeneration < st.ObservedGeneration {
+			st.ObservedGeneration = ts.ObservedGeneration
 		}
-		return nil, fmt.Errorf("ImageSet %s is referenced by multiple MirrorTargets (%s); each ImageSet may only be in one MirrorTarget", is.Name, strings.Join(names, ", "))
+	}
+	oldestPoll := st.Targets[0].LastSuccessfulPollTime
+	for _, ts := range st.Targets {
+		if ts.LastSuccessfulPollTime == nil {
+			oldestPoll = nil
+			break
+		}
+		if ts.LastSuccessfulPollTime.Before(oldestPoll) {
+			oldestPoll = ts.LastSuccessfulPollTime
+		}
+	}
+	if oldestPoll != nil {
+		t := *oldestPoll
+		st.LastSuccessfulPollTime = &t
+	}
+	if len(details) > 20 {
+		details = details[:20]
+	}
+	st.FailedImageDetails = details
+
+	summarizeCondition(is, conditionTypeReady, true)
+	summarizeCondition(is, conditionCatalogReady, false)
+}
+
+// summarizeCondition sets the top-level condition condType from the targets'
+// own. With a single target its condition is taken over as is. Otherwise it
+// is True when True for every target, else False with the first non-True
+// target's reason and every non-True target's message, prefixed with the
+// MirrorTarget name. A target without the condition counts as not True when
+// required (Ready: its manager has not resolved yet); otherwise targets
+// without it are ignored, and the top-level condition is removed when none
+// has it (CatalogReady without operator catalogs).
+func summarizeCondition(is *mirrorv1alpha1.ImageSet, condType string, required bool) {
+	st := &is.Status
+	var reason string
+	var notReady []string
+	seen := 0
+	for _, ts := range st.Targets {
+		c := apimeta.FindStatusCondition(ts.Conditions, condType)
+		if c == nil {
+			if !required {
+				continue
+			}
+			c = &metav1.Condition{Status: metav1.ConditionFalse, Reason: "Resolving",
+				Message: fmt.Sprintf("bound to MirrorTarget %s; waiting for its manager to resolve the images", ts.MirrorTarget)}
+		}
+		seen++
+		if len(st.Targets) == 1 {
+			setCondition(&st.Conditions, condType, c.Status, c.Reason, c.Message, is.Generation)
+			return
+		}
+		if c.Status != metav1.ConditionTrue {
+			if reason == "" {
+				reason = c.Reason
+			}
+			notReady = append(notReady, fmt.Sprintf("%s: %s", ts.MirrorTarget, c.Message))
+		}
+	}
+	switch {
+	case seen == 0:
+		apimeta.RemoveStatusCondition(&st.Conditions, condType)
+	case len(notReady) == 0:
+		setCondition(&st.Conditions, condType, metav1.ConditionTrue, "AllTargets",
+			fmt.Sprintf("%s on all %d MirrorTargets", condType, seen), is.Generation)
+	default:
+		setCondition(&st.Conditions, condType, metav1.ConditionFalse, reason, strings.Join(notReady, "; "), is.Generation)
 	}
 }
 
 // reconcileCatalogBuildJobs ensures a Kubernetes Job exists for each operator
-// catalog entry in the ImageSet spec and surfaces the aggregate status as a
-// CatalogReady condition.
+// catalog entry in the ImageSet spec, built for and pushed to MirrorTarget
+// mt's registry, and surfaces their status as the CatalogReady condition of
+// mt's entry in status.targets. Its rebuild markers live in that entry too.
 //
 // Invariant: a CatalogBuildJob is only ever created — and an existing one
-// only ever deleted to make way for a rebuild — while the ImageSet has no
-// pending images left (see loadMirrorSnapshot), and the Job pulls exactly the
-// catalog digest those images were resolved from. No trigger, the recollect
+// only ever deleted to make way for a rebuild — while mt has no pending
+// images of the ImageSet left (see loadMirrorSnapshot), and the Job pulls
+// exactly the catalog digest those images were resolved from. No trigger, the recollect
 // annotation included, bypasses this: a catalog must never advertise a bundle
 // that is not in the target registry yet.
 func (r *ImageSetReconciler) reconcileCatalogBuildJobs( //nolint:gocyclo
@@ -235,15 +469,13 @@ func (r *ImageSetReconciler) reconcileCatalogBuildJobs( //nolint:gocyclo
 		return nil
 	}
 
-	snap := loadMirrorSnapshot(ctx, r.Client, is)
+	// The entry is looked up afresh after every status write, which replaces
+	// is.Status.
+	ts := func() *mirrorv1alpha1.ImageSetTargetStatus { return is.Status.EnsureTargetStatus(mt.Name) }
 
-	alreadyBuilt := false
-	for _, c := range is.Status.Conditions {
-		if c.Type == conditionCatalogReady && c.Status == metav1.ConditionTrue {
-			alreadyBuilt = true
-			break
-		}
-	}
+	snap := loadMirrorSnapshot(ctx, r.Client, is, mt)
+
+	alreadyBuilt := apimeta.IsStatusConditionTrue(ts().Conditions, conditionCatalogReady)
 
 	phases := make(map[string]builder.JobPhase, len(operators))
 	anyActive := false // a job is Pending or Running
@@ -252,7 +484,7 @@ func (r *ImageSetReconciler) reconcileCatalogBuildJobs( //nolint:gocyclo
 		if op.Catalog == "" {
 			continue
 		}
-		phase, err := builder.GetBuildJobStatus(ctx, r.Client, builder.JobName(is.Name, op.Catalog), is.Namespace)
+		phase, err := builder.GetBuildJobStatus(ctx, r.Client, builder.JobName(mt.Name, is.Name, op.Catalog), is.Namespace)
 		if err != nil {
 			return err
 		}
@@ -269,16 +501,16 @@ func (r *ImageSetReconciler) reconcileCatalogBuildJobs( //nolint:gocyclo
 	// Existing jobs keep being reported below — creating a new one, or
 	// deleting one for a rebuild, is what requires nothing to be pending.
 	if !snap.complete && !alreadyBuilt && !anyJob {
-		return r.deferCatalogBuild(ctx, is, snap, "building")
+		return r.deferCatalogBuild(ctx, is, mt, snap, "building")
 	}
 
 	buildSig := r.CatalogBuildMgr.BuildSignature(operators)
 	digestsFP := catalogDigestsFingerprint(snap.digests, operators)
-	recollectValue := is.Annotations[mirrorv1alpha1.RecollectHonoredAnnotation]
-	lastSig := is.Annotations[catalogBuildSigAnnotation]
-	lastDigests := is.Annotations[catalogBuildDigestsAnnotation]
-	lastHandledRecollect := is.Annotations[catalogRecollectSigAnnotation]
-	lastHandledPoll := is.Annotations[catalogPollSigAnnotation]
+	recollectValue := ts().RecollectHonored
+	lastSig := ts().CatalogBuildSig
+	lastDigests := ts().CatalogBuildDigests
+	lastHandledRecollect := ts().CatalogBuildRecollect
+	lastHandledPoll := ts().CatalogBuildPoll
 
 	// Each recollect the manager honored forces exactly one rebuild: the
 	// marker stays set, and re-honoring it each time would keep
@@ -307,8 +539,8 @@ func (r *ImageSetReconciler) reconcileCatalogBuildJobs( //nolint:gocyclo
 	// only advances when the manager completes a fresh resolve.
 	pollForcesRebuild := false
 	currentPollMarker := ""
-	if is.Status.LastSuccessfulPollTime != nil {
-		currentPollMarker = is.Status.LastSuccessfulPollTime.Time.UTC().Format(time.RFC3339)
+	if poll := ts().LastSuccessfulPollTime; poll != nil {
+		currentPollMarker = poll.Time.UTC().Format(time.RFC3339)
 	}
 	if pollExpired && !catalogNeedsRebuild && currentPollMarker != lastHandledPoll && !anyActive {
 		l.Info("Poll interval expired, forcing catalog rebuild")
@@ -317,7 +549,7 @@ func (r *ImageSetReconciler) reconcileCatalogBuildJobs( //nolint:gocyclo
 	}
 
 	if catalogNeedsRebuild && !snap.complete {
-		return r.deferCatalogBuild(ctx, is, snap, "rebuilding")
+		return r.deferCatalogBuild(ctx, is, mt, snap, "rebuilding")
 	}
 
 	// A build is still running from the previous inputs: let it finish before
@@ -325,28 +557,25 @@ func (r *ImageSetReconciler) reconcileCatalogBuildJobs( //nolint:gocyclo
 	// rebuild. The rebuild follows once the job is terminal.
 	if catalogNeedsRebuild && anyActive {
 		l.Info("Catalog rebuild waits for the running build job to finish", "imageSet", is.Name)
-		setCondition(&is.Status.Conditions, conditionCatalogReady, metav1.ConditionFalse, "CatalogBuildRunning",
+		setCondition(&ts().Conditions, conditionCatalogReady, metav1.ConditionFalse, "CatalogBuildRunning",
 			"a catalog build job is still running; the rebuild starts once it has finished", is.Generation)
-		return r.Status().Update(ctx, is)
+		return r.writeStatus(ctx, is)
 	}
 
 	// Record what is about to be built IMMEDIATELY, so subsequent reconciles
 	// don't see the same mismatch again and endlessly delete+recreate jobs.
 	if snap.complete && (catalogNeedsRebuild || lastSig != buildSig || (digestsFP != "" && lastDigests != digestsFP)) {
-		if is.Annotations == nil {
-			is.Annotations = make(map[string]string)
-		}
-		is.Annotations[catalogBuildSigAnnotation] = buildSig
+		ts().CatalogBuildSig = buildSig
 		if digestsFP != "" {
-			is.Annotations[catalogBuildDigestsAnnotation] = digestsFP
+			ts().CatalogBuildDigests = digestsFP
 		}
 		if recollectForcesRebuild {
-			is.Annotations[catalogRecollectSigAnnotation] = recollectValue
+			ts().CatalogBuildRecollect = recollectValue
 		}
 		if pollForcesRebuild {
-			is.Annotations[catalogPollSigAnnotation] = currentPollMarker
+			ts().CatalogBuildPoll = currentPollMarker
 		}
-		if err := r.Update(ctx, is); err != nil {
+		if err := r.writeStatus(ctx, is); err != nil {
 			return fmt.Errorf("failed to persist catalog build signature: %w", err)
 		}
 	}
@@ -371,7 +600,7 @@ func (r *ImageSetReconciler) reconcileCatalogBuildJobs( //nolint:gocyclo
 		}
 
 		targetRef := resources.CatalogTargetImage(mt.Spec.Registry, op)
-		jobName := builder.JobName(is.Name, op.Catalog)
+		jobName := builder.JobName(mt.Name, is.Name, op.Catalog)
 		phase := phases[op.Catalog]
 
 		// Only ever delete a terminal (Succeeded/Failed) job for a rebuild —
@@ -392,17 +621,17 @@ func (r *ImageSetReconciler) reconcileCatalogBuildJobs( //nolint:gocyclo
 
 		if phase == builder.JobPhaseNotFound {
 			if !snap.complete {
-				return r.deferCatalogBuild(ctx, is, snap, "building")
+				return r.deferCatalogBuild(ctx, is, mt, snap, "building")
 			}
 			pullCatalog, pinOK := pinnedCatalogRef(snap.digests, op)
 			if !pinOK {
 				l.Info("Catalog build deferred: no resolved digest recorded yet for catalog entry",
 					"imageSet", is.Name, "catalog", op.Catalog)
-				setCondition(&is.Status.Conditions, conditionCatalogReady, metav1.ConditionFalse,
+				setCondition(&ts().Conditions, conditionCatalogReady, metav1.ConditionFalse,
 					reasonWaitingForOperatorMirror,
 					"waiting for the manager to record a resolved catalog digest before building the filtered catalog",
 					is.Generation)
-				return r.Status().Update(ctx, is)
+				return r.writeStatus(ctx, is)
 			}
 			if err := r.CatalogBuildMgr.EnsureCatalogBuildJob(ctx, r.Client, is, mt, op.Catalog, pullCatalog, targetRef, packages); err != nil {
 				return fmt.Errorf("failed to ensure CatalogBuildJob for %s: %w", op.Catalog, err)
@@ -429,32 +658,20 @@ func (r *ImageSetReconciler) reconcileCatalogBuildJobs( //nolint:gocyclo
 
 	switch {
 	case anyFailed:
-		setCondition(&is.Status.Conditions, conditionCatalogReady, metav1.ConditionFalse, "CatalogBuildFailed", "one or more catalog build jobs failed", is.Generation)
+		setCondition(&ts().Conditions, conditionCatalogReady, metav1.ConditionFalse, "CatalogBuildFailed", "one or more catalog build jobs failed", is.Generation)
 	case allSucceeded:
-		// Use RetryOnConflict because the per-MirrorTarget manager pod is a
-		// concurrent writer of ImageSet.status (TotalImages, MirroredImages,
-		// etc.). Without retry, the status.Update for CatalogReady=True would
-		// fail silently whenever the manager writes in the same instant.
-		err := utilretry.RetryOnConflict(utilretry.DefaultRetry, func() error {
-			fresh := &mirrorv1alpha1.ImageSet{}
-			if rerr := r.Get(ctx, types.NamespacedName{Name: is.Name, Namespace: is.Namespace}, fresh); rerr != nil {
-				return rerr
-			}
-			setCondition(&fresh.Status.Conditions, conditionCatalogReady, metav1.ConditionTrue,
-				"CatalogBuildSucceeded", "all catalog images built successfully", fresh.Generation)
-			return r.Status().Update(ctx, fresh)
-		})
-		return err
+		setCondition(&ts().Conditions, conditionCatalogReady, metav1.ConditionTrue,
+			"CatalogBuildSucceeded", "all catalog images built successfully", is.Generation)
 	default:
-		setCondition(&is.Status.Conditions, conditionCatalogReady, metav1.ConditionFalse, "CatalogBuildRunning", "catalog build jobs are still running", is.Generation)
+		setCondition(&ts().Conditions, conditionCatalogReady, metav1.ConditionFalse, "CatalogBuildRunning", "catalog build jobs are still running", is.Generation)
 	}
 
-	return r.Status().Update(ctx, is)
+	return r.writeStatus(ctx, is)
 }
 
-// deferCatalogBuild records that a catalog (re)build is waiting for the
-// ImageSet's mirroring to finish.
-func (r *ImageSetReconciler) deferCatalogBuild(ctx context.Context, is *mirrorv1alpha1.ImageSet, snap mirrorSnapshot, verb string) error {
+// deferCatalogBuild records that a catalog (re)build for mt is waiting for
+// mt's mirroring of the ImageSet to finish.
+func (r *ImageSetReconciler) deferCatalogBuild(ctx context.Context, is *mirrorv1alpha1.ImageSet, mt *mirrorv1alpha1.MirrorTarget, snap mirrorSnapshot, verb string) error {
 	l := log.FromContext(ctx)
 	var msg string
 	switch {
@@ -468,12 +685,13 @@ func (r *ImageSetReconciler) deferCatalogBuild(ctx context.Context, is *mirrorv1
 		l.Info("Catalog build deferred: current spec not fully resolved yet", "imageSet", is.Name)
 		msg = fmt.Sprintf("waiting for the manager to resolve the current spec before %s the filtered catalog", verb)
 	}
-	setCondition(&is.Status.Conditions, conditionCatalogReady, metav1.ConditionFalse,
+	setCondition(&is.Status.EnsureTargetStatus(mt.Name).Conditions, conditionCatalogReady, metav1.ConditionFalse,
 		reasonWaitingForOperatorMirror, msg, is.Generation)
-	return r.Status().Update(ctx, is)
+	return r.writeStatus(ctx, is)
 }
 
-// mirrorSnapshot is one consistent read of an ImageSet's imagestate ConfigMap.
+// mirrorSnapshot is one consistent read of a MirrorTarget's imagestate
+// ConfigMap of an ImageSet.
 type mirrorSnapshot struct {
 	// complete is true when the ImageSet has no pending images at all: every
 	// entry, of any origin, is Mirrored or PermanentlyFailed — and the state
@@ -489,10 +707,10 @@ type mirrorSnapshot struct {
 	digests map[string]string
 }
 
-// loadMirrorSnapshot reads the ImageSet's imagestate ConfigMap and reports
-// whether a catalog may be built from it.
-func loadMirrorSnapshot(ctx context.Context, c client.Client, is *mirrorv1alpha1.ImageSet) mirrorSnapshot {
-	state, digests, err := imagestate.LoadWithCatalogDigests(ctx, c, is.Namespace, is.Name)
+// loadMirrorSnapshot reads mt's imagestate ConfigMap of the ImageSet and
+// reports whether a catalog may be built from it for mt's registry.
+func loadMirrorSnapshot(ctx context.Context, c client.Client, is *mirrorv1alpha1.ImageSet, mt *mirrorv1alpha1.MirrorTarget) mirrorSnapshot {
+	state, digests, err := imagestate.LoadWithCatalogDigests(ctx, c, is.Namespace, mt.Name, is.Name)
 	if err != nil || len(state) == 0 {
 		return mirrorSnapshot{}
 	}
@@ -536,7 +754,8 @@ func loadMirrorSnapshot(ctx context.Context, c client.Client, is *mirrorv1alpha1
 	// The manager only advances ObservedGeneration once it has cleanly
 	// resolved the whole current spec; until then the state may be missing
 	// entries a spec change should have added.
-	if is.Status.ObservedGeneration != is.Generation {
+	ts := is.Status.TargetStatus(mt.Name)
+	if ts == nil || ts.ObservedGeneration != is.Generation {
 		return snap
 	}
 	if !legacySigSeen {
@@ -641,22 +860,21 @@ func (r *ImageSetReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-// imageStateConfigMapToRequests maps an imagestate ConfigMap to the
-// ImageSet(s) whose catalog-build gate it feeds: "<imageset>-images" to that
-// ImageSet, the legacy "<mirrortarget>-images" to every ImageSet of the target.
+// imageStateConfigMapToRequests maps an imagestate ConfigMap to the ImageSet
+// whose catalog-build gate it feeds: a per-target state ConfigMap names its
+// ImageSet in imagestate.ImageSetAnnotation; the legacy consolidated
+// "<mirrortarget>-images" maps to every ImageSet of the target.
 func (r *ImageSetReconciler) imageStateConfigMapToRequests(ctx context.Context, obj client.Object) []reconcile.Request {
+	if isName := obj.GetAnnotations()[imagestate.ImageSetAnnotation]; isName != "" {
+		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: isName, Namespace: obj.GetNamespace()}}}
+	}
 	name := obj.GetName()
 	const suffix = "-images"
 	if !strings.HasSuffix(name, suffix) {
 		return nil
 	}
-	owner := strings.TrimSuffix(name, suffix)
-	is := &mirrorv1alpha1.ImageSet{}
-	if err := r.Get(ctx, client.ObjectKey{Namespace: obj.GetNamespace(), Name: owner}, is); err == nil {
-		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: owner, Namespace: obj.GetNamespace()}}}
-	}
 	mt := &mirrorv1alpha1.MirrorTarget{}
-	if err := r.Get(ctx, client.ObjectKey{Namespace: obj.GetNamespace(), Name: owner}, mt); err != nil {
+	if err := r.Get(ctx, client.ObjectKey{Namespace: obj.GetNamespace(), Name: strings.TrimSuffix(name, suffix)}, mt); err != nil {
 		return nil
 	}
 	var requests []reconcile.Request

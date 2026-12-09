@@ -20,7 +20,7 @@ for guidance.
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `registry` | string | **required** | Target registry with optional path: `host[:port]/path`. No scheme. Prefix of every destination reference. |
-| `imageSets` | []string | `[]` | Names of ImageSets (same namespace) to mirror. Each ImageSet may be listed by one MirrorTarget only. |
+| `imageSets` | []string | `[]` | Names of ImageSets (same namespace) to mirror. An ImageSet may be listed by several MirrorTargets; each mirrors it independently. |
 | `authSecret` | string | — | Secret with registry credentials (`kubernetes.io/dockerconfigjson`, or Opaque with `username`/`password`). Mounted into manager, worker, catalog-build and cleanup pods. |
 | `insecure` | bool | `false` | Target registry: try plain HTTP first, then HTTPS without certificate verification. |
 | `concurrency` | int | `1` | Worker pods running concurrently. 1–100. |
@@ -224,34 +224,41 @@ Set by users:
 
 | Annotation | Effect |
 |---|---|
-| `mirror.openshift.io/recollect` | One-shot. Re-resolve everything ignoring the cache, retry failed images, rebuild catalogs once mirrored. Removed by the manager when honoured. Any value; change it to trigger again. |
-| `mirror.openshift.io/force-resync` | One-shot. Reset every image of the ImageSet to `Pending`, including mirrored ones. Removed by the manager when applied. |
+| `mirror.openshift.io/recollect` | One-shot. Re-resolve everything ignoring the cache, retry failed images, rebuild catalogs once mirrored. Honoured once by every listing MirrorTarget (`status.targets[].recollectHandled`), then removed by the controller. Any value; change it to trigger again. |
+| `mirror.openshift.io/force-resync` | One-shot. Reset every image of the ImageSet to `Pending`, including mirrored ones. Applied once by every listing MirrorTarget (`status.targets[].forceResyncHandled`), then removed by the controller. |
 
 Set by the operator (do not edit):
 
 | Annotation | Owner | Purpose |
 |---|---|---|
-| `mirror.openshift.io/catalog-digest-<sig>` | manager | Resolution cache per operator entry (`v5:<digest>`). |
-| `mirror.openshift.io/release-digest-<sig>` | manager | Resolution cache per release channel. |
-| `mirror.openshift.io/graph-image-built` | manager | Timestamp of the last graph-image build. |
-| `mirror.openshift.io/recollect-honored` | manager | Marker of the last honoured recollect, consumed by the catalog rebuild logic. |
-| `mirror.openshift.io/catalog-build-sig`, `…-digests`, `…-recollect-sig`, `…-poll-sig` | controller | Inputs of the last catalog build, to decide when to rebuild. |
+None. The resolution cache (catalog/release digests, graph-image build time) is kept per
+MirrorTarget in the annotations of its image-state ConfigMap, the catalog build
+bookkeeping in `status.targets[]`. The former ImageSet annotations
+`mirror.openshift.io/recollect-honored` and `mirror.openshift.io/catalog-build-*` are
+removed on upgrade.
 
 ### Status
 
 | Field | Type | Description |
 |---|---|---|
-| `conditions` | []Condition | `Ready`, `CatalogReady` — see below. |
-| `totalImages`, `mirroredImages`, `pendingImages`, `failedImages` | int | Counts for this ImageSet (`failedImages` = permanently failed). |
+| `targets[]` | list | One entry per MirrorTarget listing the ImageSet (key `mirrorTarget`): `registry`, `conditions` (`Ready` from its manager, `CatalogReady` from the controller), the counts, `failedImageDetails`, `observedGeneration`, `lastSuccessfulPollTime`, and trigger/catalog-build bookkeeping. |
+| `conditions` | []Condition | `Ready`, `CatalogReady` — summarised over `targets[]` (see below). |
+| `totalImages`, `mirroredImages`, `pendingImages`, `failedImages` | int | Sum over `targets[]` (`failedImages` = permanently failed). With two MirrorTargets each image counts twice. |
 | `failedImageDetails[]` | list | Up to 20 permanently failed images: `source`, `destination`, `error`, `origin`. |
-| `observedGeneration` | int64 | Spec generation last resolved without upstream errors. |
-| `lastSuccessfulPollTime` | time | When that resolve happened; the poll clock. |
+| `observedGeneration` | int64 | Lowest spec generation any target has resolved without upstream errors. |
+| `lastSuccessfulPollTime` | time | Oldest successful resolve among the targets (unset while one has none). |
+
+With one MirrorTarget the top-level conditions are that target's. With several they are
+True with reason `AllTargets` when True for every target, otherwise False with the
+first failing target's reason and one `<mirrortarget>: <message>` part per failing
+target.
 
 | Condition | Status | Reason | Meaning |
 |---|---|---|---|
 | `Ready` | True | `Collected` | Resolved (counts in the message). |
 | `Ready` | False | `Empty` | Nothing resolved yet. |
-| `Ready` | False | `Unbound` | Zero or several MirrorTargets reference this ImageSet. |
+| `Ready` | False | `Unbound` | No MirrorTarget lists this ImageSet. |
+| `Ready` | False | `Resolving` | Listed by a MirrorTarget whose manager has not resolved it yet. |
 | `CatalogReady` | True | `CatalogBuildSucceeded` | All catalog-build Jobs succeeded. |
 | `CatalogReady` | False | `WaitingForOperatorMirror` | Build deferred until no image is pending and the current spec is resolved. |
 | `CatalogReady` | False | `CatalogBuildRunning` | Job running. |
@@ -261,8 +268,8 @@ Set by the operator (do not edit):
 
 | Kind | Name | Purpose |
 |---|---|---|
-| ConfigMap | `<name>-images` | Image state of this ImageSet (gzip JSON, key `images.json.gz`; annotation `mirror.openshift.io/resolved-catalog-digests`). Owned by the MirrorTarget. |
-| Job | `catalog-build-<imageset>-<catalog>-<hash>` | One per operator catalog entry. |
+| ConfigMap | `<mirrortarget>-<name>-<hash>-imagestate` | Image state of this ImageSet for one MirrorTarget (gzip JSON, key `images.json.gz`; annotation `mirror.openshift.io/resolved-catalog-digests` holds the resolution cache). Owned by that MirrorTarget. |
+| Job | `catalog-build-<mirrortarget>-<imageset>-<catalog>-<hash>` | One per MirrorTarget and operator catalog entry. |
 
 ---
 

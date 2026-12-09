@@ -78,7 +78,7 @@ Additional entrypoints: `cleanup` subcommand of `cmd/main.go` and `cmd/worker` (
 | `pkg/mirror/collector.go` | Gathers target images from releases, operators, and additional images |
 | `pkg/mirror/release/` | Cincinnati graph resolution, version ranges, shortest-path computation |
 | `pkg/mirror/catalog/` | OLM FBC parsing, package filtering, transitive dependency resolution |
-| `pkg/mirror/imagestate/` | Gzip-compressed ConfigMap state (`<imageset>-images`): source, dest, state, retryCount, origin |
+| `pkg/mirror/imagestate/` | Gzip-compressed ConfigMap state per (MirrorTarget, ImageSet) pair (`imagestate.ConfigMapName(mt, is)`): source, dest, state, retryCount, origin |
 | `pkg/mirror/resources/` | IDMS/ITMS generation |
 | `pkg/mirror/worker/` | Worker batch loop, per-image copy/verify, status client; its timeouts (`worker.ImageBudget`) set the worker pod deadline |
 | `pkg/mirror/cleanup/` | Registry cleanup of an image-state ConfigMap's mirrored images |
@@ -93,7 +93,8 @@ Pending → Mirrored (success)
 ## Hard Invariants
 
 - `MirrorTarget.spec.imageSets` owns the association — `ImageSet` does **not** reference a target
-- An `ImageSet` may be referenced by only **one** `MirrorTarget`
+- An `ImageSet` may be listed by **several** `MirrorTarget`s (e.g. one per registry). Everything registry-specific is kept per (MirrorTarget, ImageSet) pair: the state ConfigMap (`imagestate.ConfigMapName(mt, is)`), the resolve cache (in that ConfigMap), catalog build Jobs (`builder.JobName(mt, is, catalog)`), cleanup, and the ImageSet status entry `status.targets[mirrorTarget=<mt>]`. Managers write only their own entry's counts/`Ready`/handled-trigger fields; the ImageSet controller writes its `CatalogReady`/`CatalogBuild*` fields and derives the top-level status from all entries (`summarizeTargets`). Never write per-target data to the ImageSet's top-level status or annotations
+- Legacy `<imageset>-images` ConfigMaps are adopted on the manager's first tick by the MirrorTarget that is their controller ref (or, without one, the oldest listing MirrorTarget — `mirrorv1alpha1.ImageSetOwner`) and then deleted
 - `MirrorTarget` and its `ImageSet` resources must be in the **same namespace**
 - Controller tests use `envtest.Environment` (API server + etcd); run `make setup-envtest` when running them directly outside `make test`
 
@@ -110,7 +111,7 @@ Pending → Mirrored (success)
 ## Conventions
 
 ### Annotation-Driven Flows
-- `mirror.openshift.io/recollect`: one-shot trigger on ImageSet — clears after processing, forces upstream re-resolution and a fresh retry cycle for failed images; the manager then sets `mirror.openshift.io/recollect-honored` (unique value), which the ImageSet controller turns into exactly one catalog rebuild
+- `mirror.openshift.io/recollect`: one-shot trigger on ImageSet — forces upstream re-resolution and a fresh retry cycle for failed images. Each manager records the value it handled in `status.targets[].recollectHandled` (plus a unique `recollectHonored`, which the ImageSet controller turns into exactly one catalog rebuild for that target); the ImageSet controller removes the annotation once every listing MirrorTarget has handled it. `mirror.openshift.io/force-resync` works the same way (`forceResyncHandled`). Managers never remove these annotations themselves
 - `mirror.openshift.io/cleanup-policy=Delete`: enables image deletion from registry on ImageSet removal or spec narrowing
 - Catalog/release digest annotations on ImageSet status serve as cache-invalidation keys
 
