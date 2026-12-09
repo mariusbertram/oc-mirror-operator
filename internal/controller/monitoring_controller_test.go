@@ -18,6 +18,10 @@ package controller
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"net/http"
+	"net/http/httptest"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -29,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	certutil "k8s.io/client-go/util/cert"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -84,8 +89,48 @@ var _ = Describe("Monitoring Controller", func() {
 	})
 
 	Context("ensureControllerServiceMonitor", func() {
-		It("should create the ServiceMonitor for the controller without error", func() {
+		It("requires the configured CA and service DNS name to scrape metrics", func() {
 			Expect(r.ensureControllerServiceMonitor(ctx)).To(Succeed())
+			sm := &unstructured.Unstructured{}
+			sm.SetGroupVersionKind(serviceMonitorGVK)
+			Expect(r.Get(ctx, client.ObjectKey{Name: controllerServiceMonitorName, Namespace: testNS}, sm)).To(Succeed())
+			endpoints, found, err := unstructured.NestedSlice(sm.Object, "spec", "endpoints")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(found).To(BeTrue())
+			Expect(endpoints).To(HaveLen(1))
+			config := endpoints[0].(map[string]interface{})["tlsConfig"].(map[string]interface{})
+			dnsName := "oc-mirror-controller-manager-metrics-service." + testNS + ".svc"
+			Expect(config).To(Equal(map[string]interface{}{
+				"serverName": dnsName,
+				"ca": map[string]interface{}{"configMap": map[string]interface{}{
+					"name": "oc-mirror-metrics-ca", "key": "service-ca.crt",
+				}},
+			}))
+			crt, key, err := certutil.GenerateSelfSignedCertKey(dnsName, nil, nil)
+			Expect(err).NotTo(HaveOccurred())
+			pair, err := tls.X509KeyPair(crt, key)
+			Expect(err).NotTo(HaveOccurred())
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			}))
+			server.TLS = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
+			server.StartTLS()
+			defer server.Close()
+			roots := x509.NewCertPool()
+			Expect(roots.AppendCertsFromPEM(crt)).To(BeTrue())
+			scrape := func(name string, pool *x509.CertPool) error {
+				transport := &http.Transport{TLSClientConfig: &tls.Config{ServerName: name, RootCAs: pool, MinVersion: tls.VersionTLS12}}
+				defer transport.CloseIdleConnections()
+				client := &http.Client{Transport: transport}
+				resp, err := client.Get(server.URL + "/metrics")
+				if err != nil {
+					return err
+				}
+				return resp.Body.Close()
+			}
+			Expect(scrape(config["serverName"].(string), roots)).To(Succeed())
+			Expect(scrape("wrong.example", roots)).To(MatchError(ContainSubstring("wrong.example")))
+			Expect(scrape(dnsName, x509.NewCertPool())).To(MatchError(ContainSubstring("unknown authority")))
 		})
 
 		It("should be idempotent", func() {

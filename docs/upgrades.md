@@ -1,5 +1,8 @@
 # Upgrading
 
+For controller metrics on Kubernetes, provision the serving certificate and CA in the operator namespace. OpenShift provisions both automatically. See [Controller metrics certificates](reference/metrics.md#controller-metrics-certificates).
+
+
 **Contents**
 
 - [Upgrading with OLM](#upgrading-with-olm)

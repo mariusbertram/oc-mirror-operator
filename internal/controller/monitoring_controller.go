@@ -173,7 +173,13 @@ func (r *MonitoringReconciler) ensureControllerServiceMonitor(ctx context.Contex
 				"scheme":          "https",
 				"bearerTokenFile": "/var/run/secrets/kubernetes.io/serviceaccount/token",
 				"tlsConfig": map[string]interface{}{
-					"insecureSkipVerify": true,
+					"serverName": "oc-mirror-controller-manager-metrics-service." + r.Namespace + ".svc",
+					"ca": map[string]interface{}{
+						"configMap": map[string]interface{}{
+							"name": "oc-mirror-metrics-ca",
+							"key":  "service-ca.crt",
+						},
+					},
 				},
 			},
 		}

@@ -15,7 +15,11 @@ spec:
       scheme: https
       bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
       tlsConfig:
-        insecureSkipVerify: true
+        serverName: oc-mirror-controller-manager-metrics-service.oc-mirror-system.svc
+        ca:
+          configMap:
+            name: oc-mirror-metrics-ca
+            key: service-ca.crt
   selector:
     matchLabels:
       control-plane: controller-manager
