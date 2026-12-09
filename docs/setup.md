@@ -1,5 +1,7 @@
 # Setup: Install the Operator and Registry Credentials
 
+For Prometheus to verify the controller metrics endpoint on Kubernetes, provision the serving certificate and CA in the operator namespace. OpenShift provisions both automatically. See [Controller metrics certificates](reference/metrics.md#controller-metrics-certificates).
+
 This is the **canonical setup guide** — every quickstart and the
 getting-started guide link here instead of repeating the steps. Do this once,
 then follow the guide for your specific use case.

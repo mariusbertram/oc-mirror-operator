@@ -14,6 +14,32 @@ are only created when the prometheus-operator CRDs exist; the dashboard ConfigMa
 on OpenShift (when the `console.openshift.io` ConsolePlugin API exists). On OpenShift, enable
 user-workload monitoring so the ServiceMonitors are picked up.
 
+## Controller metrics certificates
+
+On OpenShift, the service CA operator issues the serving certificate into Secret
+`oc-mirror-metrics-tls` and injects its CA into ConfigMap `oc-mirror-metrics-ca`.
+Prometheus verifies the name `oc-mirror-controller-manager-metrics-service.<namespace>.svc`.
+The controller reads the mounted certificate on each TLS handshake, including after rotation.
+Until the certificate is provisioned, it serves a self-signed certificate and logs
+`Metrics certificate not provisioned`; Prometheus then reports an unknown authority
+for the target.
+
+On other Kubernetes clusters, provision a server certificate with that DNS SAN in
+the operator namespace. Given the signed certificate chain, its private key and
+the issuing CA in PEM format, install them as follows. Set `NS` to the installation namespace.
+
+```sh
+kubectl -n "$NS" create secret tls oc-mirror-metrics-tls --cert=tls.crt --key=tls.key --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n "$NS" create configmap oc-mirror-metrics-ca --from-file=service-ca.crt=ca.crt --dry-run=client -o yaml | kubectl apply -f -
+```
+
+Check the controller target under **Status → Targets** in Prometheus. An
+`x509: certificate signed by unknown authority` error indicates a CA mismatch.
+For a hostname error, compare the DNS SAN with the ServiceMonitor's
+`tlsConfig.serverName`. For a handshake failure, check that the serving Secret
+contains a matching certificate and key. Mirroring can run while certificates
+are being provisioned.
+
 ## Metrics
 
 ### Controller (`oc_mirror_…`)
