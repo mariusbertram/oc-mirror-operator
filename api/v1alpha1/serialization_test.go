@@ -199,3 +199,79 @@ func TestOptionalConfigWithStructuralDefaults(t *testing.T) {
 		})
 	}
 }
+
+// zeroChecker is implemented by the optional config structs serialized with
+// omitzero.
+type zeroChecker interface{ IsZero() bool }
+
+// TestIsZeroCoversEveryField fails when a field is added to an omitzero
+// struct without updating its IsZero method. Otherwise a value set only in
+// the new field would be dropped during serialization.
+func TestIsZeroCoversEveryField(t *testing.T) {
+	for _, zero := range []zeroChecker{Platform{}, Helm{}, PodConfig{}} {
+		typ := reflect.TypeOf(zero)
+		if !zero.IsZero() {
+			t.Errorf("%s{}.IsZero() = false, want true", typ.Name())
+		}
+		for _, path := range leafFieldPaths(typ, nil) {
+			v := reflect.New(typ).Elem()
+			setNonZero(t, v.FieldByIndex(path))
+			if v.Interface().(zeroChecker).IsZero() {
+				t.Errorf("%s with only field %s set: IsZero() = true, want false",
+					typ.Name(), fieldPathName(typ, path))
+			}
+		}
+	}
+}
+
+// leafFieldPaths returns the index path of every exported field, descending
+// into nested structs that are not themselves leaves (slices, maps, scalars).
+func leafFieldPaths(typ reflect.Type, prefix []int) [][]int {
+	var paths [][]int
+	for i := range typ.NumField() {
+		f := typ.Field(i)
+		if !f.IsExported() {
+			continue
+		}
+		path := append(append([]int{}, prefix...), i)
+		if f.Type.Kind() == reflect.Struct {
+			paths = append(paths, leafFieldPaths(f.Type, path)...)
+			continue
+		}
+		paths = append(paths, path)
+	}
+	return paths
+}
+
+func setNonZero(t *testing.T, v reflect.Value) {
+	t.Helper()
+	switch v.Kind() {
+	case reflect.Bool:
+		v.SetBool(true)
+	case reflect.String:
+		v.SetString("x")
+	case reflect.Slice:
+		v.Set(reflect.MakeSlice(v.Type(), 1, 1))
+	case reflect.Map:
+		m := reflect.MakeMap(v.Type())
+		m.SetMapIndex(reflect.New(v.Type().Key()).Elem(), reflect.New(v.Type().Elem()).Elem())
+		v.Set(m)
+	case reflect.Pointer:
+		v.Set(reflect.New(v.Type().Elem()))
+	default:
+		t.Fatalf("setNonZero: unsupported kind %s", v.Kind())
+	}
+}
+
+func fieldPathName(typ reflect.Type, path []int) string {
+	name := ""
+	for _, i := range path {
+		f := typ.Field(i)
+		if name != "" {
+			name += "."
+		}
+		name += f.Name
+		typ = f.Type
+	}
+	return name
+}
