@@ -34,6 +34,7 @@ import (
 
 	mirrorv1alpha1 "github.com/mariusbertram/oc-mirror-operator/api/v1alpha1"
 	exportbuilder "github.com/mariusbertram/oc-mirror-operator/pkg/mirror/export/builder"
+	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/resources"
 )
 
 func newMirrorExportReconciler() *MirrorExportReconciler {
@@ -161,6 +162,40 @@ var _ = Describe("MirrorExport Controller", func() {
 				}
 				return false
 			}, meTimeout, meInterval).Should(BeTrue())
+		})
+
+		It("surfaces UpdateService diagnostics from the artifacts ConfigMap on Ready condition", func() {
+			reconciler := newMirrorExportReconciler()
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: namespacedName})
+			Expect(err).NotTo(HaveOccurred())
+
+			const diag = "cannot generate UpdateService: no resolved release payload repository found"
+			cm := &corev1.ConfigMap{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: ArtifactsConfigMapName(exportName), Namespace: "default"}, cm)).To(Succeed())
+			cm.Data = map[string]string{"manifest.json": `{"images":[]}`}
+			cm.Annotations = map[string]string{resources.UpdateServiceDiagnosticAnnotation: diag}
+			Expect(k8sClient.Update(ctx, cm)).To(Succeed())
+
+			job := &batchv1.Job{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: exportbuilder.JobName(exportName), Namespace: "default"}, job)).To(Succeed())
+			job.Status.Succeeded = 1
+			Expect(k8sClient.Status().Update(ctx, job)).To(Succeed())
+
+			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: namespacedName})
+			Expect(err).NotTo(HaveOccurred())
+
+			me := &mirrorv1alpha1.MirrorExport{}
+			Eventually(func() string {
+				if err := k8sClient.Get(ctx, namespacedName, me); err != nil {
+					return ""
+				}
+				for _, c := range me.Status.Conditions {
+					if c.Type == conditionTypeReady && c.Status == metav1.ConditionTrue && c.Reason == "Rendered" {
+						return c.Message
+					}
+				}
+				return ""
+			}, meTimeout, meInterval).Should(ContainSubstring(diag))
 		})
 	})
 

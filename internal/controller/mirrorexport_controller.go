@@ -37,6 +37,7 @@ import (
 	ocmetrics "github.com/mariusbertram/oc-mirror-operator/pkg/metrics"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/export"
 	exportbuilder "github.com/mariusbertram/oc-mirror-operator/pkg/mirror/export/builder"
+	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/resources"
 )
 
 // MirrorExportReconciler reconciles a MirrorExport object.
@@ -186,11 +187,16 @@ func (r *MirrorExportReconciler) recordSuccess(ctx context.Context, me *mirrorv1
 		}
 	}
 
+	msg := "content resolved and artifacts published"
+	if diag := cm.Annotations[resources.UpdateServiceDiagnosticAnnotation]; diag != "" {
+		msg = fmt.Sprintf("%s; %s", msg, diag)
+	}
+
 	me.Status.ArtifactsConfigMap = cmName
 	me.Status.LastRenderedSignature = sig
 	me.Status.TotalImages = total
 	setCondition(&me.Status.Conditions, conditionTypeReady, metav1.ConditionTrue,
-		"Rendered", "content resolved and artifacts published", me.Generation)
+		"Rendered", msg, me.Generation)
 	return r.Status().Update(ctx, me)
 }
 

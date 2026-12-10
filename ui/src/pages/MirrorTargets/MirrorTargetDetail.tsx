@@ -277,11 +277,11 @@ const OverviewTab: React.FC<{ target: TargetDetail }> = ({ target }) => (
       </CardBody>
     </Card>
 
-    {target.resources.length > 0 && (
+    {(target.resources.length > 0 || (target.resourceDiagnostics?.length ?? 0) > 0) && (
       <Card className="mirror-overview-full">
         <CardTitle>Resources</CardTitle>
         <CardBody>
-          <ResourcesView resources={target.resources} />
+          <ResourcesView resources={target.resources} diagnostics={target.resourceDiagnostics} />
         </CardBody>
       </Card>
     )}
@@ -376,7 +376,7 @@ const ResourcesTab: React.FC<{ target: TargetDetail }> = ({ target }) => {
       is.resources.filter((ir) => !target.resources.some((tr) => tr.url === ir.url)),
     ),
   ];
-  return <ResourcesView resources={allResources} />;
+  return <ResourcesView resources={allResources} diagnostics={target.resourceDiagnostics} />;
 };
 
 const CatalogsTab: React.FC<{ target: TargetDetail }> = ({ target }) => {

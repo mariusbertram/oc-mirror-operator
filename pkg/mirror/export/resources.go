@@ -23,18 +23,28 @@ import (
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/resources"
 )
 
-// Resources holds the rendered IDMS/ITMS/CatalogSource/ClusterCatalog YAML
-// documents for a MirrorExport, keyed the same way the live resource server
-// (pkg/resourceapi) keys them in its "<name>-resources" ConfigMap, so the
-// artifact layout is familiar to existing MirrorTarget/ImageSet users:
-// "idms.yaml", "itms.yaml", "catalogsource-<slug>.yaml", "clustercatalog-<slug>.yaml".
+// Resources holds the rendered IDMS/ITMS/CatalogSource/ClusterCatalog/
+// UpdateService YAML documents for a MirrorExport, keyed the same way the live
+// resource server (pkg/resourceapi) keys them in its "<name>-resources"
+// ConfigMap, so the artifact layout is familiar to existing
+// MirrorTarget/ImageSet users:
+// "idms.yaml", "itms.yaml", "catalogsource-<slug>.yaml",
+// "clustercatalog-<slug>.yaml", and (when platform.graph is enabled and the
+// release payload repository is unambiguous) "update-service.yaml".
 type Resources map[string][]byte
 
-// RenderResources generates IDMS, ITMS, and per-operator-entry
-// CatalogSource/ClusterCatalog YAML from the resolved manifest, reusing
-// pkg/mirror/resources' generation logic unchanged (the same functions the
-// live resource server calls for a connected MirrorTarget) against a
-// synthetic imagestate.ImageState built from the manifest.
+// RenderDiagnostics maps an omitted optional resource filename (for example,
+// "update-service.yaml") to a human-readable explanation of why it was not
+// generated.
+type RenderDiagnostics map[string]string
+
+// RenderResources generates IDMS, ITMS, per-operator-entry
+// CatalogSource/ClusterCatalog, and (when platform.graph is enabled and the
+// export plan has the required unambiguous paths) UpdateService YAML from the
+// resolved manifest, reusing pkg/mirror/resources' generation logic unchanged
+// (the same functions the live resource server calls for a connected
+// MirrorTarget) against a synthetic imagestate.ImageState built from the
+// manifest.
 //
 // name is used as the IDMS/ITMS object name and as the "<name>-<slug>"
 // CatalogSource/ClusterCatalog object name, matching the manager's
@@ -43,19 +53,28 @@ type Resources map[string][]byte
 // MirrorExport's own namespace; edit it if the disconnected cluster's
 // namespace differs before applying.
 func RenderResources(name, namespace string, spec *mirrorv1alpha1.ImageSetSpec, manifest Manifest, destRegistry string) (Resources, error) {
+	out, _, err := RenderResourcesWithDiagnostics(name, namespace, spec, manifest, destRegistry)
+	return out, err
+}
+
+// RenderResourcesWithDiagnostics is like RenderResources, and additionally
+// reports diagnostics for optional resources (such as UpdateService) that were
+// omitted because required resolved paths were absent or ambiguous.
+func RenderResourcesWithDiagnostics(name, namespace string, spec *mirrorv1alpha1.ImageSetSpec, manifest Manifest, destRegistry string) (Resources, RenderDiagnostics, error) {
 	out := make(Resources)
+	var diagnostics RenderDiagnostics
 
 	state := manifest.ToImageState()
 
 	idms, err := resources.GenerateIDMS(name, state)
 	if err != nil {
-		return nil, fmt.Errorf("generate IDMS: %w", err)
+		return nil, nil, fmt.Errorf("generate IDMS: %w", err)
 	}
 	out["idms.yaml"] = idms
 
 	itms, err := resources.GenerateITMS(name, state)
 	if err != nil {
-		return nil, fmt.Errorf("generate ITMS: %w", err)
+		return nil, nil, fmt.Errorf("generate ITMS: %w", err)
 	}
 	out["itms.yaml"] = itms
 
@@ -73,16 +92,32 @@ func RenderResources(name, namespace string, spec *mirrorv1alpha1.ImageSetSpec, 
 
 		cs, err := resources.GenerateCatalogSource(name+"-"+slug, namespace, cat, "")
 		if err != nil {
-			return nil, fmt.Errorf("generate CatalogSource for %s: %w", op.Catalog, err)
+			return nil, nil, fmt.Errorf("generate CatalogSource for %s: %w", op.Catalog, err)
 		}
 		out[fmt.Sprintf("catalogsource-%s.yaml", slug)] = cs
 
 		cc, err := resources.GenerateClusterCatalog(name+"-"+slug, cat)
 		if err != nil {
-			return nil, fmt.Errorf("generate ClusterCatalog for %s: %w", op.Catalog, err)
+			return nil, nil, fmt.Errorf("generate ClusterCatalog for %s: %w", op.Catalog, err)
 		}
 		out[fmt.Sprintf("clustercatalog-%s.yaml", slug)] = cc
 	}
 
-	return out, nil
+	if spec.Mirror.Platform.Graph {
+		buildSpec := BuildSpecFor(spec, destRegistry)
+		var graphImage string
+		if buildSpec.Graph != nil && buildSpec.Graph.Enabled {
+			graphImage = buildSpec.Graph.TargetRef
+		}
+		us, usErr := resources.GenerateUpdateServiceFromState(resources.DefaultUpdateServiceName, graphImage, state)
+		if usErr != nil {
+			diagnostics = RenderDiagnostics{
+				resources.UpdateServiceResourceKey: usErr.Error(),
+			}
+		} else {
+			out[resources.UpdateServiceResourceKey] = us
+		}
+	}
+
+	return out, diagnostics, nil
 }

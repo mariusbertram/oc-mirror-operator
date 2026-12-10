@@ -17,9 +17,8 @@ limitations under the License.
 package export
 
 import (
-	"fmt"
-
 	mirrorv1alpha1 "github.com/mariusbertram/oc-mirror-operator/api/v1alpha1"
+	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/graph"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/resources"
 )
 
@@ -89,7 +88,7 @@ func BuildSpecFor(spec *mirrorv1alpha1.ImageSetSpec, destRegistry string) BuildS
 	if spec.Mirror.Platform.Graph {
 		bs.Graph = &GraphBuildSpec{
 			Enabled:   true,
-			TargetRef: fmt.Sprintf("%s/openshift/graph-image:latest", destRegistry),
+			TargetRef: graph.TargetImage(destRegistry),
 		}
 	}
 

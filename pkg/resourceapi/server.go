@@ -259,18 +259,26 @@ type CatalogSummary struct {
 
 // TargetDetail is the JSON response for a single target detail endpoint.
 type TargetDetail struct {
-	Namespace      string                `json:"namespace"`
-	Name           string                `json:"name"`
-	Registry       string                `json:"registry"`
-	TotalImages    int                   `json:"totalImages"`
-	MirroredImages int                   `json:"mirroredImages"`
-	PendingImages  int                   `json:"pendingImages"`
-	FailedImages   int                   `json:"failedImages"`
-	Conditions     []ConditionSummary    `json:"conditions"`
-	ImageSets      []ImageSetSummaryJSON `json:"imageSets"`
-	Resources      []ResourceLink        `json:"resources"`
-	Catalogs       []CatalogSummary      `json:"catalogs"`
-	DeleteOnDetach bool                  `json:"deleteOnDetach"`
+	Namespace           string                `json:"namespace"`
+	Name                string                `json:"name"`
+	Registry            string                `json:"registry"`
+	TotalImages         int                   `json:"totalImages"`
+	MirroredImages      int                   `json:"mirroredImages"`
+	PendingImages       int                   `json:"pendingImages"`
+	FailedImages        int                   `json:"failedImages"`
+	Conditions          []ConditionSummary    `json:"conditions"`
+	ImageSets           []ImageSetSummaryJSON `json:"imageSets"`
+	Resources           []ResourceLink        `json:"resources"`
+	ResourceDiagnostics []ResourceDiagnostic  `json:"resourceDiagnostics,omitempty"`
+	Catalogs            []CatalogSummary      `json:"catalogs"`
+	DeleteOnDetach      bool                  `json:"deleteOnDetach"`
+}
+
+// ResourceDiagnostic describes why an optional generated resource (such as
+// UpdateService) could not be emitted for a target.
+type ResourceDiagnostic struct {
+	Resource string `json:"resource"`
+	Message  string `json:"message"`
 }
 
 // ImageSetSummaryJSON is the per-ImageSet status info returned in JSON.
@@ -359,9 +367,13 @@ func (s *Server) RegisterAPIRoutes(r *mux.Router) {
 	// Release GPG signatures
 	api.HandleFunc("/targets/{mt}/signatures.yaml", s.handleSignatures).Methods("GET")
 
+	// OpenShift Update Service manifest
+	api.HandleFunc("/targets/{mt}/update-service.yaml", s.handleUpdateService).Methods("GET")
+
 	// Raw resource endpoints – YAML/JSON from ConfigMaps (legacy {is} segment kept for compat)
 	api.HandleFunc("/targets/{mt}/imagesets/{is}/idms.yaml", s.handleIDMS).Methods("GET")
 	api.HandleFunc("/targets/{mt}/imagesets/{is}/itms.yaml", s.handleITMS).Methods("GET")
+	api.HandleFunc("/targets/{mt}/imagesets/{is}/update-service.yaml", s.handleUpdateService).Methods("GET")
 	api.HandleFunc("/targets/{mt}/imagesets/{is}/catalogs/{slug}/catalogsource.yaml", s.handleCatalogSource).Methods("GET")
 	api.HandleFunc("/targets/{mt}/imagesets/{is}/catalogs/{slug}/clustercatalog.yaml", s.handleClusterCatalog).Methods("GET")
 	api.HandleFunc("/targets/{mt}/imagesets/{is}/catalogs/{slug}/upstream-packages.json", s.handleUpstreamCatalogPackages).Methods("GET")
@@ -602,12 +614,14 @@ func (s *Server) handleTargetDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	ns := mt.Namespace
 
-	// Build resource links from the resources ConfigMap
+	// Build resource links and diagnostics from the resources ConfigMap
 	cmName := fmt.Sprintf("oc-mirror-%s-resources", mtName)
 	cm := &corev1.ConfigMap{}
 	resources := make([]ResourceLink, 0)
+	var resourceDiagnostics []ResourceDiagnostic
 	if err := c.Get(r.Context(), client.ObjectKey{Name: cmName, Namespace: ns}, cm); err == nil {
 		resources = buildResourceLinks(mtName, cm)
+		resourceDiagnostics = extractResourceDiagnostics(cm)
 	}
 
 	// Add signature resource link if the signatures ConfigMap exists and has data.
@@ -721,18 +735,19 @@ func (s *Server) handleTargetDetail(w http.ResponseWriter, r *http.Request) {
 	}
 
 	detail := TargetDetail{
-		Namespace:      ns,
-		Name:           mt.Name,
-		Registry:       mt.Spec.Registry,
-		TotalImages:    mt.Status.TotalImages,
-		MirroredImages: mt.Status.MirroredImages,
-		PendingImages:  mt.Status.PendingImages,
-		FailedImages:   mt.Status.FailedImages,
-		Conditions:     conditions,
-		ImageSets:      imageSets,
-		Resources:      resources,
-		Catalogs:       catalogs,
-		DeleteOnDetach: mt.Annotations[mirrorv1alpha1.CleanupPolicyAnnotation] == mirrorv1alpha1.CleanupPolicyDelete,
+		Namespace:           ns,
+		Name:                mt.Name,
+		Registry:            mt.Spec.Registry,
+		TotalImages:         mt.Status.TotalImages,
+		MirroredImages:      mt.Status.MirroredImages,
+		PendingImages:       mt.Status.PendingImages,
+		FailedImages:        mt.Status.FailedImages,
+		Conditions:          conditions,
+		ImageSets:           imageSets,
+		Resources:           resources,
+		ResourceDiagnostics: resourceDiagnostics,
+		Catalogs:            catalogs,
+		DeleteOnDetach:      mt.Annotations[mirrorv1alpha1.CleanupPolicyAnnotation] == mirrorv1alpha1.CleanupPolicyDelete,
 	}
 
 	writeJSON(w, detail)
@@ -972,6 +987,37 @@ func (s *Server) handleITMS(w http.ResponseWriter, r *http.Request) {
 	s.serveConfigMapResource(w, r, ns, fmt.Sprintf("oc-mirror-%s-resources", mtName), "itms.yaml")
 }
 
+func (s *Server) handleUpdateService(w http.ResponseWriter, r *http.Request) {
+	vars := mux.Vars(r)
+	mtName := vars["mt"]
+	c := s.clientForRequest(r)
+	ns := s.resolveNamespace(r, c, mtName)
+	cmName := fmt.Sprintf("oc-mirror-%s-resources", mtName)
+
+	cm := &corev1.ConfigMap{}
+	if err := c.Get(r.Context(), client.ObjectKey{Name: cmName, Namespace: ns}, cm); err != nil {
+		if apierrors.IsForbidden(err) {
+			http.Error(w, "forbidden: insufficient permissions", http.StatusForbidden)
+		} else {
+			http.Error(w, "Resource not found", http.StatusNotFound)
+		}
+		return
+	}
+
+	data, ok := cm.Data[mirrorresources.UpdateServiceResourceKey]
+	if !ok {
+		if diag := updateServiceDiagnostic(cm); diag != "" {
+			http.Error(w, diag, http.StatusNotFound)
+			return
+		}
+		http.Error(w, "Resource key not found in ConfigMap", http.StatusNotFound)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/yaml")
+	_, _ = w.Write([]byte(data))
+}
+
 func (s *Server) handleCatalogSource(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	mtName := vars["mt"]
@@ -1106,6 +1152,13 @@ func buildResourceLinks(mtName string, cm *corev1.ConfigMap) []ResourceLink {
 	if _, ok := cm.Data["itms.yaml"]; ok {
 		links = append(links, ResourceLink{Name: "ITMS", URL: base + "/itms.yaml", Type: "yaml"})
 	}
+	if _, ok := cm.Data[mirrorresources.UpdateServiceResourceKey]; ok {
+		links = append(links, ResourceLink{
+			Name: "UpdateService",
+			URL:  fmt.Sprintf("/api/v1/targets/%s/update-service.yaml", mtName),
+			Type: "yaml",
+		})
+	}
 
 	// Detect catalog resources by key pattern catalogsource-<slug>.yaml or clustercatalog-<slug>.yaml
 	for key := range cm.Data {
@@ -1129,6 +1182,66 @@ func buildResourceLinks(mtName string, cm *corev1.ConfigMap) []ResourceLink {
 	}
 
 	return links
+}
+
+func extractResourceDiagnostics(cm *corev1.ConfigMap) []ResourceDiagnostic {
+	byResource := make(map[string]string)
+
+	if raw, ok := cm.Data["index.json"]; ok {
+		var idx struct {
+			Diagnostics map[string]string `json:"diagnostics"`
+		}
+		if err := json.Unmarshal([]byte(raw), &idx); err == nil {
+			for k, msg := range idx.Diagnostics {
+				if msg == "" {
+					continue
+				}
+				byResource[displayResourceName(k)] = msg
+			}
+		}
+	}
+
+	if diag := cm.Annotations[mirrorresources.UpdateServiceDiagnosticAnnotation]; diag != "" {
+		byResource["UpdateService"] = diag
+	}
+
+	if len(byResource) == 0 {
+		return nil
+	}
+
+	names := make([]string, 0, len(byResource))
+	for name := range byResource {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	out := make([]ResourceDiagnostic, 0, len(names))
+	for _, name := range names {
+		out = append(out, ResourceDiagnostic{Resource: name, Message: byResource[name]})
+	}
+	return out
+}
+
+func updateServiceDiagnostic(cm *corev1.ConfigMap) string {
+	if diag := cm.Annotations[mirrorresources.UpdateServiceDiagnosticAnnotation]; diag != "" {
+		return diag
+	}
+	if raw, ok := cm.Data["index.json"]; ok {
+		var idx struct {
+			Diagnostics map[string]string `json:"diagnostics"`
+		}
+		if err := json.Unmarshal([]byte(raw), &idx); err == nil {
+			return idx.Diagnostics[mirrorresources.UpdateServiceResourceKey]
+		}
+	}
+	return ""
+}
+
+func displayResourceName(key string) string {
+	if key == mirrorresources.UpdateServiceResourceKey {
+		return "UpdateService"
+	}
+	return key
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

@@ -21,6 +21,11 @@ export interface ResourceLink {
   type: string;
 }
 
+export interface ResourceDiagnostic {
+  resource: string;
+  message: string;
+}
+
 export interface ImageSetSummary {
   name: string;
   found: boolean;
@@ -53,6 +58,7 @@ export interface TargetDetail extends TargetSummary {
   deleteOnDetach?: boolean;
   imageSets: ImageSetSummary[];
   resources: ResourceLink[];
+  resourceDiagnostics?: ResourceDiagnostic[];
   catalogs: CatalogSummary[];
 }
 

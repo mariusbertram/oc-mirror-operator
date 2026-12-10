@@ -39,6 +39,7 @@ import (
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror"
 	mirrorclient "github.com/mariusbertram/oc-mirror-operator/pkg/mirror/client"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/cosign"
+	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/graph"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/imagestate"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/resources"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/worker"
@@ -2197,18 +2198,15 @@ func (m *MirrorManager) saveGlobalResources(ctx context.Context, mt *mirrorv1alp
 		data[fmt.Sprintf("clustercatalog-%s.yaml", slug)] = string(cc)
 	}
 
-	// Generate index.json listing all resources.
-	index := map[string][]string{
-		"resources": {"idms.yaml", "itms.yaml"},
+	// Generate UpdateService when platform.graph is enabled on any referenced
+	// ImageSet and the graph-data image has been built for this target.
+	updateServiceYAML, updateServiceDiag := m.renderUpdateServiceLocked(mt, imageSets)
+	if updateServiceYAML != "" {
+		data[resources.UpdateServiceResourceKey] = updateServiceYAML
 	}
-	for key := range data {
-		if strings.HasPrefix(key, "catalogsource-") || strings.HasPrefix(key, "clustercatalog-") {
-			index["resources"] = append(index["resources"], key)
-		}
-	}
-	sort.Strings(index["resources"])
-	if indexData, err := json.MarshalIndent(index, "", "  "); err == nil {
-		data["index.json"] = string(indexData)
+
+	if indexJSON, ok := buildResourcesIndexJSON(data, updateServiceDiag); ok {
+		data["index.json"] = indexJSON
 	}
 
 	cmName := fmt.Sprintf("oc-mirror-%s-resources", m.TargetName)
@@ -2221,6 +2219,11 @@ func (m *MirrorManager) saveGlobalResources(ctx context.Context, mt *mirrorv1alp
 			},
 		},
 		Data: data,
+	}
+	if updateServiceDiag != "" {
+		cm.Annotations = map[string]string{
+			resources.UpdateServiceDiagnosticAnnotation: updateServiceDiag,
+		}
 	}
 
 	if err := controllerutil.SetControllerReference(mt, cm, m.Scheme); err != nil {
@@ -2238,7 +2241,96 @@ func (m *MirrorManager) saveGlobalResources(ctx context.Context, mt *mirrorv1alp
 
 	existing.Data = cm.Data
 	existing.Labels = cm.Labels
+	setUpdateServiceDiagnosticAnnotation(existing, updateServiceDiag)
 	return m.Client.Update(ctx, existing)
+}
+
+// renderUpdateServiceLocked computes the UpdateService manifest (or a
+// diagnostic explaining why it was omitted) for mt when any referenced
+// ImageSet has platform.graph enabled. Returns ("", "") when graph is
+// disabled. Caller must hold m.mu.
+func (m *MirrorManager) renderUpdateServiceLocked(mt *mirrorv1alpha1.MirrorTarget, imageSets *mirrorv1alpha1.ImageSetList) (manifestYAML, diagnostic string) {
+	graphEnabled := false
+	graphBuilt := false
+	for i := range imageSets.Items {
+		is := &imageSets.Items[i]
+		if !containsString(mt.Spec.ImageSets, is.Name) || !is.Spec.Mirror.Platform.Graph {
+			continue
+		}
+		graphEnabled = true
+		if m.hasBuiltGraphImageLocked(is) {
+			graphBuilt = true
+		}
+	}
+	if !graphEnabled {
+		return "", ""
+	}
+	if !graphBuilt {
+		diag := "cannot generate UpdateService: graph-data image has not been built for this target yet"
+		oclog.Printf("Warning: UpdateService not generated for target %s: %s\n", m.TargetName, diag)
+		return "", diag
+	}
+	us, err := resources.GenerateUpdateServiceFromState(
+		resources.DefaultUpdateServiceName,
+		graph.TargetImage(mt.Spec.Registry),
+		m.imageState,
+	)
+	if err != nil {
+		oclog.Printf("Warning: UpdateService not generated for target %s: %v\n", m.TargetName, err)
+		return "", err.Error()
+	}
+	return string(us), ""
+}
+
+func buildResourcesIndexJSON(data map[string]string, updateServiceDiag string) (string, bool) {
+	type resourceIndex struct {
+		Resources   []string          `json:"resources"`
+		Diagnostics map[string]string `json:"diagnostics,omitempty"`
+	}
+	index := resourceIndex{
+		Resources: []string{"idms.yaml", "itms.yaml"},
+	}
+	if _, ok := data[resources.UpdateServiceResourceKey]; ok {
+		index.Resources = append(index.Resources, resources.UpdateServiceResourceKey)
+	}
+	for key := range data {
+		if strings.HasPrefix(key, "catalogsource-") || strings.HasPrefix(key, "clustercatalog-") {
+			index.Resources = append(index.Resources, key)
+		}
+	}
+	sort.Strings(index.Resources)
+	if updateServiceDiag != "" {
+		index.Diagnostics = map[string]string{
+			resources.UpdateServiceResourceKey: updateServiceDiag,
+		}
+	}
+	indexData, err := json.MarshalIndent(index, "", "  ")
+	if err != nil {
+		return "", false
+	}
+	return string(indexData), true
+}
+
+func setUpdateServiceDiagnosticAnnotation(cm *corev1.ConfigMap, diagnostic string) {
+	if diagnostic != "" {
+		if cm.Annotations == nil {
+			cm.Annotations = make(map[string]string)
+		}
+		cm.Annotations[resources.UpdateServiceDiagnosticAnnotation] = diagnostic
+	} else if cm.Annotations != nil {
+		delete(cm.Annotations, resources.UpdateServiceDiagnosticAnnotation)
+	}
+}
+
+// hasBuiltGraphImageLocked reports whether the Cincinnati graph-data image has
+// been built for is on this MirrorTarget. Checks this target's per-ImageSet
+// resolve cache first, falling back to legacy annotations on the ImageSet.
+// Caller must hold m.mu.
+func (m *MirrorManager) hasBuiltGraphImageLocked(is *mirrorv1alpha1.ImageSet) bool {
+	if m.catalogDigests[is.Name][mirrorv1alpha1.GraphImageBuiltAnnotation] != "" {
+		return true
+	}
+	return is.Annotations[mirrorv1alpha1.GraphImageBuiltAnnotation] != ""
 }
 
 // updateImageSetStatusLocked updates the ImageSet status with aggregate counts
