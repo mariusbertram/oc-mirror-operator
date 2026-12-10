@@ -56,14 +56,14 @@ type MirrorExportReconciler struct {
 	ExportBuildMgr *exportbuilder.ExportBuildManager
 }
 
-// +kubebuilder:rbac:groups=mirror.openshift.io,resources=mirrorexports,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=mirror.openshift.io,resources=mirrorexports/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=mirror.openshift.io,resources=mirrorexports/finalizers,verbs=update
-// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;list;watch;create;update;patch
-// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles,verbs=get;list;watch;create;update;patch
-// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=rolebindings,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups=mirror.openshift.io,resources=mirrorexports,verbs=get;list;watch;create;update;patch;delete,namespace=system
+// +kubebuilder:rbac:groups=mirror.openshift.io,resources=mirrorexports/status,verbs=get;update;patch,namespace=system
+// +kubebuilder:rbac:groups=mirror.openshift.io,resources=mirrorexports/finalizers,verbs=update,namespace=system
+// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;update;patch;delete,namespace=system
+// +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete,namespace=system
+// +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;list;watch;create;update;patch,namespace=system
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles,verbs=get;list;watch;create;update;patch,namespace=system
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=rolebindings,verbs=get;list;watch;create;update;patch,namespace=system
 
 // ArtifactsConfigMapName returns the deterministic name of the ConfigMap a
 // MirrorExport's rendered artifacts are published to.

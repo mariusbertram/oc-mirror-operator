@@ -115,7 +115,7 @@ metadata:
     categories: OpenShift Optional, Integration & Delivery
     com.redhat.openshift.versions: v4.18-v5.0
     containerImage: ghcr.io/mariusbertram/oc-mirror-operator-controller:v0.0.2
-    createdAt: "2026-12-09T19:58:57Z"
+    createdAt: "2026-12-10T12:26:21Z"
     description: Mirrors OpenShift releases, operator catalogs, Helm charts and additional
       images into private registries behind air-gapped or restricted networks, with
       declarative ImageSets, drift healing and generated IDMS/ITMS resources.
@@ -192,17 +192,6 @@ spec:
           - list
           - watch
         - apiGroups:
-          - ""
-          resources:
-          - configmaps
-          verbs:
-          - create
-          - get
-          - list
-          - patch
-          - update
-          - watch
-        - apiGroups:
           - console.openshift.io
           resources:
           - consoleplugins
@@ -234,6 +223,22 @@ spec:
           - subjectaccessreviews
           verbs:
           - create
+        - apiGroups:
+          - ""
+          resources:
+          - configmaps
+          verbs:
+          - create
+        - apiGroups:
+          - ""
+          resourceNames:
+          - oc-mirror-dashboard
+          resources:
+          - configmaps
+          verbs:
+          - get
+          - patch
+          - update
         serviceAccountName: oc-mirror-controller-manager
       deployments:
       - label:
@@ -446,26 +451,6 @@ spec:
           - update
           - watch
         - apiGroups:
-          - config.openshift.io
-          resources:
-          - clusteroperators
-          verbs:
-          - get
-          - list
-          - watch
-        - apiGroups:
-          - console.openshift.io
-          resources:
-          - consoleplugins
-          verbs:
-          - create
-          - delete
-          - get
-          - list
-          - patch
-          - update
-          - watch
-        - apiGroups:
           - gateway.networking.k8s.io
           resources:
           - httproutes
@@ -519,19 +504,6 @@ spec:
           - patch
           - update
         - apiGroups:
-          - monitoring.coreos.com
-          resources:
-          - prometheusrules
-          - servicemonitors
-          verbs:
-          - create
-          - delete
-          - get
-          - list
-          - patch
-          - update
-          - watch
-        - apiGroups:
           - networking.k8s.io
           resources:
           - ingresses
@@ -577,16 +549,29 @@ spec:
           - create
           - patch
           - update
+        - apiGroups:
+          - monitoring.coreos.com
+          resources:
+          - prometheusrules
+          - servicemonitors
+          verbs:
+          - create
+          - delete
+          - get
+          - list
+          - patch
+          - update
+          - watch
         serviceAccountName: oc-mirror-controller-manager
     strategy: deployment
   installModes:
   - supported: true
     type: OwnNamespace
-  - supported: true
+  - supported: false
     type: SingleNamespace
   - supported: false
     type: MultiNamespace
-  - supported: true
+  - supported: false
     type: AllNamespaces
   keywords:
   - mirror
