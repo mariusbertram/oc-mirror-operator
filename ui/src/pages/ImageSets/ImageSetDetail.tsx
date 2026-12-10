@@ -119,6 +119,7 @@ export const ImageSetDetail: React.FC = () => {
   useEffect(() => {
     let active = true;
     setHealth(null);
+    setHealthError('');
     if (!target?.namespace || !imageSetName) return;
     const refresh = () => getImageSetHealth(target.namespace, imageSetName).then((value) => {
       if (active) { setHealth(value); setHealthError(''); }
@@ -423,10 +424,44 @@ export const ImageSetDetail: React.FC = () => {
 
   const status = computeStatus(is.total, is.mirrored, is.pending, is.failed);
   const targetHealth = health?.targets.find((row) => row.name === target.name);
-  const conditions = (rows?: HealthCondition[] | null) => (rows ?? []).map((c) => (
-    <p key={c.type}><strong>{c.type}: {c.status}</strong> ({c.reason}) — {c.message}
-      {' '}· generation {c.observedGeneration}{c.observedGeneration !== health?.generation && ' (stale)'}</p>
-  ));
+  const noBoundTargets = health !== null && health.targets.length === 0;
+  const conditionColor = (c: HealthCondition): 'green' | 'red' | 'grey' => {
+    if (c.status === 'True') return 'green';
+    if (c.status === 'False') return 'red';
+    return 'grey';
+  };
+  const renderConditions = (rows?: HealthCondition[] | null) => {
+    if (!rows || rows.length === 0) return 'None';
+    return (
+      <Flex direction={{ default: 'column' }} gap={{ default: 'gapSm' }}>
+        {rows.map((c) => {
+          const stale = health !== null && c.observedGeneration !== health.generation;
+          return (
+            <FlexItem key={c.type}>
+              <Flex gap={{ default: 'gapXs' }} alignItems={{ default: 'alignItemsCenter' }} flexWrap={{ default: 'wrap' }}>
+                <FlexItem>
+                  <Label isCompact color={conditionColor(c)}>
+                    {c.type}: {c.status}
+                  </Label>
+                </FlexItem>
+                {c.reason && (
+                  <FlexItem>
+                    <Label isCompact color="grey">{c.reason}</Label>
+                  </FlexItem>
+                )}
+                <FlexItem>
+                  <Label isCompact color={stale ? 'orange' : 'grey'}>
+                    generation {c.observedGeneration}{stale ? ' (stale)' : ''}
+                  </Label>
+                </FlexItem>
+              </Flex>
+              {c.message && <div className="mirror-sub-text">{c.message}</div>}
+            </FlexItem>
+          );
+        })}
+      </Flex>
+    );
+  };
   const targetCatalogs = target.catalogs;
   const imageSetCatalogs = targetCatalogs.filter((c) => is.catalogs.includes(c.slug));
 
@@ -439,8 +474,16 @@ export const ImageSetDetail: React.FC = () => {
           <BreadcrumbItem isActive>{imageSetName}</BreadcrumbItem>
         </Breadcrumb>
 
-        {healthError && <Alert variant="warning" isInline title="Unable to load target health">{healthError}</Alert>}
-        {health && <p>Recollect and Force Resync affect these targets: {health.targets.map((row) => row.name).join(', ') || 'none'}.</p>}
+        {healthError && (
+          <Alert variant="warning" isInline title="Unable to load target health" style={{ marginBottom: 12 }}>
+            {healthError}
+          </Alert>
+        )}
+        {health && (
+          <p className="mirror-sub-text" style={{ marginBottom: 8 }}>
+            Recollect and Force Resync affect these targets: {health.targets.map((row) => row.name).join(', ') || 'none'}.
+          </p>
+        )}
         <Flex alignItems={{ default: 'alignItemsCenter' }} style={{ rowGap: 'var(--pf-v6-global--spacer--sm)' }}>
           <FlexItem>
             <Title headingLevel="h1">{imageSetName}</Title>
@@ -458,7 +501,7 @@ export const ImageSetDetail: React.FC = () => {
                   variant="secondary"
                   size="sm"
                   onClick={handleRecollect}
-                  isDisabled={recollecting || !health?.targets.length}
+                  isDisabled={recollecting || noBoundTargets}
                   isLoading={recollecting}
                 >
                   Recollect
@@ -473,7 +516,7 @@ export const ImageSetDetail: React.FC = () => {
                     setActionSuccess(null);
                     setForceResyncOpen(true);
                   }}
-                  isDisabled={!health?.targets.length}
+                  isDisabled={noBoundTargets}
                 >
                   Force Resync
                 </Button>
@@ -557,18 +600,37 @@ export const ImageSetDetail: React.FC = () => {
                   <DescriptionListGroup>
                     <DescriptionListTerm>Health for {target.name}</DescriptionListTerm>
                     <DescriptionListDescription>
-                      {targetHealth ? <>
-                        <p>Resolved generation {targetHealth.observedGeneration} of {health?.generation}. Last upstream success: {targetHealth.lastSuccessfulPollTime ? new Date(targetHealth.lastSuccessfulPollTime).toLocaleString() : 'Awaiting first resolution'}.</p>
-                        {conditions(targetHealth.conditions)}
-                        {targetHealth.recollectPending && <p>Recollect pending</p>}
-                        {targetHealth.forceResyncPending && <p>Force Resync pending</p>}
-                        <Link to={`/oc-mirror/targets/${targetName}/failures?imageSet=${encodeURIComponent(is.name)}`}>Pending and failed images</Link>
-                      </> : 'Awaiting target health'}
+                      {targetHealth ? (
+                        <>
+                          <div className="mirror-sub-text" style={{ marginBottom: 8 }}>
+                            Resolved generation {targetHealth.observedGeneration} of {health?.generation}. Last upstream success:{' '}
+                            {targetHealth.lastSuccessfulPollTime ? new Date(targetHealth.lastSuccessfulPollTime).toLocaleString() : 'Awaiting first resolution'}.
+                          </div>
+                          {renderConditions(targetHealth.conditions)}
+                          {(targetHealth.recollectPending || targetHealth.forceResyncPending) && (
+                            <Flex gap={{ default: 'gapXs' }} style={{ marginTop: 8 }}>
+                              {targetHealth.recollectPending && (
+                                <FlexItem><Label isCompact color="blue">Recollect pending</Label></FlexItem>
+                              )}
+                              {targetHealth.forceResyncPending && (
+                                <FlexItem><Label isCompact color="blue">Force Resync pending</Label></FlexItem>
+                              )}
+                            </Flex>
+                          )}
+                          <div style={{ marginTop: 8 }}>
+                            <Link to={`/oc-mirror/targets/${encodeURIComponent(target.name)}/failures?imageSet=${encodeURIComponent(is.name)}`}>
+                              Pending and failed images
+                            </Link>
+                          </div>
+                        </>
+                      ) : (healthError ? 'Unavailable' : 'Awaiting target health')}
                     </DescriptionListDescription>
                   </DescriptionListGroup>
                   <DescriptionListGroup>
                     <DescriptionListTerm>All bound targets</DescriptionListTerm>
-                    <DescriptionListDescription>{conditions(health?.conditions)}</DescriptionListDescription>
+                    <DescriptionListDescription>
+                      {health ? renderConditions(health.conditions) : (healthError ? 'Unavailable' : 'Awaiting target health')}
+                    </DescriptionListDescription>
                   </DescriptionListGroup>
                   <DescriptionListGroup>
                     <DescriptionListTerm>Found</DescriptionListTerm>

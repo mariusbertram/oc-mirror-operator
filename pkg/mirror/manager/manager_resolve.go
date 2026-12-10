@@ -236,10 +236,12 @@ func (m *MirrorManager) resolveImageSet(ctx context.Context, is *mirrorv1alpha1.
 	helmHadError := m.resolveHelmCharts(ctx, collector, is, mt, currentState, newState)
 	hadError = hadError || helmHadError
 
+	// Graph image build failures do not set hadError: they are retried
+	// independently with exponential backoff (see shouldRetryGraph /
+	// resolveGraphImage) so a broken graph build does not trigger full
+	// release/catalog re-resolution on every manager tick, while GraphReady=False
+	// still keeps MirrorComplete=False until the graph image is published.
 	m.resolveGraphImage(ctx, is, mt, newAnnotations, forceCollect)
-	if is.Spec.Mirror.Platform.Graph && newAnnotations[mirrorv1alpha1.GraphImageBuiltAnnotation] == "" {
-		hadError = true
-	}
 
 	// Remove any entry matching spec.mirror.blockedImages, regardless of which
 	// origin produced it (including entries carried over from a previous
@@ -404,30 +406,41 @@ func (m *MirrorManager) resolveHelmChart(
 // is sufficient to track "last built".
 func (m *MirrorManager) resolveGraphImage(ctx context.Context, is *mirrorv1alpha1.ImageSet, mt *mirrorv1alpha1.MirrorTarget, newAnnotations map[string]string, recollect bool) bool {
 	if !is.Spec.Mirror.Platform.Graph {
+		m.clearGraphFailure(is.Name)
 		return false
 	}
 
+	now := time.Now()
 	if !recollect {
 		if builtAtStr := newAnnotations[mirrorv1alpha1.GraphImageBuiltAnnotation]; builtAtStr != "" {
 			if builtAt, err := time.Parse(time.RFC3339, builtAtStr); err == nil {
 				interval, pollingEnabled := effectivePollInterval(mt)
-				if !pollingEnabled || time.Since(builtAt) < interval {
+				if !pollingEnabled || now.Sub(builtAt) < interval {
 					return false
 				}
 			}
+		} else if m.inGraphBackoff(is.Name, now) {
+			return false
 		}
 	}
 
-	builder := graph.New(m.registryClientFor(mt))
-	digest, err := builder.BuildAndPush(ctx, mt.Spec.Registry)
+	build := m.buildGraphImage
+	if build == nil {
+		build = func(ctx context.Context, mt *mirrorv1alpha1.MirrorTarget) (string, error) {
+			return graph.New(m.registryClientFor(mt)).BuildAndPush(ctx, mt.Spec.Registry)
+		}
+	}
+	digest, err := build(ctx, mt)
 	if err != nil {
 		delete(newAnnotations, mirrorv1alpha1.GraphImageBuiltAnnotation)
-		oclog.Printf("Warning: build graph-data image for %s: %v\n", is.Name, err)
+		nextRetry := m.recordGraphFailure(is.Name, now)
+		oclog.Printf("Warning: build graph-data image for %s: %v (next retry after %s)\n", is.Name, err, nextRetry.UTC().Format(time.RFC3339))
 		return false
 	}
+	m.clearGraphFailure(is.Name)
 	oclog.Printf("Graph-data image pushed: %s (digest %s)\n", graph.TargetImage(mt.Spec.Registry), digest)
 
-	newAnnotations[mirrorv1alpha1.GraphImageBuiltAnnotation] = time.Now().UTC().Format(time.RFC3339)
+	newAnnotations[mirrorv1alpha1.GraphImageBuiltAnnotation] = now.UTC().Format(time.RFC3339)
 	return true
 }
 
@@ -1113,7 +1126,7 @@ func shouldResolve(is *mirrorv1alpha1.ImageSet, mt *mirrorv1alpha1.MirrorTarget,
 	if is.Generation > is.Status.ObservedGeneration {
 		return true
 	}
-	if (is.Spec.Mirror.Platform.Graph && is.Annotations[mirrorv1alpha1.GraphImageBuiltAnnotation] == "") || hasStaleCacheAnnotations(is) {
+	if hasStaleCacheAnnotations(is) {
 		return true
 	}
 	pollInterval, pollingEnabled := effectivePollInterval(mt)

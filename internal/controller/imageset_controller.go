@@ -409,7 +409,7 @@ func summarizeTargets(is *mirrorv1alpha1.ImageSet) {
 // mirrorCompletion is derived from the most recently persisted result for this target.
 func mirrorCompletion(is *mirrorv1alpha1.ImageSet, ts *mirrorv1alpha1.ImageSetTargetStatus) (metav1.ConditionStatus, string, string) {
 	ready := apimeta.FindStatusCondition(ts.Conditions, conditionTypeReady)
-	if ready != nil && ready.Status == metav1.ConditionFalse && ready.Reason != "Empty" {
+	if ready != nil && ready.Status == metav1.ConditionFalse && ready.Reason != mirrorv1alpha1.ReasonEmpty {
 		return metav1.ConditionFalse, ready.Reason, ready.Message
 	}
 	if ts.ObservedGeneration != is.Generation || ts.LastSuccessfulPollTime == nil || ready == nil || ready.ObservedGeneration != is.Generation {
@@ -431,7 +431,7 @@ func mirrorCompletion(is *mirrorv1alpha1.ImageSet, ts *mirrorv1alpha1.ImageSetTa
 		requested bool
 		condition string
 	}{
-		{len(is.Spec.Mirror.Operators) > 0, conditionCatalogReady}, {is.Spec.Mirror.Platform.Graph, "GraphReady"},
+		{len(is.Spec.Mirror.Operators) > 0, conditionCatalogReady}, {is.Spec.Mirror.Platform.Graph, mirrorv1alpha1.ConditionTypeGraphReady},
 	} {
 		if !artifact.requested {
 			continue

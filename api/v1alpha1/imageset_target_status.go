@@ -1,5 +1,15 @@
 package v1alpha1
 
+const (
+	// ConditionTypeGraphReady is the per-target ImageSet condition reporting
+	// whether the Cincinnati graph-data image has been built and pushed.
+	ConditionTypeGraphReady = "GraphReady"
+
+	// ReasonEmpty is the Ready condition reason when an ImageSet resolved to
+	// no images.
+	ReasonEmpty = "Empty"
+)
+
 // TargetStatus returns the status entry of MirrorTarget mtName, or nil.
 func (s *ImageSetStatus) TargetStatus(mtName string) *ImageSetTargetStatus {
 	for i := range s.Targets {
