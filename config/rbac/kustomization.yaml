@@ -12,7 +12,6 @@ resources:
 # namespace-scoped role above.
 - cluster_permissions.yaml
 - manager_role.yaml
-- worker_role.yaml
 - leader_election_role.yaml
 - leader_election_role_binding.yaml
 # The following RBAC configurations are used to protect

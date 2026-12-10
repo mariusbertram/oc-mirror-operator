@@ -53,6 +53,8 @@ jobs:
       ui: ${{ steps.filter.outputs.ui }}
     steps:
       - uses: actions/checkout@v7
+      - name: Verify release action pins
+        run: ruby hack/check-release-actions.rb
       - uses: dorny/paths-filter@v4
         id: filter
         with:

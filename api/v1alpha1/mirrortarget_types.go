@@ -65,7 +65,7 @@ type WorkerStorageConfig struct {
 type PodConfig struct {
 	// Resources defines the compute resources required by this pod.
 	// +optional
-	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
+	Resources corev1.ResourceRequirements `json:"resources,omitempty,omitzero"`
 
 	// NodeSelector is a selector which must be true for the pod to fit on a node.
 	// +optional
@@ -74,6 +74,12 @@ type PodConfig struct {
 	// Tolerations allows the pod to be scheduled onto nodes with matching taints.
 	// +optional
 	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
+}
+
+// IsZero treats empty collections like nil for optional pod configuration.
+func (p PodConfig) IsZero() bool {
+	return len(p.Resources.Limits) == 0 && len(p.Resources.Requests) == 0 &&
+		len(p.Resources.Claims) == 0 && len(p.NodeSelector) == 0 && len(p.Tolerations) == 0
 }
 
 // ExposeType defines how the resource server is exposed.
@@ -185,11 +191,11 @@ type MirrorTargetSpec struct {
 
 	// Manager configuration for the mirroring manager pod.
 	// +optional
-	Manager PodConfig `json:"manager,omitempty"`
+	Manager PodConfig `json:"manager,omitempty,omitzero"`
 
 	// Worker configuration for the worker pods started by the manager.
 	// +optional
-	Worker PodConfig `json:"worker,omitempty"`
+	Worker PodConfig `json:"worker,omitempty,omitzero"`
 
 	// Concurrency controls how many worker pods may run in parallel.
 	// Defaults to 20 if not set.

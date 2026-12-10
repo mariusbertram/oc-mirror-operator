@@ -439,6 +439,29 @@ function registerMockHandlers(app) {
 
   app.get('/api/v1/targets', (_req, res) => json(res, TARGETS_LIST));
 
+  const inventory = Object.values(TARGET_DETAILS).flatMap((target) =>
+    target.imageSets.map((set) => ({ name: set.name, namespace: target.namespace })),
+  );
+  inventory.push({ namespace: 'oc-mirror-operator', name: 'unbound-demo' });
+  app.get('/api/v1/imagesets', (_req, res) => {
+    const rows = Object.values(TARGET_DETAILS).flatMap((target) => target.imageSets.map((set) => ({
+      ...set, namespace: target.namespace, targetName: target.name,
+    })));
+    const unbound = inventory.filter(({ name, namespace }) =>
+      !rows.some((row) => row.name === name && row.namespace === namespace),
+    ).map((set) => ({
+      ...set, found: true, total: 0, pending: 0, mirrored: 0, failed: 0, resources: [], catalogs: [],
+    }));
+    json(res, [...rows, ...unbound]);
+  });
+
+  app.patch('/api/v1/targets/:namespace/:mt/imagesets/:imageSet/detach', (req, res) => {
+    const target = TARGET_DETAILS[req.params.mt];
+    if (!target || target.namespace !== req.params.namespace) return res.status(404).end();
+    target.imageSets = target.imageSets.filter((item) => item.name !== req.params.imageSet);
+    res.status(204).end();
+  });
+
   app.get('/api/v1/targets/:mt', (req, res) => {
     const detail = TARGET_DETAILS[req.params.mt];
     if (!detail) return res.status(404).end();

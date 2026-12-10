@@ -2,6 +2,10 @@ package imagestate
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -163,5 +167,36 @@ func TestImageOriginResolved(t *testing.T) {
 		if o.Resolved() {
 			t.Errorf("%q.Resolved() = true, want false", o)
 		}
+	}
+}
+
+// An image state too large for a ConfigMap is rejected with ErrStateTooLarge
+// before anything is written (#296). 30 000 distinct digest references of
+// realistic length compress to more than 1 MiB.
+func TestSave_RejectsOversizedState(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = corev1.AddToScheme(scheme)
+	c := fake.NewClientBuilder().WithScheme(scheme).Build()
+	state := make(ImageState, 30000)
+	digest := make([]byte, 32)
+	for i := range 30000 {
+		if _, err := rand.Read(digest); err != nil {
+			t.Fatal(err)
+		}
+		src := fmt.Sprintf("quay.io/org/repo-%d@sha256:%s", i, hex.EncodeToString(digest))
+		state[fmt.Sprintf("reg.io/mirror/org/repo-%d:sha256-%s", i, hex.EncodeToString(digest)[:20])] =
+			&ImageEntry{Source: src, State: "Mirrored", Origin: OriginOperator, EntrySig: "sig"}
+	}
+
+	err := Save(context.Background(), c, "default", "mt", "is", state, nil, nil)
+	if !errors.Is(err, ErrStateTooLarge) {
+		t.Fatalf("Save() error = %v, want ErrStateTooLarge", err)
+	}
+	if !strings.Contains(err.Error(), "30000 images") || !strings.Contains(err.Error(), fmt.Sprint(MaxConfigMapDataBytes)) {
+		t.Errorf("error = %v, want the image count and the limit", err)
+	}
+	cm := &corev1.ConfigMap{}
+	if getErr := c.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: ConfigMapName("mt", "is")}, cm); getErr == nil {
+		t.Error("nothing must be written for an oversized state")
 	}
 }

@@ -15,7 +15,7 @@ const (
 type Mirror struct {
 	// Platform defines the configuration for OpenShift and OKD platform types.
 	// +optional
-	Platform Platform `json:"platform,omitempty"`
+	Platform Platform `json:"platform,omitempty,omitzero"`
 	// Operators defines the configuration for Operator content types.
 	// +optional
 	Operators []Operator `json:"operators,omitempty"`
@@ -25,7 +25,7 @@ type Mirror struct {
 	AdditionalImages []AdditionalImage `json:"additionalImages,omitempty"`
 	// Helm define the configuration for Helm content types.
 	// +optional
-	Helm Helm `json:"helm,omitempty"`
+	Helm Helm `json:"helm,omitempty,omitzero"`
 	// BlockedImages define a list of images that will be blocked
 	// from the mirroring process if they exist in other content
 	// types in the configuration.
@@ -110,6 +110,12 @@ type Platform struct {
 	// from the release payload file 0000_50_installer_coreos-bootimages
 	// +optional
 	KubeVirtContainer bool `json:"kubeVirtContainer,omitempty"`
+}
+
+// IsZero treats empty collections like nil for optional platform configuration.
+func (p Platform) IsZero() bool {
+	return !p.Graph && len(p.Channels) == 0 && len(p.Architectures) == 0 &&
+		p.Release == "" && !p.KubeVirtContainer
 }
 
 // ReleaseChannel defines the configuration for individual
@@ -302,6 +308,11 @@ type Helm struct {
 	// Local is the configuration for locally stored helm charts.
 	// +optional
 	Local []Chart `json:"local,omitempty"`
+}
+
+// IsZero treats empty collections like nil for optional Helm configuration.
+func (h Helm) IsZero() bool {
+	return len(h.Repositories) == 0 && len(h.Local) == 0
 }
 
 // Repository defines the configuration for a Helm repository.

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Alert,
   Breadcrumb,
@@ -27,7 +27,7 @@ import { Table, Thead, Tr, Th, Tbody, Td } from '@patternfly/react-table';
 import { DatabaseIcon } from '@patternfly/react-icons';
 import { Link, useParams } from '@router';
 import { ConfirmationModal } from '@compat';
-import { getTarget, triggerRecollect, deleteImageSet, getMirrorTargetSpec, patchMirrorTargetSpec } from '../../api/client';
+import { getTarget, triggerRecollect, detachImageSet, getApiUrl, getMirrorTargetSpec, patchMirrorTargetSpec } from '../../api/client';
 import type { TargetDetail, MirrorTargetSpecWire } from '../../api/types';
 import { StatusPill, computeStatus } from '../../components/StatusPill';
 import { ProgressBar } from '../../components/ProgressBar';
@@ -47,16 +47,18 @@ export const MirrorTargetDetail: React.FC = () => {
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<string | number>('overview');
-  const [deleteCandidate, setDeleteCandidate] = useState<{ ns: string; name: string } | null>(null);
+  const [detachCandidate, setDetachCandidate] = useState<string | null>(null);
+  const [detaching, setDetaching] = useState(false);
+  const [detachError, setDetachError] = useState<string | null>(null);
 
-  const load = () => {
+  const load = useCallback(() => {
     if (!name) return;
     setLoading(true);
     getTarget(name)
-      .then(setTarget)
+      .then((value) => { setTarget(value); setError(null); })
       .catch((e: Error) => setError(e.message))
       .finally(() => setLoading(false));
-  };
+  }, [name]);
 
   // Poll more frequently while images are still being mirrored (pending > 0)
   // so completed workers are visible quickly; slow down when the target is idle.
@@ -66,7 +68,7 @@ export const MirrorTargetDetail: React.FC = () => {
     load();
     const interval = setInterval(load, pollInterval);
     return () => clearInterval(interval);
-  }, [name, pollInterval]);
+  }, [load, pollInterval]);
 
   const handleRecollect = async (namespace: string, isName: string) => {
     setActionError(null);
@@ -79,17 +81,28 @@ export const MirrorTargetDetail: React.FC = () => {
     }
   };
 
-  const confirmDelete = async () => {
-    if (!deleteCandidate) return;
+  const closeDetach = () => {
+    if (!detaching) {
+      setDetachCandidate(null);
+      setDetachError(null);
+    }
+  };
+
+  const confirmDetach = async () => {
+    if (!detachCandidate || !target || target.name !== name || detaching) return;
+    setDetaching(true);
+    setDetachError(null);
     setActionError(null);
     setActionSuccess(null);
     try {
-      await deleteImageSet(deleteCandidate.ns, deleteCandidate.name);
-      setActionSuccess(`ImageSet "${deleteCandidate.name}" deleted.`);
-      setDeleteCandidate(null);
+      await detachImageSet(target.namespace, target.name, detachCandidate);
+      setActionSuccess(`ImageSet "${detachCandidate}" detached from "${target.name}". The ImageSet was not deleted.`);
+      setDetachCandidate(null);
       load();
     } catch (e: unknown) {
-      setActionError(`Failed to delete ImageSet "${deleteCandidate.name}": ${e instanceof Error ? e.message : String(e)}`);
+      setDetachError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDetaching(false);
     }
   };
 
@@ -97,10 +110,11 @@ export const MirrorTargetDetail: React.FC = () => {
     return <PageSection><Spinner /></PageSection>;
   }
 
-  if (error) {
+  if (error && !target) {
     return (
       <PageSection>
         <Alert variant="danger" title="Failed to load Mirror Target" isInline>{error}</Alert>
+        <Button variant="link" onClick={load}>Try again</Button>
       </PageSection>
     );
   }
@@ -135,6 +149,7 @@ export const MirrorTargetDetail: React.FC = () => {
             </Flex>
           </FlexItem>
         </Flex>
+        {error && <Alert variant="warning" title="Refresh failed; showing the last loaded data" isInline>{error}</Alert>}
         {actionError && (
           <Alert variant="danger" title="Action failed" isInline style={{ marginTop: 12 }}>
             {actionError}
@@ -170,7 +185,7 @@ export const MirrorTargetDetail: React.FC = () => {
           <ImageSetsTab
             target={target}
             onRecollect={handleRecollect}
-            onDelete={(ns, n) => setDeleteCandidate({ ns, name: n })}
+            onDetach={setDetachCandidate}
           />
         )}
         {activeTab === 'resources' && (
@@ -188,20 +203,24 @@ export const MirrorTargetDetail: React.FC = () => {
       </PageSection>
 
       <ConfirmationModal
-        isOpen={deleteCandidate !== null}
-        onClose={() => setDeleteCandidate(null)}
-        title="Delete ImageSet?"
+        isOpen={detachCandidate !== null}
+        onClose={closeDetach}
+        title="Detach ImageSet from this target?"
         footer={
           <div className="mirror-modal-actions">
-            <Button variant="danger" onClick={confirmDelete}>Delete</Button>
-            <Button variant="link" onClick={() => setDeleteCandidate(null)}>Cancel</Button>
+            <Button variant="danger" onClick={confirmDetach} isLoading={detaching} isDisabled={detaching}>Detach ImageSet</Button>
+            <Button variant="link" onClick={closeDetach} isDisabled={detaching}>Cancel</Button>
           </div>
         }
       >
         <p>
-          Are you sure you want to delete <strong>{deleteCandidate?.name}</strong>?
-          This will remove the ImageSet and all associated mirroring state.
+          Detach <strong>{detachCandidate}</strong> from <strong>{target.name}</strong>?
+          The ImageSet and its references from other targets will remain.
         </p>
+        <p>{target.deleteOnDetach
+          ? 'This target has cleanup set to Delete. Images no longer needed by this target may be removed from its registry.'
+          : 'This target is not configured to delete registry images on detach.'}</p>
+        {detachError && <Alert variant="danger" title="Could not detach the ImageSet" isInline>{detachError}</Alert>}
       </ConfirmationModal>
     </>
   );
@@ -272,10 +291,18 @@ const OverviewTab: React.FC<{ target: TargetDetail }> = ({ target }) => (
 const ImageSetsTab: React.FC<{
   target: TargetDetail;
   onRecollect: (ns: string, name: string) => void;
-  onDelete: (ns: string, name: string) => void;
-}> = ({ target, onRecollect, onDelete }) => (
+  onDetach: (name: string) => void;
+}> = ({ target, onRecollect, onDetach }) => (
   <Card>
     <CardTitle>ImageSets ({target.imageSets.length})</CardTitle>
+    <CardBody>
+      <p>Bindings belong to this Mirror Target. An ImageSet can be shared by other targets.</p>
+      {getApiUrl('') && (
+        <Link to={`/k8s/ns/${target.namespace}/mirror.openshift.io~v1alpha1~MirrorTarget/${target.name}/yaml`}>
+          Edit ImageSet bindings in resource YAML
+        </Link>
+      )}
+    </CardBody>
     <CardBody style={{ padding: 0 }}>
       {target.imageSets.length === 0 ? (
         <div className="mirror-empty-body">No ImageSets configured.</div>
@@ -295,12 +322,12 @@ const ImageSetsTab: React.FC<{
               return (
                 <Tr key={is.name}>
                   <Td dataLabel="Name">
-                    <Link to={`/oc-mirror/targets/${target.name}/imagesets/${is.name}`} className="mirror-link-strong">
+                    {is.found ? <Link to={`/oc-mirror/targets/${target.name}/imagesets/${is.name}`} className="mirror-link-strong">
                       {is.name}
-                    </Link>
+                    </Link> : is.name}
                   </Td>
                   <Td dataLabel="Status">
-                    <StatusPill status={status} />
+                    {is.awaitingReconcile ? <Label color="blue">Awaiting reconciliation</Label> : !is.found ? <Label color="red">ImageSet not found</Label> : <StatusPill status={status} />}
                   </Td>
                   <Td dataLabel="Progress">
                     <ProgressBar total={is.total} mirrored={is.mirrored} pending={is.pending} failed={is.failed} />
@@ -308,7 +335,7 @@ const ImageSetsTab: React.FC<{
                   <Td dataLabel="Actions">
                     <Flex gap={{ default: 'gapSm' }} flexWrap={{ default: 'nowrap' }}>
                       <FlexItem>
-                        <Button variant="secondary" size="sm" onClick={() => onRecollect(target.namespace, is.name)}>
+                        <Button variant="secondary" size="sm" onClick={() => onRecollect(target.namespace, is.name)} isDisabled={!is.found}>
                           Recollect
                         </Button>
                       </FlexItem>
@@ -325,9 +352,9 @@ const ImageSetsTab: React.FC<{
                           size="sm"
                           isDanger
                           isInline
-                          onClick={() => onDelete(target.namespace, is.name)}
+                          onClick={() => onDetach(is.name)}
                         >
-                          Delete
+                          Detach from target
                         </Button>
                       </FlexItem>
                     </Flex>
