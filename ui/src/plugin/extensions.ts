@@ -35,6 +35,16 @@ const extensions: Extension[] = [
   {
     type: 'console.navigation/href',
     properties: {
+      id: 'oc-mirror-exports',
+      name: 'Mirror Exports',
+      href: '/oc-mirror/exports',
+      section: 'oc-mirror',
+      perspective: 'admin',
+    },
+  },
+  {
+    type: 'console.navigation/href',
+    properties: {
       id: 'oc-mirror-failed',
       name: 'Pending & Failed Images',
       href: '/oc-mirror/failed',
@@ -58,6 +68,22 @@ const extensions: Extension[] = [
       exact: true,
       path: '/oc-mirror/imagesets',
       component: { $codeRef: 'ImageSetListPage' },
+    },
+  },
+  {
+    type: 'console.page/route',
+    properties: {
+      exact: true,
+      path: '/oc-mirror/exports',
+      component: { $codeRef: 'MirrorExportListPage' },
+    },
+  },
+  {
+    type: 'console.page/route',
+    properties: {
+      exact: true,
+      path: '/oc-mirror/exports/:name',
+      component: { $codeRef: 'MirrorExportDetailPage' },
     },
   },
   {

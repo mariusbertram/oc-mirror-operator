@@ -24,6 +24,11 @@ html.pf-v5-theme-dark .mirror-ui {
   --pf-v6-global--warning-color--100: var(--pf-t--global--text--color--status--warning--default, var(--pf-v5-global--warning-color--200, #795600));
 }
 
+/* PF6 dark-mode required-field asterisk (#f0561d) has 4.45:1 contrast on dark cards; ensure >= 4.5:1. */
+html.pf-v6-theme-dark .mirror-ui .pf-v6-c-form__label-required {
+  color: #ff8a65;
+}
+
 /* ── Compact inline selects (version / catalog / imageset switchers) ── */
 .mirror-ui .mirror-native-select,
 .mirror-ui .mirror-native-select option {

@@ -11,7 +11,9 @@
     "CatalogBrowserPage": "./plugin/pages/CatalogBrowserPage",
     "ReleaseBrowserPage": "./plugin/pages/ReleaseBrowserPage",
     "ImageSetListPage": "./plugin/pages/ImageSetListPage",
-    "ImageSetDetailPage": "./plugin/pages/ImageSetDetailPage"
+    "ImageSetDetailPage": "./plugin/pages/ImageSetDetailPage",
+    "MirrorExportListPage": "./plugin/pages/MirrorExportListPage",
+    "MirrorExportDetailPage": "./plugin/pages/MirrorExportDetailPage"
   },
   "dependencies": {
     "@console/pluginAPI": "*"

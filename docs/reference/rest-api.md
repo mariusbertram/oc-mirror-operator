@@ -38,6 +38,9 @@ All paths are relative to the base URL, e.g.
 | GET | `/api/v1/imagesets/{namespace}/{name}/health` | ImageSet generation, aggregate and per-target conditions, last upstream success and pending triggers. Requires caller access to the ImageSet and list access to MirrorTargets in its namespace. |
 | GET | `/api/v1/imagesets/{namespace}/{name}/settings` | Image-wide architecture selection, skip-missing behavior and signature policy |
 | GET | `/api/v1/releases/channels` | Available OCP channels for the release editor (from GitHub, ConfigMap or built-in fallback) |
+| GET | `/api/v1/exports` | Strictly caller-scoped (`401` without bearer token): all `MirrorExport` resources in the deployment namespace with generation, observed generation, staleness, render state, image count, and conditions |
+| GET | `/api/v1/exports/{name}` | Strictly caller-scoped: full `MirrorExport` spec (Secret/CA references only — Secrets are never read), status, staleness, distinct `artifactStatus` (`ready`, `missing`, `forbidden`, `failed`), and downloadable artifact links |
+| GET | `/api/v1/exports/{name}/artifacts/{key}` | Strictly caller-scoped: raw artifact (`manifest.json`, `buildspec.json`, `idms.yaml`, `itms.yaml`, `update-service.yaml`, `catalogsource-*.yaml`, `clustercatalog-*.yaml`) from the `<name>-artifacts` ConfigMap; pass `?download=1` for attachment download |
 | GET | `/resources/{is}/…` | Legacy paths, redirected to `/api/v1/…` |
 
 `{slug}` is the catalog slug: repository base name plus tag for tag references
@@ -63,6 +66,9 @@ resource. Bodies are JSON; a successful call returns `204 No Content`.
 | PATCH | `/api/v1/imagesets/{namespace}/{name}/recollect` | none — sets the `recollect` annotation |
 | PATCH | `/api/v1/imagesets/{namespace}/{name}/force-resync` | none — sets the `force-resync` annotation |
 | DELETE | `/api/v1/imagesets/{namespace}/{name}` | none — deletes the ImageSet object (no registry cleanup) |
+| POST | `/api/v1/exports` | `{name, namespace?, spec}` — creates a `MirrorExport` (`201 Created`) using the caller's RBAC; Secrets referenced in `spec.source.authSecret` are never read |
+| PUT / PATCH | `/api/v1/exports/{name}` | `{resourceVersion?, expectedGeneration?, spec}` (or raw `MirrorExportSpec`) — updates `MirrorExport.spec` with conflict protection and returns updated detail |
+| DELETE | `/api/v1/exports/{name}` | none — deletes the `MirrorExport` object (controller-owned artifacts ConfigMap and Job are garbage-collected; no registry images are deleted) |
 
 Responses: `400` invalid body, `401` no bearer token, `403` the token lacks permission, `404` object not
 found, `500` other API errors.
