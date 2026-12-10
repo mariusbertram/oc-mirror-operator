@@ -39,6 +39,8 @@ type ImageSetReconciler struct {
 	CatalogBuildMgr *builder.CatalogBuildManager
 }
 
+const conditionMirrorComplete = "MirrorComplete"
+
 const conditionCatalogReady = "CatalogReady"
 
 // reasonWaitingForOperatorMirror is the CatalogReady condition reason used
@@ -362,12 +364,15 @@ func summarizeTargets(is *mirrorv1alpha1.ImageSet) {
 	if len(st.Targets) == 0 {
 		setCondition(&st.Conditions, conditionTypeReady, metav1.ConditionFalse, reasonUnbound,
 			fmt.Sprintf("no MirrorTarget references ImageSet %s", is.Name), is.Generation)
+		setCondition(&st.Conditions, conditionMirrorComplete, metav1.ConditionFalse, reasonUnbound, "No MirrorTarget references this ImageSet", is.Generation)
 		apimeta.RemoveStatusCondition(&st.Conditions, conditionCatalogReady)
 		return
 	}
 
 	var details []mirrorv1alpha1.FailedImageDetail
 	for i, ts := range st.Targets {
+		status, reason, message := mirrorCompletion(is, &ts)
+		setCondition(&st.Targets[i].Conditions, conditionMirrorComplete, status, reason, message, is.Generation)
 		st.TotalImages += ts.TotalImages
 		st.MirroredImages += ts.MirroredImages
 		st.PendingImages += ts.PendingImages
@@ -396,8 +401,50 @@ func summarizeTargets(is *mirrorv1alpha1.ImageSet) {
 	}
 	st.FailedImageDetails = details
 
+	summarizeCondition(is, conditionMirrorComplete, true)
 	summarizeCondition(is, conditionTypeReady, true)
 	summarizeCondition(is, conditionCatalogReady, false)
+}
+
+// mirrorCompletion is derived from the most recently persisted result for this target.
+func mirrorCompletion(is *mirrorv1alpha1.ImageSet, ts *mirrorv1alpha1.ImageSetTargetStatus) (metav1.ConditionStatus, string, string) {
+	ready := apimeta.FindStatusCondition(ts.Conditions, conditionTypeReady)
+	if ready != nil && ready.Status == metav1.ConditionFalse && ready.Reason != mirrorv1alpha1.ReasonEmpty {
+		return metav1.ConditionFalse, ready.Reason, ready.Message
+	}
+	if ts.ObservedGeneration != is.Generation || ts.LastSuccessfulPollTime == nil || ready == nil || ready.ObservedGeneration != is.Generation {
+		return metav1.ConditionFalse, "AwaitingResolution", "Waiting for this target to resolve the current ImageSet generation"
+	}
+	if v, ok := is.Annotations[mirrorv1alpha1.RecollectAnnotation]; ok && ts.RecollectHandled != v {
+		return metav1.ConditionFalse, "RecollectPending", "Waiting for requested upstream resolution"
+	}
+	if v, ok := is.Annotations[mirrorv1alpha1.ForceResyncAnnotation]; ok && ts.ForceResyncHandled != v {
+		return metav1.ConditionFalse, "ResyncPending", "Waiting for requested resync"
+	}
+	if ts.FailedImages > 0 {
+		return metav1.ConditionFalse, "ImagesFailed", fmt.Sprintf("%d permanently failed images", ts.FailedImages)
+	}
+	if ts.PendingImages > 0 || ts.MirroredImages != ts.TotalImages {
+		return metav1.ConditionFalse, "CopiesPending", "Copies or retries are pending"
+	}
+	for _, artifact := range []struct {
+		requested bool
+		condition string
+	}{
+		{len(is.Spec.Mirror.Operators) > 0, conditionCatalogReady}, {is.Spec.Mirror.Platform.Graph, mirrorv1alpha1.ConditionTypeGraphReady},
+	} {
+		if !artifact.requested {
+			continue
+		}
+		c := apimeta.FindStatusCondition(ts.Conditions, artifact.condition)
+		if c == nil || c.ObservedGeneration != is.Generation || c.Status != metav1.ConditionTrue {
+			return metav1.ConditionFalse, "ArtifactsPending", fmt.Sprintf("Waiting for %s for the current generation", artifact.condition)
+		}
+	}
+	if ts.TotalImages == 0 {
+		return metav1.ConditionTrue, "EmptyPlan", "Current generation resolved with no images to copy"
+	}
+	return metav1.ConditionTrue, "MirroringComplete", "All resolved images are mirrored and requested catalogs and graph data are ready"
 }
 
 // summarizeCondition sets the top-level condition condType from the targets'

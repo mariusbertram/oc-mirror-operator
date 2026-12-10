@@ -5,6 +5,7 @@ import type {
   CatalogPackagesResponse,
   HelmRepository,
   ImageFailuresResponse,
+  ImageSetHealth,
   ImageQueuePage,
   ImageSetSettings,
   ImageSetInventoryRow,
@@ -207,5 +208,8 @@ export const getImageSetSettings = (namespace: string, imageSetName: string) =>
 
 export const patchImageSetSettings = (namespace: string, imageSetName: string, settings: Partial<ImageSetSettings>) =>
   patch<void>(`/api/v1/imagesets/${namespace}/${imageSetName}/settings`, settings);
+
+export const getImageSetHealth = (namespace: string, name: string) =>
+  get<ImageSetHealth>(`/api/v1/imagesets/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/health`);
 
 export const getImageQueue = (query: URLSearchParams) => get<ImageQueuePage>(`/api/v1/image-queue?${query}`);

@@ -257,6 +257,26 @@ Behaviour that differs from what this documentation describes is tracked in the
 [issue tracker](https://github.com/mariusbertram/oc-mirror-operator/issues?q=is%3Aissue+is%3Aopen+label%3Abug).
 Planned improvements carry the `enhancement` label.
 
+### Waiting for an ImageSet to finish
+
+Use `MirrorComplete` in `status.targets[].conditions` for one target or
+`status.conditions` for every bound target together. A clean empty plan
+completes with `EmptyPlan`. An unbound ImageSet, an unresolved generation,
+queued or retrying images, permanent failures, outstanding one-shot requests,
+and unfinished catalog builds or graph publication keep completion false.
+`Ready` continues to describe collection. To check a freshly read generation:
+
+```sh
+kubectl get imageset "$IMAGESET" -n "$NS" -o json | jq -e '
+  .metadata.generation as $g | any(.status.conditions[]?;
+    .type == "MirrorComplete" and .status == "True" and .observedGeneration == $g)'
+```
+
+In the console, **ImageSet → Overview** shows the selected target’s conditions,
+their generations and reasons, the last upstream success, outstanding triggers
+and the aggregate conditions. Both Recollect and Force Resync apply to all
+listed targets. Follow the pending/failed images link to investigate copies.
+
 ### Inspecting the retry queue
 
 Open **Pending & Failed Images** to see queued copies, scheduled retries and

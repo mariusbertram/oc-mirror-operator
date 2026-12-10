@@ -537,6 +537,9 @@ function registerMockHandlers(app) {
   app.get('/api/v1/imagesets/:namespace/:name/operators', (req, res) =>
     json(res, IMAGESET_DATA[req.params.name]?.operators ?? { operators: [] }),
   );
+  app.get('/api/v1/imagesets/:namespace/:name/health', (_req, res) =>
+    json(res, { generation: 1, conditions: [], targets: [{ name: 'demo-target', observedGeneration: 1, conditions: [], recollectPending: false, forceResyncPending: false }] }),
+  );
   app.get('/api/v1/imagesets/:namespace/:name/settings', (req, res) =>
     json(res, IMAGESET_DATA[req.params.name]?.settings ?? { requireSignedImages: false }),
   );
