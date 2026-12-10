@@ -1790,7 +1790,7 @@ func (m *MirrorManager) publishImageSetStatusLocked(ctx context.Context, mt *mir
 		return
 	}
 	u, resolved := m.unpublishedResolves[is.Name]
-	if m.updateImageSetStatusLocked(ctx, mt, is, m.filterByImageSetLocked(is.Name), resolved && u.clean) {
+	if m.updateImageSetStatusLocked(ctx, mt, is, m.filterByImageSetLocked(is.Name), resolved && u.clean && u.generation == is.Generation) {
 		delete(m.unpublishedResolves, is.Name)
 	}
 }
@@ -2249,6 +2249,9 @@ func (m *MirrorManager) updateImageSetStatusLocked(ctx context.Context, mt *mirr
 			return err
 		}
 
+		if latestIS.Generation != is.Generation || latestIS.UID != is.UID {
+			return fmt.Errorf("ImageSet changed while publishing generation %d", is.Generation)
+		}
 		// Only this MirrorTarget's own entry is written: other targets
 		// mirroring the same ImageSet own theirs, and the ImageSet
 		// controller derives the top-level summary from all of them.
@@ -2258,6 +2261,16 @@ func (m *MirrorManager) updateImageSetStatusLocked(ctx context.Context, mt *mirr
 		ts.MirroredImages = mirrored
 		ts.PendingImages = pending
 		ts.FailedImages = failed
+		if latestIS.Spec.Mirror.Platform.Graph {
+			status := metav1.ConditionFalse
+			reason, message := "GraphPending", "Waiting for the graph-data image in this target"
+			if m.catalogDigests[is.Name][mirrorv1alpha1.GraphImageBuiltAnnotation] != "" {
+				status, reason, message = metav1.ConditionTrue, "GraphPublished", "Graph-data image published to this target"
+			}
+			apimeta.SetStatusCondition(&ts.Conditions, metav1.Condition{Type: "GraphReady", Status: status, Reason: reason, Message: message, ObservedGeneration: is.Generation})
+		} else {
+			apimeta.RemoveStatusCondition(&ts.Conditions, "GraphReady")
+		}
 		if justResolved {
 			ts.ObservedGeneration = latestIS.Generation
 			now := metav1.Now()

@@ -31,6 +31,7 @@ All paths are relative to the base URL, e.g.
 | GET | `/api/v1/imagesets/{namespace}/{name}/helm` | `helm` section |
 | GET | `/api/v1/imagesets/{namespace}/{name}/additional-images` | `additionalImages` |
 | GET | `/api/v1/imagesets/{namespace}/{name}/blocked-images` | `blockedImages` |
+| GET | `/api/v1/imagesets/{namespace}/{name}/health` | ImageSet generation, aggregate and per-target conditions, last upstream success and pending triggers. Requires caller access to the ImageSet and list access to MirrorTargets in its namespace. |
 | GET | `/api/v1/imagesets/{namespace}/{name}/settings` | `requireSignedImages` |
 | GET | `/api/v1/releases/channels` | Available OCP channels for the release editor (from GitHub, ConfigMap or built-in fallback) |
 | GET | `/resources/{is}/…` | Legacy paths, redirected to `/api/v1/…` |

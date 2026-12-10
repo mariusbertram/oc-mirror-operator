@@ -237,6 +237,9 @@ func (m *MirrorManager) resolveImageSet(ctx context.Context, is *mirrorv1alpha1.
 	hadError = hadError || helmHadError
 
 	m.resolveGraphImage(ctx, is, mt, newAnnotations, forceCollect)
+	if is.Spec.Mirror.Platform.Graph && newAnnotations[mirrorv1alpha1.GraphImageBuiltAnnotation] == "" {
+		hadError = true
+	}
 
 	// Remove any entry matching spec.mirror.blockedImages, regardless of which
 	// origin produced it (including entries carried over from a previous
@@ -418,6 +421,7 @@ func (m *MirrorManager) resolveGraphImage(ctx context.Context, is *mirrorv1alpha
 	builder := graph.New(m.registryClientFor(mt))
 	digest, err := builder.BuildAndPush(ctx, mt.Spec.Registry)
 	if err != nil {
+		delete(newAnnotations, mirrorv1alpha1.GraphImageBuiltAnnotation)
 		oclog.Printf("Warning: build graph-data image for %s: %v\n", is.Name, err)
 		return false
 	}
@@ -1109,7 +1113,7 @@ func shouldResolve(is *mirrorv1alpha1.ImageSet, mt *mirrorv1alpha1.MirrorTarget,
 	if is.Generation > is.Status.ObservedGeneration {
 		return true
 	}
-	if hasStaleCacheAnnotations(is) {
+	if (is.Spec.Mirror.Platform.Graph && is.Annotations[mirrorv1alpha1.GraphImageBuiltAnnotation] == "") || hasStaleCacheAnnotations(is) {
 		return true
 	}
 	pollInterval, pollingEnabled := effectivePollInterval(mt)

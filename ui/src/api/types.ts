@@ -200,3 +200,20 @@ export interface OcpChannelEntry {
   type: string;    // "ocp" | "okd"
   version: string; // e.g. "4.18"
 }
+
+export interface ImageSetHealth {
+  generation: number;
+  conditions: HealthCondition[] | null;
+  targets: {
+    name: string;
+    observedGeneration: number;
+    conditions: HealthCondition[] | null;
+    lastSuccessfulPollTime?: string;
+    recollectPending: boolean;
+    forceResyncPending: boolean;
+  }[];
+}
+
+export interface HealthCondition extends ConditionSummary {
+  observedGeneration: number;
+}

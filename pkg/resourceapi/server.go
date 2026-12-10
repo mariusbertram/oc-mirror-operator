@@ -336,6 +336,7 @@ func (s *Server) RegisterAPIRoutes(r *mux.Router) {
 	api.HandleFunc("/imagesets/{namespace}/{name}/catalogs/{slug}/packages", s.handlePatchCatalogPackages).Methods("PATCH")
 	api.HandleFunc("/imagesets/{namespace}/{name}/operators", s.handleGetOperators).Methods("GET")
 	api.HandleFunc("/imagesets/{namespace}/{name}/operators", s.handlePatchOperators).Methods("PATCH")
+	api.HandleFunc("/imagesets/{namespace}/{name}/health", s.handleImageSetHealth).Methods("GET")
 	api.HandleFunc("/imagesets/{namespace}/{name}/settings", s.handleGetImageSetSettings).Methods("GET")
 	api.HandleFunc("/imagesets/{namespace}/{name}/settings", s.handlePatchImageSetSettings).Methods("PATCH")
 	api.HandleFunc("/imagesets/{namespace}/{name}/recollect", s.handleTriggerRecollect).Methods("PATCH")

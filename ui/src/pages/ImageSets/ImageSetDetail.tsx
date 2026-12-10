@@ -30,6 +30,7 @@ import {
   getBlockedImages,
   getAdditionalImages,
   getOperators,
+  getImageSetHealth,
   getImageSetSettings,
   getTarget,
   patchHelmRepositories,
@@ -45,6 +46,8 @@ import type {
   HelmRepository,
   OperatorEntry,
   TargetDetail,
+  HealthCondition,
+  ImageSetHealth,
   ImageSetSummary,
 } from '../../api/types';
 import { StatusPill, computeStatus } from '../../components/StatusPill';
@@ -111,6 +114,19 @@ export const ImageSetDetail: React.FC = () => {
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [settingsError, setSettingsError] = useState<string | null>(null);
 
+  const [health, setHealth] = useState<ImageSetHealth | null>(null);
+  const [healthError, setHealthError] = useState('');
+  useEffect(() => {
+    let active = true;
+    setHealth(null);
+    if (!target?.namespace || !imageSetName) return;
+    const refresh = () => getImageSetHealth(target.namespace, imageSetName).then((value) => {
+      if (active) { setHealth(value); setHealthError(''); }
+    }).catch((e: Error) => { if (active) { setHealth(null); setHealthError(e.message); } });
+    refresh();
+    const timer = setInterval(refresh, 30000);
+    return () => { active = false; clearInterval(timer); };
+  }, [target?.namespace, imageSetName]);
   const [forceResyncOpen, setForceResyncOpen] = useState(false);
   const [forceResyncing, setForceResyncing] = useState(false);
   const [recollecting, setRecollecting] = useState(false);
@@ -406,6 +422,11 @@ export const ImageSetDetail: React.FC = () => {
   if (!is || !target) return null;
 
   const status = computeStatus(is.total, is.mirrored, is.pending, is.failed);
+  const targetHealth = health?.targets.find((row) => row.name === target.name);
+  const conditions = (rows?: HealthCondition[] | null) => (rows ?? []).map((c) => (
+    <p key={c.type}><strong>{c.type}: {c.status}</strong> ({c.reason}) — {c.message}
+      {' '}· generation {c.observedGeneration}{c.observedGeneration !== health?.generation && ' (stale)'}</p>
+  ));
   const targetCatalogs = target.catalogs;
   const imageSetCatalogs = targetCatalogs.filter((c) => is.catalogs.includes(c.slug));
 
@@ -418,6 +439,8 @@ export const ImageSetDetail: React.FC = () => {
           <BreadcrumbItem isActive>{imageSetName}</BreadcrumbItem>
         </Breadcrumb>
 
+        {healthError && <Alert variant="warning" isInline title="Unable to load target health">{healthError}</Alert>}
+        {health && <p>Recollect and Force Resync affect these targets: {health.targets.map((row) => row.name).join(', ') || 'none'}.</p>}
         <Flex alignItems={{ default: 'alignItemsCenter' }} style={{ rowGap: 'var(--pf-v6-global--spacer--sm)' }}>
           <FlexItem>
             <Title headingLevel="h1">{imageSetName}</Title>
@@ -435,7 +458,7 @@ export const ImageSetDetail: React.FC = () => {
                   variant="secondary"
                   size="sm"
                   onClick={handleRecollect}
-                  isDisabled={recollecting}
+                  isDisabled={recollecting || !health?.targets.length}
                   isLoading={recollecting}
                 >
                   Recollect
@@ -450,6 +473,7 @@ export const ImageSetDetail: React.FC = () => {
                     setActionSuccess(null);
                     setForceResyncOpen(true);
                   }}
+                  isDisabled={!health?.targets.length}
                 >
                   Force Resync
                 </Button>
@@ -529,6 +553,22 @@ export const ImageSetDetail: React.FC = () => {
                   <DescriptionListGroup>
                     <DescriptionListTerm>Namespace</DescriptionListTerm>
                     <DescriptionListDescription>{target.namespace}</DescriptionListDescription>
+                  </DescriptionListGroup>
+                  <DescriptionListGroup>
+                    <DescriptionListTerm>Health for {target.name}</DescriptionListTerm>
+                    <DescriptionListDescription>
+                      {targetHealth ? <>
+                        <p>Resolved generation {targetHealth.observedGeneration} of {health?.generation}. Last upstream success: {targetHealth.lastSuccessfulPollTime ? new Date(targetHealth.lastSuccessfulPollTime).toLocaleString() : 'Awaiting first resolution'}.</p>
+                        {conditions(targetHealth.conditions)}
+                        {targetHealth.recollectPending && <p>Recollect pending</p>}
+                        {targetHealth.forceResyncPending && <p>Force Resync pending</p>}
+                        <Link to={`/oc-mirror/targets/${targetName}/failures?imageSet=${encodeURIComponent(is.name)}`}>Pending and failed images</Link>
+                      </> : 'Awaiting target health'}
+                    </DescriptionListDescription>
+                  </DescriptionListGroup>
+                  <DescriptionListGroup>
+                    <DescriptionListTerm>All bound targets</DescriptionListTerm>
+                    <DescriptionListDescription>{conditions(health?.conditions)}</DescriptionListDescription>
                   </DescriptionListGroup>
                   <DescriptionListGroup>
                     <DescriptionListTerm>Found</DescriptionListTerm>
