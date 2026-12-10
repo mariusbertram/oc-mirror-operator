@@ -16,6 +16,7 @@ export interface ConditionSummary {
 }
 
 export interface ResourceLink {
+  catalogSlug?: string;
   name: string;
   url: string;
   type: string;
@@ -27,6 +28,7 @@ export interface ResourceDiagnostic {
 }
 
 export interface ImageSetSummary {
+  configuredCatalogs?: string[];
   name: string;
   found: boolean;
   total: number;
@@ -54,6 +56,7 @@ export interface CatalogSummary {
 }
 
 export interface TargetDetail extends TargetSummary {
+  resourceLookupIncomplete?: boolean;
   conditions: ConditionSummary[];
   deleteOnDetach?: boolean;
   imageSets: ImageSetSummary[];
@@ -186,10 +189,13 @@ export interface OperatorsSpec {
 }
 
 export interface ImageSetSettings {
+  architectures?: string[];
+  skipMissingArchitectures?: boolean;
   requireSignedImages: boolean;
 }
 
 export interface MirrorTargetSpecWire {
+  acsScannerDB?: { version?: string; versions?: string[] } | null;
   registry: string;
   insecure: boolean;
   authSecret?: string;
@@ -207,4 +213,19 @@ export interface OcpChannelEntry {
   name: string;    // e.g. "stable-4.18"
   type: string;    // "ocp" | "okd"
   version: string; // e.g. "4.18"
+}
+
+export type ImageQueueState = 'queued' | 'retry' | 'permanent';
+
+export interface ImageQueueCounts {
+  queued: number;
+  retry: number;
+  permanent: number;
+}
+
+export interface ImageQueuePage {
+  total: number;
+  counts: ImageQueueCounts;
+  unavailable: string[];
+  rows: (FailedImageDetail & { target: string; namespace: string; queueState: ImageQueueState })[];
 }

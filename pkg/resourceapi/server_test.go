@@ -1161,6 +1161,90 @@ var _ = Describe("ResourceAPI Server", func() {
 			Expect(getRR.Body.String()).NotTo(ContainSubstring("bitnami"))
 		})
 
+		It("round-trips paths on version edits, rejects malformed paths and allows clearing", func() {
+			url := fmt.Sprintf("/api/v1/imagesets/%s/helm-is/helm", ns)
+			save := func(version, paths string, status int) {
+				body := fmt.Sprintf(`{"repositories":[{"name":"repo","charts":[{"name":"chart","version":%q,"imagePaths":%s}]}]}`, version, paths)
+				rr := httptest.NewRecorder()
+				helmRouter.ServeHTTP(rr, writeRequest("PATCH", url, bytes.NewBufferString(body)))
+				Expect(rr.Code).To(Equal(status))
+			}
+			load := func() string {
+				rr := httptest.NewRecorder()
+				helmRouter.ServeHTTP(rr, httptest.NewRequest("GET", url, nil))
+				Expect(rr.Code).To(Equal(http.StatusOK))
+				return rr.Body.String()
+			}
+			for _, version := range []string{"1", "2"} {
+				save(version, `["{.spec.workers[*].image}"]`, http.StatusNoContent)
+				Expect(load()).To(ContainSubstring("{.spec.workers[*].image}"))
+			}
+			save("3", `["{.spec.workers[}"]`, http.StatusBadRequest)
+			Expect(load()).To(ContainSubstring("{.spec.workers[*].image}"))
+			save("3", "[]", http.StatusNoContent)
+			Expect(load()).NotTo(ContainSubstring("imagePaths"))
+		})
+
+		It("allows unchanged legacy brace-less imagePaths on version edits while rejecting new or modified brace-less paths", func() {
+			legacyRouter := buildServerRouter(ns, &mirrorv1alpha1.ImageSet{
+				ObjectMeta: metav1.ObjectMeta{Name: "legacy-helm-is", Namespace: ns},
+				Spec: mirrorv1alpha1.ImageSetSpec{
+					Mirror: mirrorv1alpha1.Mirror{
+						Helm: mirrorv1alpha1.Helm{
+							Repositories: []mirrorv1alpha1.Repository{
+								{
+									Name: "bitnami",
+									URL:  "https://charts.bitnami.com/bitnami",
+									Charts: []mirrorv1alpha1.Chart{
+										{
+											Name:       "nginx",
+											Version:    "1.0.0",
+											ImagePaths: []string{".spec.workers[*].image"},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			})
+			url := fmt.Sprintf("/api/v1/imagesets/%s/legacy-helm-is/helm", ns)
+
+			By("allowing a chart version bump when the existing brace-less imagePath is unchanged")
+			bumpBody := `{"repositories":[{"name":"bitnami","url":"https://charts.bitnami.com/bitnami","charts":[{"name":"nginx","version":"1.1.0","imagePaths":[".spec.workers[*].image"]}]}]}`
+			rr := httptest.NewRecorder()
+			legacyRouter.ServeHTTP(rr, writeRequest("PATCH", url, bytes.NewBufferString(bumpBody)))
+			Expect(rr.Code).To(Equal(http.StatusNoContent))
+
+			getRR := httptest.NewRecorder()
+			legacyRouter.ServeHTTP(getRR, httptest.NewRequest("GET", url, nil))
+			Expect(getRR.Code).To(Equal(http.StatusOK))
+			Expect(getRR.Body.String()).To(ContainSubstring(`"version":"1.1.0"`))
+			Expect(getRR.Body.String()).To(ContainSubstring(`.spec.workers[*].image`))
+
+			By("rejecting a modified brace-less imagePath on the same chart")
+			modBody := `{"repositories":[{"name":"bitnami","url":"https://charts.bitnami.com/bitnami","charts":[{"name":"nginx","version":"1.1.0","imagePaths":[".spec.other[*].image"]}]}]}`
+			rr = httptest.NewRecorder()
+			legacyRouter.ServeHTTP(rr, writeRequest("PATCH", url, bytes.NewBufferString(modBody)))
+			Expect(rr.Code).To(Equal(http.StatusBadRequest))
+			Expect(rr.Body.String()).To(ContainSubstring("nginx"))
+			Expect(rr.Body.String()).To(ContainSubstring(".spec.other[*].image"))
+
+			By("rejecting a newly added brace-less imagePath on another chart")
+			addBody := `{"repositories":[{"name":"bitnami","url":"https://charts.bitnami.com/bitnami","charts":[{"name":"nginx","version":"1.1.0","imagePaths":[".spec.workers[*].image"]},{"name":"redis","version":"2.0.0","imagePaths":[".spec.redis.image"]}]}]}`
+			rr = httptest.NewRecorder()
+			legacyRouter.ServeHTTP(rr, writeRequest("PATCH", url, bytes.NewBufferString(addBody)))
+			Expect(rr.Code).To(Equal(http.StatusBadRequest))
+			Expect(rr.Body.String()).To(ContainSubstring("redis"))
+			Expect(rr.Body.String()).To(ContainSubstring(".spec.redis.image"))
+
+			By("accepting the path once enclosed in braces")
+			fixBody := `{"repositories":[{"name":"bitnami","url":"https://charts.bitnami.com/bitnami","charts":[{"name":"nginx","version":"1.1.0","imagePaths":["{.spec.workers[*].image}"]}]}]}`
+			rr = httptest.NewRecorder()
+			legacyRouter.ServeHTTP(rr, writeRequest("PATCH", url, bytes.NewBufferString(fixBody)))
+			Expect(rr.Code).To(Equal(http.StatusNoContent))
+		})
+
 		It("returns 400 for invalid JSON body on PATCH", func() {
 			url := fmt.Sprintf("/api/v1/imagesets/%s/helm-is/helm", ns)
 			req := writeRequest("PATCH", url, bytes.NewBufferString("{invalid json"))
@@ -1489,6 +1573,25 @@ var _ = Describe("ResourceAPI Server", func() {
 			rr := httptest.NewRecorder()
 			settingsRouter.ServeHTTP(rr, req)
 			Expect(rr.Code).To(Equal(http.StatusNotFound))
+		})
+
+		It("preserves architecture selection on independent edits and resets it to all", func() {
+			url := fmt.Sprintf("/api/v1/imagesets/%s/settings-is/settings", ns)
+			patch := func(body string) {
+				rr := httptest.NewRecorder()
+				settingsRouter.ServeHTTP(rr, writeRequest("PATCH", url, bytes.NewBufferString(body)))
+				Expect(rr.Code).To(Equal(http.StatusNoContent))
+			}
+			read := func() string {
+				rr := httptest.NewRecorder()
+				settingsRouter.ServeHTTP(rr, httptest.NewRequest("GET", url, nil))
+				return rr.Body.String()
+			}
+			patch(`{"architectures":["amd64","arm64"],"skipMissingArchitectures":true}`)
+			patch(`{"requireSignedImages":true}`)
+			Expect(read()).To(MatchJSON(`{"architectures":["amd64","arm64"],"skipMissingArchitectures":true,"requireSignedImages":true}`))
+			patch(`{"architectures":[],"skipMissingArchitectures":false}`)
+			Expect(read()).To(MatchJSON(`{"skipMissingArchitectures":false,"requireSignedImages":true}`))
 		})
 
 		It("updates requireSignedImages", func() {

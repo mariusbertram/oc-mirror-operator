@@ -219,3 +219,12 @@ renders one CatalogSource for that source. Use identical consumer options in
 each ImageSet: the last entry visited by the manager supplies the options.
 The ImageSet console marks catalogs with configured CatalogSource options
 and preserves those options when editing the operator list.
+
+### Finding resources from an ImageSet
+
+Open **ImageSets → ImageSet → Resources**. Mirror sets and release signatures
+apply to the whole selected target, including its other ImageSets. The catalog
+section lists generated OLM manifests for catalogs configured by this ImageSet.
+A configured catalog can be waiting for its manifests; an ImageSet without
+operators has no catalog manifests. Preview, copy and download use the caller's
+permissions. Generated UpdateService support is tracked in [#322](https://github.com/mariusbertram/oc-mirror-operator/issues/322).

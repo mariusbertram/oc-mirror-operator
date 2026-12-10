@@ -16,6 +16,7 @@ All paths are relative to the base URL, e.g.
 |---|---|---|
 | GET | `/api/v1/targets` | All MirrorTargets in the namespace with counters and ImageSets |
 | GET | `/api/v1/targets/{mt}` | One MirrorTarget: counters, conditions, ImageSets with resource links, `resourceDiagnostics` (if any optional resource was omitted), catalogs with slugs |
+| GET | `/api/v1/image-queue` | Caller-scoped queue with `rows`, matching `total`, per-state `counts` (`queued`, `retry`, `permanent`, scoped by `target`, `imageSet` and `q`), and `unavailable` target/ImageSet partitions. Filter by `target`, `imageSet`, `state` (queued, retry or permanent) and `q`. Page with `offset` and `limit` (1–100, default 50). |
 | GET | `/api/v1/targets/{mt}/image-failures` | Failed and pending images across the target's ImageSets, with error, retry count, owning ImageSet and, for images waiting on their backoff, `nextRetryAt` |
 | GET | `/api/v1/targets/{mt}/update-service.yaml` | OpenShift `UpdateService` (`updateservice.operator.openshift.io/v1`) YAML when `platform.graph` is enabled, the graph image is built, and the release repository is unambiguous (`404` with a diagnostic message if omitted). Never auto-applied |
 | GET | `/api/v1/targets/{mt}/imagesets/{is}/idms.yaml` | `ImageDigestMirrorSet` for the target (the `{is}` segment is kept for compatibility; the document covers the whole target) |
@@ -29,10 +30,10 @@ All paths are relative to the base URL, e.g.
 | GET | `/api/v1/imagesets/{namespace}/{name}/operators` | Catalog entries (`catalog`, `targetCatalog`, `targetTag`, `full`, `skipDependencies`) |
 | GET | `/api/v1/imagesets/{namespace}/{name}/catalogs/{slug}/packages` | Package filters of one catalog entry |
 | GET | `/api/v1/imagesets/{namespace}/{name}/releases` | `platform` section |
-| GET | `/api/v1/imagesets/{namespace}/{name}/helm` | `helm` section |
+| GET | `/api/v1/imagesets/{namespace}/{name}/helm` | Helm repositories and charts, including each chart’s additional Kubernetes JSONPath expressions |
 | GET | `/api/v1/imagesets/{namespace}/{name}/additional-images` | `additionalImages` |
 | GET | `/api/v1/imagesets/{namespace}/{name}/blocked-images` | `blockedImages` |
-| GET | `/api/v1/imagesets/{namespace}/{name}/settings` | `requireSignedImages` |
+| GET | `/api/v1/imagesets/{namespace}/{name}/settings` | Image-wide architecture selection, skip-missing behavior and signature policy |
 | GET | `/api/v1/releases/channels` | Available OCP channels for the release editor (from GitHub, ConfigMap or built-in fallback) |
 | GET | `/resources/{is}/…` | Legacy paths, redirected to `/api/v1/…` |
 
@@ -51,10 +52,10 @@ resource. Bodies are JSON; a successful call returns `204 No Content`.
 | PATCH | `/api/v1/imagesets/{namespace}/{name}/operators` | List of catalog entries; package filters and `signatureVerification` of kept entries are preserved |
 | PATCH | `/api/v1/imagesets/{namespace}/{name}/catalogs/{slug}/packages` | `{packages: [{name, minVersion, maxVersion, channels: [{name, minVersion, maxVersion}], bundles: [name]}], exclude: […]}` — a package without `bundles` and without version constraints keeps its current bundle selection |
 | PATCH | `/api/v1/imagesets/{namespace}/{name}/releases` | `{graph, architectures, channels: [{name, type, minVersion, maxVersion, shortestPath, full}]}` |
-| PATCH | `/api/v1/imagesets/{namespace}/{name}/helm` | `helm` section |
+| PATCH | `/api/v1/imagesets/{namespace}/{name}/helm` | Helm repositories and charts, including each chart’s additional Kubernetes JSONPath expressions; newly added or modified `imagePaths` must be brace-enclosed, valid JSONPath (unchanged existing paths from YAML are preserved) |
 | PATCH | `/api/v1/imagesets/{namespace}/{name}/additional-images` | `additionalImages` list |
 | PATCH | `/api/v1/imagesets/{namespace}/{name}/blocked-images` | `blockedImages` list |
-| PATCH | `/api/v1/imagesets/{namespace}/{name}/settings` | `{requireSignedImages}` |
+| PATCH | `/api/v1/imagesets/{namespace}/{name}/settings` | Partial update of `architectures`, `skipMissingArchitectures` or `requireSignedImages`. An empty architecture list restores all. |
 | PATCH | `/api/v1/imagesets/{namespace}/{name}/recollect` | none — sets the `recollect` annotation |
 | PATCH | `/api/v1/imagesets/{namespace}/{name}/force-resync` | none — sets the `force-resync` annotation |
 | DELETE | `/api/v1/imagesets/{namespace}/{name}` | none — deletes the ImageSet object (no registry cleanup) |

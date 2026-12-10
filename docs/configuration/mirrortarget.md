@@ -136,6 +136,12 @@ oras pull registry.example.com/mirror/rhacs/scanner-db:4.11.0
 roxctl scanner upload-db -e "$ROX_CENTRAL_ADDRESS" --scanner-db-file scanner-vulns-4.11.0.zip
 ```
 
+In the console, open **Mirror Targets → your target → Settings → RHACS Scanner
+database**. Choose Disabled to stop publication, Legacy for the `latest` tag,
+or Scanner V4 to configure one or more Central versions. Review the destination
+tags before saving. To inspect the last refresh, open the publisher deployment
+and read its pod logs with your usual Kubernetes permissions.
+
 For legacy StackRox Scanner, use `acsScannerDB: {}`. That publishes
 `scanner-vuln-updates.zip` at `rhacs/scanner-db:latest`. Removing
 `acsScannerDB` stops future checks. [Red Hat offline scanner documentation](https://docs.redhat.com/en/documentation/red_hat_advanced_cluster_security_for_kubernetes/4.11/html/configuring/enable-offline-mode)
