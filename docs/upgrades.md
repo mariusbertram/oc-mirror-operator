@@ -82,6 +82,140 @@ layout changed).
 Only versions with user-visible changes are listed; see [CHANGELOG.md](../CHANGELOG.md)
 for everything else.
 
+### Unreleased — OwnNamespace-only OLM install mode and scoped RBAC
+
+The OLM bundle now supports **`OwnNamespace` install mode only** (`SingleNamespace`,
+`MultiNamespace`, and `AllNamespaces` are disabled). The controller has always
+restricted its namespace-scoped informers to its own namespace (`OPERATOR_NAMESPACE`),
+so advertising `AllNamespaces` caused OLM under a global `OperatorGroup` (such as
+`openshift-operators`) to promote the CSV's namespaced permissions — including
+`Secrets` — into cluster-wide grants broader than reconciliation requires.
+
+RBAC is now split into explicit least-privilege roles:
+
+- `Role/oc-mirror-manager-role` (namespace-scoped): ordinary mirror credentials
+  (`Secrets`), CRDs (`MirrorTarget`, `ImageSet`, `MirrorExport`), and workload objects.
+- `Role/oc-mirror-monitoring-role` (namespace-scoped) and
+  `ClusterRole/oc-mirror-monitoring-dashboard-role`: optional monitoring integration
+  (`ServiceMonitor`/`PrometheusRule` in the operator namespace, plus `create` and
+  `resourceNames: [oc-mirror-dashboard]` `get`/`update`/`patch` for the OpenShift
+  console dashboard ConfigMap — no cluster-wide `list`/`watch` on ConfigMaps).
+- `ClusterRole/oc-mirror-manager-cluster-role`: cluster-scoped OpenShift console
+  plugin integration (`ConsolePlugin`, `ClusterOperator`) and `Namespace` trigger.
+- `ClusterRole/oc-mirror-metrics-auth-role`: `TokenReview`/`SubjectAccessReview` for
+  the authenticated controller metrics endpoint.
+
+#### Migrating an existing global (`AllNamespaces`) OLM installation
+
+OLM refuses to upgrade a `Subscription` in a global `OperatorGroup` (such as
+`openshift-operators`) to a bundle that only supports `OwnNamespace`. Migrate to a
+dedicated namespace with an `OwnNamespace` `OperatorGroup`; mirrored images in your
+target registry stay intact and are not re-copied.
+
+1. **Back up existing CRs and credential Secrets** from the old namespace (adjust
+   `OLD_NS` if you installed outside `openshift-operators`):
+   ```bash
+   export OLD_NS=openshift-operators
+   export NEW_NS=oc-mirror-operator
+
+   kubectl -n "$OLD_NS" get mirrortargets,imagesets,mirrorexports -o yaml > oc-mirror-crs-backup.yaml
+   ```
+   Note the Secret names referenced by `spec.authSecret` (and any `spec.caBundle`
+   ConfigMaps or `spec.proxy` Secrets) on your `MirrorTarget` and `MirrorExport` CRs.
+
+2. **Uninstall the global OLM Subscription and CSV** (OLM keeps CRDs intact, so
+   existing CRs and registry contents are preserved):
+   ```bash
+   kubectl -n "$OLD_NS" delete subscription oc-mirror --ignore-not-found
+   kubectl -n "$OLD_NS" delete csv -l operators.coreos.com/oc-mirror."$OLD_NS" --ignore-not-found
+   ```
+   Wait until the old controller pod terminates so two controllers never reconcile the
+   same target registry at once.
+
+3. **Install the operator in a dedicated `OwnNamespace` namespace** (see also
+   [Setup](setup.md#option-a-olm-recommended-for-openshift)):
+   ```bash
+   kubectl create namespace "$NEW_NS"
+   cat <<EOT | kubectl apply -f -
+   apiVersion: operators.coreos.com/v1
+   kind: OperatorGroup
+   metadata:
+     name: oc-mirror-operator
+     namespace: ${NEW_NS}
+   spec:
+     targetNamespaces:
+     - ${NEW_NS}
+   ---
+   apiVersion: operators.coreos.com/v1alpha1
+   kind: Subscription
+   metadata:
+     name: oc-mirror
+     namespace: ${NEW_NS}
+   spec:
+     name: oc-mirror
+     channel: alpha
+     source: brtrm-dev-catalog
+     sourceNamespace: openshift-marketplace
+   EOT
+   ```
+   Wait for the CSV to reach `Succeeded`:
+   ```bash
+   kubectl -n "$NEW_NS" get csv -w
+   ```
+
+4. **Recreate credentials and CRs in `$NEW_NS`**:
+   - Copy each referenced registry credential `Secret` (and any CA `ConfigMap`) into
+     `$NEW_NS`.
+   - Strip cluster metadata (`uid`, `resourceVersion`, `creationTimestamp`, `status`,
+     `finalizers`) and set `metadata.namespace: oc-mirror-operator` on your backed-up
+     `ImageSet`, `MirrorTarget`, and `MirrorExport` manifests, then apply them to
+     `$NEW_NS`.
+   - The manager resolves the specs against the existing target registry and skips
+     images that are already present.
+
+5. **Clean up the old CRs in `$OLD_NS`** once `$NEW_NS` reports `Ready`:
+   If any old CR in `$OLD_NS` still holds the `mirror.openshift.io/cleanup` finalizer
+   from the uninstalled controller, verify that `$NEW_NS` is healthy and then clear the
+   stale finalizer before deleting the old CR (without triggering registry deletion):
+   ```bash
+   kubectl -n "$OLD_NS" get mirrortargets,imagesets,mirrorexports
+   ```
+
+#### Manifest-based upgrades (`make deploy` / `oc-mirror-operator.yaml`)
+
+`oc-mirror-manager-role` changed from a `ClusterRole` to a namespace-scoped `Role`.
+Because Kubernetes `RoleBinding.roleRef` is immutable, delete the old binding and
+ClusterRole once before applying the new manifest:
+
+```bash
+export NS=oc-mirror-system
+kubectl -n "$NS" delete rolebinding oc-mirror-manager-rolebinding --ignore-not-found
+kubectl delete clusterrole oc-mirror-manager-role --ignore-not-found
+```
+
+#### Verifying install scope and least-privilege Secret isolation
+
+After installing or migrating, confirm OLM status, install-namespace mirroring, and
+that the controller ServiceAccount has **no** Secret (or arbitrary ConfigMap) access in
+unrelated namespaces:
+
+```bash
+export NS=oc-mirror-operator
+export SA="system:serviceaccount:${NS}:oc-mirror-controller-manager"
+
+# 1. Confirm CSV succeeded and OperatorGroup targets only $NS
+kubectl -n "$NS" get csv,operatorgroup
+
+# 2. Confirm mirroring works in the install namespace
+kubectl -n "$NS" get mirrortargets,imagesets
+kubectl auth can-i get secrets -n "$NS" --as="$SA"            # expected: yes
+
+# 3. Confirm absence of Secret and arbitrary ConfigMap access in unrelated namespaces
+kubectl auth can-i get secrets -n default --as="$SA"          # expected: no
+kubectl auth can-i list secrets -n kube-system --as="$SA"     # expected: no
+kubectl auth can-i get configmaps -n default --as="$SA"       # expected: no
+```
+
 ### Unreleased — legacy worker RBAC
 
 Workers and catalog builders no longer use an installation-wide identity: the

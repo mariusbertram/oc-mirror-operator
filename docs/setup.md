@@ -19,6 +19,12 @@ Choose one installation method.
 
 ### Option A: OLM (recommended for OpenShift)
 
+The operator supports **`OwnNamespace` install mode only** — install it into a
+dedicated namespace whose `OperatorGroup` targets only that namespace (do not install
+into a global `OperatorGroup` such as `openshift-operators`). If you previously
+installed in `AllNamespaces` mode, follow the
+[migration guide](upgrades.md#unreleased--ownnamespace-only-olm-install-mode-and-scoped-rbac).
+
 ```bash
 # 1. Create namespace
 kubectl create namespace oc-mirror-operator

@@ -27,14 +27,12 @@ import (
 	// to ensure that exec-entrypoint and run can make use of them.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/certwatcher"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
@@ -102,18 +100,18 @@ func main() {
 	}
 
 	// Determine the namespace this operator instance owns. All namespace-scoped informers are
-	// restricted to this namespace so the operator only ever touches resources in its own
-	// namespace (single-namespace install mode). The value comes from the Downward API env var
+	// restricted to this namespace so the operator only ever watches mirror resources in its own
+	// namespace (OwnNamespace install mode). The value comes from the Downward API env var
 	// injected by the Deployment spec.
 	operatorNamespace := os.Getenv("OPERATOR_NAMESPACE")
 	if operatorNamespace == "" {
 		operatorNamespace = os.Getenv("POD_NAMESPACE")
 	}
 	if operatorNamespace == "" {
-		setupLog.Error(nil, "OPERATOR_NAMESPACE or POD_NAMESPACE must be set; the operator runs in single-namespace mode and requires the namespace to be explicitly configured")
+		setupLog.Error(nil, "OPERATOR_NAMESPACE or POD_NAMESPACE must be set; the operator runs in own-namespace mode and requires the namespace to be explicitly configured")
 		os.Exit(1)
 	}
-	setupLog.Info("single-namespace mode", "namespace", operatorNamespace)
+	setupLog.Info("own-namespace mode", "namespace", operatorNamespace)
 
 	// if the enable-http2 flag is false (the default), http/2 should be disabled
 	// due to its vulnerabilities. More specifically, disabling http/2 will
@@ -207,28 +205,19 @@ func main() {
 		// namespaces each maintain their own independent leader election lease.
 		LeaderElectionNamespace: operatorNamespace,
 		// DefaultNamespaces restricts all namespace-scoped informers to the operator namespace.
-		// Cluster-scoped resources (ConsolePlugin, ClusterOperator, ClusterRole,
-		// ClusterRoleBinding) are always watched cluster-wide and are unaffected by this setting.
+		// Cluster-scoped resources (Namespace trigger, ConsolePlugin, ClusterOperator) are
+		// always watched cluster-wide and are unaffected by this setting.
 		// SyncPeriod ensures all watched resources are periodically re-reconciled.
 		// This makes poll-based image collection durable across operator restarts —
 		// the actual poll decision is gated on LastSuccessfulPollTime in the ImageSet status.
 		//
-		// ByObject overrides the default for ConfigMaps to also include
-		// openshift-config-managed, where the MonitoringReconciler creates the
-		// Grafana dashboard ConfigMap so that OpenShift's monitoring console
-		// plugin can discover it under Observe > Dashboards.
+		// The optional Grafana dashboard ConfigMap in openshift-config-managed is reconciled
+		// directly via APIReader (uncached) so the controller never runs a cross-namespace
+		// ConfigMap list/watch informer.
 		Cache: cache.Options{
 			SyncPeriod: &syncPeriod,
 			DefaultNamespaces: map[string]cache.Config{
 				operatorNamespace: {},
-			},
-			ByObject: map[client.Object]cache.ByObject{
-				&corev1.ConfigMap{}: {
-					Namespaces: map[string]cache.Config{
-						operatorNamespace:          {},
-						"openshift-config-managed": {},
-					},
-				},
 			},
 		},
 	})
@@ -282,6 +271,7 @@ func main() {
 
 	if err := (&controller.MonitoringReconciler{
 		Client:    mgr.GetClient(),
+		APIReader: mgr.GetAPIReader(),
 		Scheme:    mgr.GetScheme(),
 		Namespace: operatorNamespace,
 	}).SetupWithManager(mgr); err != nil {

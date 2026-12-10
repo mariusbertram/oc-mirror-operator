@@ -1,0 +1,99 @@
+# Explicit RBAC for optional monitoring integration (MonitoringReconciler).
+# Kept separate from manager-role (ordinary mirror credentials and workload
+# permissions) so monitoring grants are easy to audit or omit independently.
+#
+# 1. monitoring-role (namespace-scoped Role):
+#    Manages ServiceMonitors and PrometheusRules in the operator namespace
+#    when prometheus-operator CRDs are installed.
+# 2. monitoring-dashboard-role (narrowly scoped ClusterRole):
+#    Manages only the OpenShift console dashboard ConfigMap
+#    (openshift-config-managed/oc-mirror-dashboard). Because MonitoringReconciler
+#    reads via APIReader rather than a cross-namespace informer, it never needs
+#    cluster-wide list/watch or arbitrary ConfigMap read/write permissions.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  labels:
+    app.kubernetes.io/name: oc-mirror
+    app.kubernetes.io/component: monitoring
+    app.kubernetes.io/managed-by: kustomize
+  name: monitoring-role
+  namespace: system
+rules:
+- apiGroups:
+  - monitoring.coreos.com
+  resources:
+  - prometheusrules
+  - servicemonitors
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/name: oc-mirror
+    app.kubernetes.io/component: monitoring
+    app.kubernetes.io/managed-by: kustomize
+  name: monitoring-rolebinding
+  namespace: system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: monitoring-role
+subjects:
+- kind: ServiceAccount
+  name: controller-manager
+  namespace: system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/name: oc-mirror
+    app.kubernetes.io/component: monitoring
+    app.kubernetes.io/managed-by: kustomize
+  name: monitoring-dashboard-role
+rules:
+# Kubernetes RBAC does not support resourceNames on the create verb;
+# get/update/patch are restricted strictly to oc-mirror-dashboard and
+# list/watch/delete are omitted so unrelated ConfigMaps cannot be read or modified.
+- apiGroups:
+  - ""
+  resources:
+  - configmaps
+  verbs:
+  - create
+- apiGroups:
+  - ""
+  resources:
+  - configmaps
+  resourceNames:
+  - oc-mirror-dashboard
+  verbs:
+  - get
+  - patch
+  - update
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/name: oc-mirror
+    app.kubernetes.io/component: monitoring
+    app.kubernetes.io/managed-by: kustomize
+  name: monitoring-dashboard-rolebinding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: monitoring-dashboard-role
+subjects:
+- kind: ServiceAccount
+  name: controller-manager
+  namespace: system
