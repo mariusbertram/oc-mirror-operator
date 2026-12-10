@@ -16,12 +16,14 @@ export interface ConditionSummary {
 }
 
 export interface ResourceLink {
+  catalogSlug?: string;
   name: string;
   url: string;
   type: string;
 }
 
 export interface ImageSetSummary {
+  configuredCatalogs?: string[];
   name: string;
   found: boolean;
   total: number;
@@ -49,6 +51,7 @@ export interface CatalogSummary {
 }
 
 export interface TargetDetail extends TargetSummary {
+  resourceLookupIncomplete?: boolean;
   conditions: ConditionSummary[];
   deleteOnDetach?: boolean;
   imageSets: ImageSetSummary[];
