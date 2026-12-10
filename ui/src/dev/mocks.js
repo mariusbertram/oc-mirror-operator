@@ -476,6 +476,17 @@ function registerMockHandlers(app) {
 
   app.patch('/api/v1/targets/:namespace/:mt/spec', (_req, res) => res.status(204).end());
 
+  app.get('/api/v1/image-queue', (req, res) => {
+    const rows = Object.entries(IMAGE_FAILURES).flatMap(([target, groups]) =>
+      [...groups.failed, ...groups.pending].map((row) => ({ ...row, target,
+        queueState: row.permanentlyFailed ? 'permanent' : row.nextRetryAt ? 'retry' : 'queued' })))
+      .filter((row) => (!req.query.target || req.query.target === row.target) &&
+        (!req.query.imageSet || req.query.imageSet === row.imageSet) && (!req.query.state || req.query.state === row.queueState) &&
+        (!req.query.q || JSON.stringify(row).toLowerCase().includes(String(req.query.q).toLowerCase())));
+    const offset = Number(req.query.offset || 0);
+    json(res, { rows: rows.slice(offset, offset + Number(req.query.limit || 50)), total: rows.length, unavailable: [] });
+  });
+
   app.get('/api/v1/targets/:mt/image-failures', (req, res) => {
     const failures = IMAGE_FAILURES[req.params.mt] ?? { failed: [], pending: [] };
     json(res, failures);

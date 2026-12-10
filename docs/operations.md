@@ -256,3 +256,11 @@ Built-in alerts: `OCMirrorHighFailedImages`, `OCMirrorAllImagesFailed`,
 Behaviour that differs from what this documentation describes is tracked in the
 [issue tracker](https://github.com/mariusbertram/oc-mirror-operator/issues?q=is%3Aissue+is%3Aopen+label%3Abug).
 Planned improvements carry the `enhancement` label.
+
+### Inspecting the retry queue
+
+Open **Pending & Failed Images** to see queued copies, scheduled retries and
+permanent failures. The retry time uses your local time zone. The ImageSet link
+opens the affected binding. Filter by target, ImageSet, state, image or error
+and share the resulting URL. Each page contains at most fifty rows. A warning
+names partitions that could not be loaded; their images are excluded from the count.

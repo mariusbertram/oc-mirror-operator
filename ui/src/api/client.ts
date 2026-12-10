@@ -5,6 +5,7 @@ import type {
   CatalogPackagesResponse,
   HelmRepository,
   ImageFailuresResponse,
+  ImageQueuePage,
   ImageSetSettings,
   ImageSetInventoryRow,
   MirrorTargetSpecWire,
@@ -206,3 +207,5 @@ export const getImageSetSettings = (namespace: string, imageSetName: string) =>
 
 export const patchImageSetSettings = (namespace: string, imageSetName: string, settings: ImageSetSettings) =>
   patch<void>(`/api/v1/imagesets/${namespace}/${imageSetName}/settings`, settings);
+
+export const getImageQueue = (query: URLSearchParams) => get<ImageQueuePage>(`/api/v1/image-queue?${query}`);

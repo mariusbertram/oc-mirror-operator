@@ -5,24 +5,17 @@ import {
   Flex,
   FlexItem,
   Label,
-  SearchInput,
+  TextInput,
   Spinner,
   Title,
-  Toolbar,
-  ToolbarContent,
-  ToolbarItem,
+
 } from '@patternfly/react-core';
 import { Table, Thead, Tr, Th, Tbody, Td } from '@patternfly/react-table';
 import { Link, useParams } from '@router';
-import { getImageFailures, listTargets } from '../../api/client';
-import type { FailedImageDetail } from '../../api/types';
+import { getImageQueue } from '../../api/client';
+import type { ImageQueuePage } from '../../api/types';
 import '../../components/plugin-styles.css';
 import { PageSection } from '../../components/ThemePageSection';
-
-interface FailedImageRow extends FailedImageDetail {
-  targetName?: string;
-  isPermanent: boolean;
-}
 
 interface FailedImagesProps {
   crossTarget?: boolean;
@@ -34,77 +27,43 @@ export const FailedImages: React.FC<FailedImagesProps> = ({ crossTarget }) => {
     params.name ||
     (!crossTarget ? window.location.pathname.match(/\/oc-mirror\/targets\/([^/]+)/)?.[1] : undefined);
 
-  const [rows, setRows] = useState<FailedImageRow[]>([]);
+  const [query, setQuery] = useState(window.location.search);
+  const [page, setPage] = useState<ImageQueuePage | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [partialErrors, setPartialErrors] = useState<string[]>([]);
-  const [search, setSearch] = useState('');
-
-  const load = async () => {
-    setLoading(true);
-    setError(null);
-    setPartialErrors([]);
-    try {
-      if (crossTarget || !name) {
-        const targets = await listTargets();
-        const results = await Promise.allSettled(
-          targets.map((t) => getImageFailures(t.name).then((r) => ({ target: t.name, r }))),
-        );
-        const all: FailedImageRow[] = [];
-        const failedTargets: string[] = [];
-        for (const [index, res] of results.entries()) {
-          if (res.status === 'fulfilled') {
-            const { target: tName, r } = res.value;
-            all.push(...(r.failed || []).map((f) => ({ ...f, targetName: tName, isPermanent: true })));
-            all.push(...(r.pending || []).map((f) => ({ ...f, targetName: tName, isPermanent: false })));
-          } else {
-            failedTargets.push(targets[index].name);
-          }
-        }
-        setRows(all);
-        setPartialErrors(failedTargets);
-      } else {
-        const r = await getImageFailures(name);
-        setRows([
-          ...(r.failed || []).map((f) => ({ ...f, isPermanent: true })),
-          ...(r.pending || []).map((f) => ({ ...f, isPermanent: false })),
-        ]);
-      }
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setLoading(false);
-    }
+  const [error, setError] = useState('');
+  const [revision, setRevision] = useState(0);
+  const filters = new URLSearchParams(query);
+  const offset = Number(filters.get('offset')) || 0;
+  const limit = 50;
+  const change = (key: string, value: string) => {
+    const next = new URLSearchParams(window.location.search);
+    if (value) next.set(key, value); else next.delete(key);
+    if (key !== 'offset') next.delete('offset');
+    const url = new URL(window.location.href);
+    url.search = next.toString();
+    window.history.replaceState(window.history.state, '', url);
+    setQuery(url.search);
   };
-
   useEffect(() => {
-    load();
-  }, [name, crossTarget]);
-
-  if (loading && rows.length === 0) {
-    return <PageSection><Spinner /></PageSection>;
-  }
-
-  if (error) {
-    return (
-      <PageSection>
-        <Alert variant="danger" title="Failed to load pending and failed images" isInline>{error}</Alert>
-      </PageSection>
-    );
-  }
-
-  const filtered = rows.filter(
-    (f) =>
-      !search ||
-      f.destination.toLowerCase().includes(search.toLowerCase()) ||
-      f.source.toLowerCase().includes(search.toLowerCase()) ||
-      f.imageSet.toLowerCase().includes(search.toLowerCase()) ||
-      (f.lastError || '').toLowerCase().includes(search.toLowerCase()),
-  );
-
-  const permanentCount = filtered.filter((f) => f.isPermanent).length;
-  const pendingCount = filtered.filter((f) => !f.isPermanent).length;
-
+    const update = () => setQuery(window.location.search);
+    window.addEventListener('popstate', update);
+    return () => window.removeEventListener('popstate', update);
+  }, []);
+  useEffect(() => {
+    let active = true;
+    const params = new URLSearchParams(query);
+    if (name && !crossTarget) params.set('target', name);
+    params.set('limit', String(limit));
+    setLoading(true);
+    setError('');
+    const timer = setTimeout(() => {
+      getImageQueue(params).then((value) => { if (active) setPage(value); })
+        .catch((e: Error) => { if (active) { setError(e.message); setPage(null); } })
+        .finally(() => { if (active) setLoading(false); });
+    }, 180);
+    return () => { active = false; clearTimeout(timer); };
+  }, [name, crossTarget, query, revision]);
+  const rows = page?.rows ?? [];
   return (
     <PageSection>
       {!crossTarget && name && (
@@ -131,62 +90,29 @@ export const FailedImages: React.FC<FailedImagesProps> = ({ crossTarget }) => {
           </div>
         </FlexItem>
         <FlexItem>
-          <Button variant="secondary" onClick={load} isDisabled={loading}>
+          <Button variant="secondary" onClick={() => setRevision((n) => n + 1)} isDisabled={loading}>
             Refresh
           </Button>
         </FlexItem>
       </Flex>
 
-      {partialErrors.length > 0 && (
-        <Alert
-          variant="warning"
-          title={`Could not load pending and failed images for ${partialErrors.length} Mirror Target${partialErrors.length === 1 ? '' : 's'}`}
-          isInline
-          style={{ marginBottom: 'var(--pf-v6-global--spacer--md)' }}
-        >
-          {partialErrors.join(', ')}
-        </Alert>
-      )}
-
-      <Toolbar>
-        <ToolbarContent className="mirror-filter-toolbar">
-          <ToolbarItem>
-            <SearchInput
-              placeholder="Filter by image, error, or ImageSet…"
-              value={search}
-              onChange={(_e, v) => setSearch(v)}
-              onClear={() => setSearch('')}
-            />
-          </ToolbarItem>
-          <ToolbarItem className="mirror-toolbar-pagination" variant="pagination">
-            <Flex gap={{ default: 'gapSm' }} alignItems={{ default: 'alignItemsCenter' }}>
-              <FlexItem>
-                <span className="mirror-toolbar-count">{filtered.length} items</span>
-              </FlexItem>
-              {permanentCount > 0 && (
-                <FlexItem>
-                  <Label isCompact color="red">{permanentCount} failed</Label>
-                </FlexItem>
-              )}
-              {pendingCount > 0 && (
-                <FlexItem>
-                  <Label isCompact color="orange">{pendingCount} pending</Label>
-                </FlexItem>
-              )}
-            </Flex>
-          </ToolbarItem>
-        </ToolbarContent>
-      </Toolbar>
-
-      {filtered.length === 0 ? (
-        <div className="mirror-empty-center">
-          {rows.length === 0
-            ? partialErrors.length > 0
-              ? 'Pending and failed image data is unavailable for targets listed above.'
-              : 'No pending or failed images.'
-            : 'No items match the filter.'}
-        </div>
-      ) : (
+      <Flex style={{ marginBlock: 16 }}>
+        {crossTarget && <FlexItem><TextInput aria-label="Filter by target" placeholder="Target name" value={filters.get('target') ?? ''} onChange={(_e,v) => change('target',v)} /></FlexItem>}
+        <FlexItem><TextInput aria-label="Filter by ImageSet" placeholder="ImageSet name" value={filters.get('imageSet') ?? ''} onChange={(_e,v) => change('imageSet',v)} /></FlexItem>
+        <FlexItem><select aria-label="Filter by image state" value={filters.get('state') ?? ''} onChange={(e) => change('state',e.target.value)}>
+          <option value="">All states</option><option value="queued">Queued</option><option value="retry">Retry scheduled</option><option value="permanent">Permanently failed</option>
+        </select></FlexItem>
+        <FlexItem><TextInput aria-label="Search image or error" placeholder="Image or error" value={filters.get('q') ?? ''} onChange={(_e,v) => change('q',v)} /></FlexItem>
+      </Flex>
+      {error && <Alert variant="danger" isInline title="Failed to load pending and failed images">{error}</Alert>}
+      {!!page?.unavailable.length && <Alert variant="warning" isInline title="Some image data could not be loaded">{page.unavailable.join(', ')}</Alert>}
+      {loading && <Spinner size="sm" />}
+      {!loading && page && <p>
+        {rows.length ? `${offset + 1}–${offset + rows.length} of ${page.total}` : page.unavailable.length ? 'Results incomplete' : 'No images match these filters.'}
+        {' '}<Button variant="link" isDisabled={offset === 0} onClick={() => change('offset',String(Math.max(0,offset-limit)))}>Previous</Button>
+        <Button variant="link" isDisabled={offset+limit >= page.total} onClick={() => change('offset',String(offset+limit))}>Next</Button>
+      </p>}
+      {!loading && rows.length > 0 && (
         <Table aria-label="Pending & Failed Images" variant="compact">
           <Thead>
             <Tr>
@@ -199,11 +125,11 @@ export const FailedImages: React.FC<FailedImagesProps> = ({ crossTarget }) => {
             </Tr>
           </Thead>
           <Tbody>
-            {filtered.map((f, i) => (
+            {rows.map((f, i) => (
               <Tr key={i}>
                 <Td dataLabel="Status">
-                  <Label isCompact color={f.isPermanent ? 'red' : 'orange'}>
-                    {f.isPermanent ? 'Failed' : 'Pending'}
+                  <Label isCompact color={f.queueState === 'permanent' ? 'red' : 'orange'}>
+                    {f.queueState === 'permanent' ? 'Permanently failed' : f.queueState === 'retry' ? 'Retry scheduled' : 'Queued'}
                   </Label>
                 </Td>
                 <Td dataLabel="Destination image">
@@ -213,12 +139,12 @@ export const FailedImages: React.FC<FailedImagesProps> = ({ crossTarget }) => {
                   <div className="mirror-sub-text">from {f.source}</div>
                 </Td>
                 <Td dataLabel="ImageSet">
-                  <Label isCompact color="grey">{f.imageSet}</Label>
+                  <Link to={`/oc-mirror/targets/${encodeURIComponent(f.target)}/imagesets/${encodeURIComponent(f.imageSet)}`}>{f.imageSet}</Link>
                 </Td>
                 {crossTarget && (
                   <Td dataLabel="Mirror Target">
-                    {f.targetName ? (
-                      <Link to={`/oc-mirror/targets/${f.targetName}`}>{f.targetName}</Link>
+                    {f.target ? (
+                      <Link to={`/oc-mirror/targets/${f.target}`}>{f.target}</Link>
                     ) : '—'}
                   </Td>
                 )}
@@ -228,7 +154,7 @@ export const FailedImages: React.FC<FailedImagesProps> = ({ crossTarget }) => {
                 <Td dataLabel="Retries" className="mirror-toolbar-count">
                   {f.retryCount ?? 0}
                   {f.nextRetryAt && (
-                    <div className="mirror-sub-text">next {new Date(f.nextRetryAt).toLocaleTimeString()}</div>
+                    <div className="mirror-sub-text">next {new Date(f.nextRetryAt).toLocaleString()}</div>
                   )}
                 </Td>
               </Tr>

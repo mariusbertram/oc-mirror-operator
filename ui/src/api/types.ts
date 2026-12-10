@@ -200,3 +200,9 @@ export interface OcpChannelEntry {
   type: string;    // "ocp" | "okd"
   version: string; // e.g. "4.18"
 }
+
+export interface ImageQueuePage {
+  total: number;
+  unavailable: string[];
+  rows: (FailedImageDetail & { target: string; namespace: string; queueState: 'queued' | 'retry' | 'permanent' })[];
+}
