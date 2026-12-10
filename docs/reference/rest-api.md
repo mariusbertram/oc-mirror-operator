@@ -67,7 +67,7 @@ resource. Bodies are JSON; a successful call returns `204 No Content`.
 | PATCH | `/api/v1/imagesets/{namespace}/{name}/force-resync` | none — sets the `force-resync` annotation |
 | DELETE | `/api/v1/imagesets/{namespace}/{name}` | none — deletes the ImageSet object (no registry cleanup) |
 | POST | `/api/v1/exports` | `{name, namespace?, spec}` — creates a `MirrorExport` (`201 Created`) using the caller's RBAC; Secrets referenced in `spec.source.authSecret` are never read |
-| PUT / PATCH | `/api/v1/exports/{name}` | `{resourceVersion?, spec}` (or raw `MirrorExportSpec`) — updates `MirrorExport.spec` with conflict protection and returns updated detail |
+| PUT / PATCH | `/api/v1/exports/{name}` | `{resourceVersion?, expectedGeneration?, spec}` (or raw `MirrorExportSpec`) — updates `MirrorExport.spec` with conflict protection and returns updated detail |
 | DELETE | `/api/v1/exports/{name}` | none — deletes the `MirrorExport` object (controller-owned artifacts ConfigMap and Job are garbage-collected; no registry images are deleted) |
 
 Responses: `400` invalid body, `401` no bearer token, `403` the token lacks permission, `404` object not

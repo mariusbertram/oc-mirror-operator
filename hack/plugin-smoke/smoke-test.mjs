@@ -2,7 +2,7 @@
 // Seed via seed.mjs before running. Screenshots and a JSON report survive failures.
 import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -19,22 +19,26 @@ const visible = (locator) => locator.waitFor({ state: 'visible', timeout: 30_000
 const text = async (page, value) => visible(page.getByText(value, { exact: false }).first());
 const button = (page, name) => page.getByRole('button', { name, exact: true });
 
-function reseed() {
+function kubectl(args, options = {}) {
   const context = process.env.SMOKE_KUBE_CONTEXT;
-  const args = context ? ['--context', context] : [];
+  const prefix = context ? ['--context', context] : [];
+  return execFileSync('kubectl', [...prefix, ...args], { stdio: 'inherit', ...options });
+}
+
+function reseed() {
   const fixture = (extra = []) => execFileSync(process.execPath,
     [fileURLToPath(new URL('./seed.mjs', import.meta.url)), ...extra]);
+  // Clean up any smoke-created exports from a prior theme pass or failed run.
+  kubectl(['delete', 'mirrorexport', 'smoke-created-export', '-n', 'oc-mirror-demo', '--ignore-not-found=true', '--wait=true']);
   // Resync writes compressed image-state keys; apply alone leaves those keys
   // and annotations behind, making the next theme's fixture inconsistent.
-  execFileSync('kubectl', [...args, 'delete', '-f', '-', '--ignore-not-found=true', '--wait=true'],
+  kubectl(['delete', '-f', '-', '--ignore-not-found=true', '--wait=true'],
     { input: fixture(), stdio: ['pipe', 'inherit', 'inherit'] });
-  execFileSync('kubectl', [...args, 'apply', '-f', '-'], { input: fixture(), stdio: ['pipe', 'inherit', 'inherit'] });
-  execFileSync('kubectl', [...args, 'patch', 'mirrortarget', 'demo-target', '-n', 'oc-mirror-demo',
-    '--subresource=status', '--type=merge', '-p', fixture(['--status']).toString().trim()],
-  { stdio: 'inherit' });
-  execFileSync('kubectl', [...args, 'patch', 'mirrorexport', 'demo-export', '-n', 'oc-mirror-demo',
-    '--subresource=status', '--type=merge', '-p', fixture(['--export-status']).toString().trim()],
-  { stdio: 'inherit' });
+  kubectl(['apply', '-f', '-'], { input: fixture(), stdio: ['pipe', 'inherit', 'inherit'] });
+  kubectl(['patch', 'mirrortarget', 'demo-target', '-n', 'oc-mirror-demo',
+    '--subresource=status', '--type=merge', '-p', fixture(['--status']).toString().trim()]);
+  kubectl(['patch', 'mirrorexport', 'demo-export', '-n', 'oc-mirror-demo',
+    '--subresource=status', '--type=merge', '-p', fixture(['--export-status']).toString().trim()]);
 }
 
 async function themeState(page, theme) {
@@ -332,7 +336,60 @@ const PAGES = [
     },
   },
   { path: '/oc-mirror/failed', title: 'Pending & Failed Images', body: 'Smoke fixture registry unavailable', toolbar: true },
-  { path: '/oc-mirror/exports', title: 'Mirror Exports', body: 'demo-export', toolbar: true },
+  {
+    path: '/oc-mirror/exports', title: 'Mirror Exports', body: 'demo-export', toolbar: true,
+    interact: async (page) => {
+      // Create a MirrorExport and exercise release channel name + package channels typing (findings 3 & 4).
+      await button(page, 'Create MirrorExport').click();
+      await visible(page.getByLabel('MirrorExport name'));
+      await page.getByLabel('MirrorExport name').fill('smoke-created-export');
+      await page.getByLabel('Destination registry').fill('registry.airgap.example.com/smoke');
+
+      await page.getByRole('tab', { name: 'Mirror Content' }).click();
+      await button(page, '+ Add selected').click();
+      const chInput = page.getByLabel('Channel name 1');
+      await visible(chInput);
+      await chInput.click();
+      await chInput.fill('');
+      await page.keyboard.type('fast-4.19');
+      assert.equal(await chInput.inputValue(), 'fast-4.19',
+        'Release channel name input lost focus while typing character by character');
+
+      await page.getByRole('tab', { name: /^Operators/ }).click();
+      await button(page, '+ Add catalog').click();
+      await page.getByLabel('Catalog image 1').fill('registry.redhat.io/redhat/redhat-operator-index:v4.18');
+      await page.getByLabel('Add package for catalog 1').fill('web-terminal');
+      await button(page, '+ Add package').click();
+      const pkgChannels = page.getByLabel('Channels for web-terminal');
+      await visible(pkgChannels);
+      await pkgChannels.click();
+      await page.keyboard.type('fast, stable');
+      assert.equal(await pkgChannels.inputValue(), 'fast, stable',
+        'Package channels input dropped trailing comma while typing');
+
+      await page.getByRole('tab', { name: 'YAML Preview' }).click();
+      await text(page, 'fast-4.19');
+      await text(page, 'name: stable');
+
+      const createResp = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/exports'));
+      await button(page, 'Create MirrorExport').click();
+      assert.equal((await createResp).status(), 201, 'Create MirrorExport API call failed');
+      await text(page, 'MirrorExport "smoke-created-export" created');
+
+      // Open the newly created export and edit its destination registry.
+      await page.getByRole('link', { name: 'Open smoke-created-export' }).click();
+      await visible(page.getByRole('heading', { name: 'smoke-created-export', exact: true }));
+      await page.getByRole('tab', { name: 'Configuration' }).click();
+      const editDest = page.getByLabel('Destination registry');
+      await visible(editDest);
+      await editDest.fill('registry.airgap.example.com/smoke-edited');
+      const updateResp = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().endsWith('/api/v1/exports/smoke-created-export'));
+      await button(page, 'Save changes').click();
+      assert.equal((await updateResp).status(), 200, 'Update MirrorExport API call failed');
+      await text(page, 'Configuration saved');
+      await text(page, 'registry.airgap.example.com/smoke-edited');
+    },
+  },
   {
     path: '/oc-mirror/exports/demo-export', title: 'demo-export', body: 'registry.airgap.example.com/mirror',
     interact: async (page) => {
@@ -341,6 +398,55 @@ const PAGES = [
         [/^Configuration$/, 'Destination registry'],
         [/^Overview$/, 'Render status'],
       ]);
+
+      // Finding 2: preview an artifact, update the artifacts ConfigMap, refresh, and verify new content is delivered.
+      await page.getByRole('tab', { name: /^Artifacts/ }).click();
+      const manifestRow = page.locator('.mirror-resource-row').filter({ hasText: 'manifest.json' });
+      await visible(manifestRow);
+      await manifestRow.getByTitle('Preview artifact').click();
+      await visible(manifestRow.locator('pre').filter({ hasText: 'registry.example.com/demo/pause:latest' }));
+
+      const updatedManifest = JSON.stringify({
+        images: [
+          {
+            source: 'registry.example.com/demo/rerendered:v2',
+            destination: 'registry.airgap.example.com/mirror/demo/rerendered:v2',
+            origin: 'additional',
+          },
+        ],
+      }, null, 2);
+      kubectl(['patch', 'configmap', 'demo-export-artifacts', '-n', 'oc-mirror-demo', '--type=merge', '-p',
+        JSON.stringify({ data: { 'manifest.json': updatedManifest } })]);
+
+      const refreshArtifacts = page.waitForResponse((r) => r.request().method() === 'GET' && r.url().endsWith('/api/v1/exports/demo-export'));
+      await button(page, 'Refresh').click();
+      assert.equal((await refreshArtifacts).status(), 200, 'Refresh after ConfigMap update failed');
+      await visible(manifestRow.locator('pre').filter({ hasText: 'registry.example.com/demo/rerendered:v2' }));
+
+      const [download] = await Promise.all([
+        page.waitForEvent('download'),
+        manifestRow.getByTitle('Download manifest.json').click(),
+      ]);
+      const downloadedPath = await download.path();
+      assert(downloadedPath, 'Artifact download did not produce a file');
+      const downloadedContent = await readFile(downloadedPath, 'utf8');
+      assert(downloadedContent.includes('registry.example.com/demo/rerendered:v2'),
+        'Downloaded artifact delivered stale content after ConfigMap update');
+
+      // Finding 1: unsaved edits must survive status updates / polling refreshes.
+      await page.getByRole('tab', { name: 'Configuration' }).click();
+      const destInput = page.getByLabel('Destination registry');
+      await visible(destInput);
+      await destInput.fill('registry.airgap.example.com/unsaved-edit');
+
+      kubectl(['patch', 'mirrorexport', 'demo-export', '-n', 'oc-mirror-demo', '--subresource=status', '--type=merge', '-p',
+        JSON.stringify({ status: { totalImages: 7 } })]);
+
+      const refreshStatus = page.waitForResponse((r) => r.request().method() === 'GET' && r.url().endsWith('/api/v1/exports/demo-export'));
+      await button(page, 'Refresh').click();
+      assert.equal((await refreshStatus).status(), 200, 'Refresh after status patch failed');
+      assert.equal(await destInput.inputValue(), 'registry.airgap.example.com/unsaved-edit',
+        'Unsaved editor input was lost after status update / refresh');
     },
   },
   { path: `${PREFIX}/failures`, title: 'Pending & Failed Images — demo-target', body: 'Smoke fixture registry unavailable', toolbar: true },

@@ -139,8 +139,22 @@ func (r *MirrorExportReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		}
 	}
 
-	// Job was TTL-cleaned but this exact spec was already rendered successfully: nothing to do.
+	// Job was TTL-cleaned but this exact spec was already rendered successfully:
+	// no re-render is needed, but advance ObservedGeneration if a non-signature
+	// spec change (such as source.caBundle) bumped metadata.generation so the
+	// export does not remain permanently stale.
 	if phase == exportbuilder.JobPhaseNotFound && me.Status.LastRenderedSignature == sig && me.Status.ArtifactsConfigMap != "" {
+		if me.Status.ObservedGeneration != me.Generation {
+			me.Status.ObservedGeneration = me.Generation
+			for i := range me.Status.Conditions {
+				if me.Status.Conditions[i].Type == conditionTypeReady {
+					me.Status.Conditions[i].ObservedGeneration = me.Generation
+				}
+			}
+			if err := r.Status().Update(ctx, me); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
 		return ctrl.Result{}, nil
 	}
 

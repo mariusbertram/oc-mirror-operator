@@ -358,6 +358,47 @@ var _ = Describe("MirrorExport Controller", func() {
 
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: exportbuilder.JobName(exportName), Namespace: "default"}, &batchv1.Job{})).To(HaveOccurred())
 		})
+
+		It("advances ObservedGeneration when a non-signature spec change occurs after the Job was TTL-cleaned", func() {
+			reconciler := newMirrorExportReconciler()
+
+			me := &mirrorv1alpha1.MirrorExport{}
+			Expect(k8sClient.Get(ctx, namespacedName, me)).To(Succeed())
+			me.Spec.Source = &mirrorv1alpha1.MirrorExportSource{Registry: "registry.local:5000"}
+			Expect(k8sClient.Update(ctx, me)).To(Succeed())
+
+			initialGen := me.Generation
+			mirrorSpecJSON, err := json.Marshal(me.Spec.Mirror)
+			Expect(err).NotTo(HaveOccurred())
+			sig := exportbuilder.Signature(me, string(mirrorSpecJSON))
+			me.Status.ObservedGeneration = initialGen
+			me.Status.LastRenderedSignature = sig
+			me.Status.ArtifactsConfigMap = ArtifactsConfigMapName(exportName)
+			setCondition(&me.Status.Conditions, conditionTypeReady, metav1.ConditionTrue, "Rendered", "content resolved and artifacts published", initialGen)
+			Expect(k8sClient.Status().Update(ctx, me)).To(Succeed())
+
+			// Change only source.caBundle, which is not part of Signature(), bumping metadata.generation.
+			Expect(k8sClient.Get(ctx, namespacedName, me)).To(Succeed())
+			me.Spec.Source.CABundle = &mirrorv1alpha1.CABundleRef{ConfigMapName: "corp-ca"}
+			Expect(k8sClient.Update(ctx, me)).To(Succeed())
+			Expect(me.Generation).To(BeNumerically(">", initialGen))
+
+			result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: namespacedName})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(Equal(reconcile.Result{}))
+
+			// No new Job should be created, and ObservedGeneration must catch up to metadata.generation.
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: exportbuilder.JobName(exportName), Namespace: "default"}, &batchv1.Job{})).To(HaveOccurred())
+
+			updated := &mirrorv1alpha1.MirrorExport{}
+			Expect(k8sClient.Get(ctx, namespacedName, updated)).To(Succeed())
+			Expect(updated.Status.ObservedGeneration).To(Equal(updated.Generation))
+			for _, c := range updated.Status.Conditions {
+				if c.Type == conditionTypeReady {
+					Expect(c.ObservedGeneration).To(Equal(updated.Generation))
+				}
+			}
+		})
 	})
 
 	Context("When the export build Job fails", func() {

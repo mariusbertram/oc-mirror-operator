@@ -84,11 +84,12 @@ type MirrorExportArtifact struct {
 // MirrorExportDetail is returned by GET /api/v1/exports/{name}.
 type MirrorExportDetail struct {
 	MirrorExportSummary
-	ResourceVersion string                          `json:"resourceVersion,omitempty"`
-	Spec            mirrorv1alpha1.MirrorExportSpec `json:"spec"`
-	ArtifactStatus  string                          `json:"artifactStatus"`
-	ArtifactError   string                          `json:"artifactError,omitempty"`
-	Artifacts       []MirrorExportArtifact          `json:"artifacts"`
+	ResourceVersion          string                          `json:"resourceVersion,omitempty"`
+	ArtifactsResourceVersion string                          `json:"artifactsResourceVersion,omitempty"`
+	Spec                     mirrorv1alpha1.MirrorExportSpec `json:"spec"`
+	ArtifactStatus           string                          `json:"artifactStatus"`
+	ArtifactError            string                          `json:"artifactError,omitempty"`
+	Artifacts                []MirrorExportArtifact          `json:"artifacts"`
 }
 
 type createMirrorExportRequest struct {
@@ -98,8 +99,11 @@ type createMirrorExportRequest struct {
 }
 
 type updateMirrorExportRequest struct {
-	ResourceVersion string                          `json:"resourceVersion,omitempty"`
-	Spec            mirrorv1alpha1.MirrorExportSpec `json:"spec"`
+	ResourceVersion string `json:"resourceVersion,omitempty"`
+	// ExpectedGeneration rejects the update if the spec changed since the caller
+	// read it. Unlike resourceVersion it ignores status updates.
+	ExpectedGeneration *int64                          `json:"expectedGeneration,omitempty"`
+	Spec               mirrorv1alpha1.MirrorExportSpec `json:"spec"`
 }
 
 type exportValidationError struct {
@@ -375,6 +379,7 @@ func (s *Server) buildMirrorExportDetail(ctx context.Context, c client.Client, m
 	artifacts := make([]MirrorExportArtifact, 0)
 	var artifactStatus string
 	artifactError := ""
+	artifactsResourceVersion := ""
 	hasArtifactData := false
 
 	renderState := classifyExportRenderState(me)
@@ -384,6 +389,7 @@ func (s *Server) buildMirrorExportDetail(ctx context.Context, c client.Client, m
 	err := c.Get(ctx, client.ObjectKey{Namespace: me.Namespace, Name: cmName}, cm)
 	switch {
 	case err == nil:
+		artifactsResourceVersion = cm.ResourceVersion
 		keys := make([]string, 0, len(cm.Data))
 		for k := range cm.Data {
 			keys = append(keys, k)
@@ -433,12 +439,13 @@ func (s *Server) buildMirrorExportDetail(ctx context.Context, c client.Client, m
 	}
 
 	return MirrorExportDetail{
-		MirrorExportSummary: summary,
-		ResourceVersion:     me.ResourceVersion,
-		Spec:                me.Spec,
-		ArtifactStatus:      artifactStatus,
-		ArtifactError:       artifactError,
-		Artifacts:           artifacts,
+		MirrorExportSummary:      summary,
+		ResourceVersion:          me.ResourceVersion,
+		ArtifactsResourceVersion: artifactsResourceVersion,
+		Spec:                     me.Spec,
+		ArtifactStatus:           artifactStatus,
+		ArtifactError:            artifactError,
+		Artifacts:                artifacts,
 	}
 }
 
@@ -678,6 +685,10 @@ func (s *Server) handleExportUpdate(w http.ResponseWriter, r *http.Request) {
 			return apierrors.NewConflict(mirrorv1alpha1.GroupVersion.WithResource("mirrorexports").GroupResource(), name,
 				errors.New("MirrorExport was modified concurrently; refresh and try again"))
 		}
+		if req.ExpectedGeneration != nil && me.Generation != *req.ExpectedGeneration {
+			return apierrors.NewConflict(mirrorv1alpha1.GroupVersion.WithResource("mirrorexports").GroupResource(), name,
+				errors.New("MirrorExport spec was modified concurrently; refresh and try again"))
+		}
 		specCopy := *req.Spec.DeepCopy()
 		if err := normalizeAndValidateExportSpec(&specCopy, me.Spec.Mirror.Helm.Repositories); err != nil {
 			return err
@@ -772,6 +783,7 @@ func (s *Server) handleExportArtifact(w http.ResponseWriter, r *http.Request) {
 
 	mediaType, _ := artifactMediaType(key)
 	w.Header().Set("Content-Type", mediaType+"; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	if isMirrorExportStale(me, true) {
 		w.Header().Set("X-Mirror-Export-Stale", "true")
 	} else {

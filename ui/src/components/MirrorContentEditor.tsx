@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Button,
   Card,
@@ -22,6 +22,7 @@ import { Table, Thead, Tr, Th, Tbody, Td } from '@patternfly/react-table';
 import { getOcpChannels } from '../api/client';
 import type {
   AdditionalImageEntry,
+  ChannelConstraint,
   HelmChart,
   HelmRepository,
   MirrorExportIncludePackage,
@@ -51,6 +52,62 @@ export interface MirrorContentEditorProps {
   onChange: (next: MirrorExportMirrorSpec) => void;
   disabled?: boolean;
 }
+
+const PackageChannelsInput: React.FC<{
+  pkgName: string;
+  channels: ChannelConstraint[] | undefined;
+  disabled: boolean;
+  onChange: (next: ChannelConstraint[]) => void;
+}> = ({ pkgName, channels, disabled, onChange }) => {
+  const canonical = (channels ?? []).map((c) => c.name).join(', ');
+  const [raw, setRaw] = useState(canonical);
+  const [focused, setFocused] = useState(false);
+  const preservedRef = useRef<Map<string, ChannelConstraint>>(new Map());
+
+  useEffect(() => {
+    for (const ch of channels ?? []) {
+      if (ch.minVersion || ch.maxVersion) {
+        preservedRef.current.set(ch.name, ch);
+      }
+    }
+  }, [channels]);
+
+  useEffect(() => {
+    if (!focused) {
+      setRaw(canonical);
+    }
+  }, [canonical, focused]);
+
+  const handleChange = (_e: React.FormEvent<HTMLInputElement>, v: string) => {
+    setRaw(v);
+    const currentByName = new Map((channels ?? []).map((c) => [c.name, c]));
+    const seen = new Set<string>();
+    const next: ChannelConstraint[] = [];
+    for (const part of v.split(',')) {
+      const name = part.trim();
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      const prev = currentByName.get(name) ?? preservedRef.current.get(name);
+      next.push(prev ? { ...prev, name } : { name });
+    }
+    onChange(next);
+  };
+
+  return (
+    <TextInput
+      aria-label={`Channels for ${pkgName}`}
+      placeholder="(default channel)"
+      isDisabled={disabled}
+      value={raw}
+      onFocus={() => setFocused(true)}
+      onBlur={() => {
+        setFocused(false);
+        setRaw(canonical);
+      }}
+      onChange={handleChange}
+    />
+  );
+};
 
 /**
  * Shared ImageSet / MirrorExport `spec.mirror` editor covering Releases,
@@ -390,7 +447,7 @@ export const MirrorContentEditor: React.FC<MirrorContentEditorProps> = ({
               </Thead>
               <Tbody>
                 {channels.map((ch, idx) => (
-                  <Tr key={`${ch.name}-${idx}`}>
+                  <Tr key={idx}>
                     <Td dataLabel="Channel">
                       <TextInput
                         aria-label={`Channel name ${idx + 1}`}
@@ -631,17 +688,13 @@ export const MirrorContentEditor: React.FC<MirrorContentEditorProps> = ({
                                     )}
                                   </Td>
                                   <Td dataLabel="Channels">
-                                    <TextInput
-                                      aria-label={`Channels for ${pkg.name}`}
-                                      placeholder="(default channel)"
-                                      isDisabled={disabled || hasBundles}
-                                      value={(pkg.channels ?? []).map((c) => c.name).join(', ')}
-                                      onChange={(_e, v) => {
-                                        const chNames = v.split(',').map((s) => s.trim()).filter(Boolean);
-                                        updateOperatorPackage(opIdx, pkgIdx, {
-                                          channels: chNames.map((name) => ({ name })),
-                                        });
-                                      }}
+                                    <PackageChannelsInput
+                                      pkgName={pkg.name}
+                                      channels={pkg.channels}
+                                      disabled={disabled || hasBundles}
+                                      onChange={(nextChannels) =>
+                                        updateOperatorPackage(opIdx, pkgIdx, { channels: nextChannels })
+                                      }
                                     />
                                   </Td>
                                   <Td dataLabel="Min version">

@@ -251,6 +251,22 @@ func TestMirrorExport_CRUDAndSecretsNeverRead(t *testing.T) {
 		t.Fatalf("stale resourceVersion: got %d (%s), want 409", rr.Code, rr.Body.String())
 	}
 
+	// A stale generation is rejected, the current one accepted.
+	rr = f.do(http.MethodPut, "/api/v1/exports/airgap-4-18", "editor", map[string]any{
+		"expectedGeneration": updated.Generation + 1,
+		"spec":               updated.Spec,
+	})
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("stale generation: got %d (%s), want 409", rr.Code, rr.Body.String())
+	}
+	rr = f.do(http.MethodPut, "/api/v1/exports/airgap-4-18", "editor", map[string]any{
+		"expectedGeneration": updated.Generation,
+		"spec":               updated.Spec,
+	})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("current generation: got %d (%s), want 200", rr.Code, rr.Body.String())
+	}
+
 	// 4. Delete export
 	rr = f.do(http.MethodDelete, "/api/v1/exports/airgap-4-18", "editor", nil)
 	if rr.Code != http.StatusNoContent {
@@ -635,4 +651,58 @@ func TestMirrorExport_ArtifactPermissionsAndFailures(t *testing.T) {
 			t.Fatalf("expected failed + stale + prior artifacts, got %+v", detail)
 		}
 	})
+}
+
+func TestMirrorExport_ArtifactsResourceVersionUpdates(t *testing.T) {
+	me := &mirrorv1alpha1.MirrorExport{
+		ObjectMeta: metav1.ObjectMeta{Name: "ready-exp", Namespace: "mirror-ns", Generation: 1},
+		Spec: mirrorv1alpha1.MirrorExportSpec{
+			Destination: mirrorv1alpha1.MirrorExportDestination{Registry: "registry.airgap.local/mirror"},
+		},
+		Status: mirrorv1alpha1.MirrorExportStatus{
+			ObservedGeneration: 1,
+			ArtifactsConfigMap: "ready-exp-artifacts",
+			Conditions:         []metav1.Condition{{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Rendered", ObservedGeneration: 1}},
+		},
+	}
+	me.Status.LastRenderedSignature = renderedSignatureFor(t, me)
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "ready-exp-artifacts", Namespace: "mirror-ns"},
+		Data:       map[string]string{"manifest.json": `{"images":[]}`},
+	}
+	f := newExportFixture(t, me, cm)
+	f.seedCaller("viewer", f.c)
+
+	rr1 := f.do(http.MethodGet, "/api/v1/exports/ready-exp", "viewer", nil)
+	if rr1.Code != http.StatusOK {
+		t.Fatalf("got %d: %s", rr1.Code, rr1.Body.String())
+	}
+	var d1 MirrorExportDetail
+	if err := json.Unmarshal(rr1.Body.Bytes(), &d1); err != nil {
+		t.Fatal(err)
+	}
+	if d1.ArtifactsResourceVersion == "" {
+		t.Fatalf("expected non-empty artifactsResourceVersion, got %+v", d1)
+	}
+
+	gotCM := &corev1.ConfigMap{}
+	if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: "mirror-ns", Name: "ready-exp-artifacts"}, gotCM); err != nil {
+		t.Fatal(err)
+	}
+	gotCM.Data["manifest.json"] = `{"images":[{"source":"a","destination":"b"}]}`
+	if err := f.c.Update(context.Background(), gotCM); err != nil {
+		t.Fatal(err)
+	}
+
+	rr2 := f.do(http.MethodGet, "/api/v1/exports/ready-exp", "viewer", nil)
+	if rr2.Code != http.StatusOK {
+		t.Fatalf("got %d: %s", rr2.Code, rr2.Body.String())
+	}
+	var d2 MirrorExportDetail
+	if err := json.Unmarshal(rr2.Body.Bytes(), &d2); err != nil {
+		t.Fatal(err)
+	}
+	if d2.ArtifactsResourceVersion == "" || d2.ArtifactsResourceVersion == d1.ArtifactsResourceVersion {
+		t.Fatalf("expected artifactsResourceVersion to change after ConfigMap update: before=%q after=%q", d1.ArtifactsResourceVersion, d2.ArtifactsResourceVersion)
+	}
 }

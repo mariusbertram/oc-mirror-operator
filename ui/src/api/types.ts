@@ -371,6 +371,7 @@ export interface MirrorExportArtifact {
 
 export interface MirrorExportDetail extends MirrorExportSummary {
   resourceVersion?: string;
+  artifactsResourceVersion?: string;
   spec: MirrorExportSpec;
   artifactStatus: MirrorExportArtifactStatus;
   artifactError?: string;
@@ -385,5 +386,6 @@ export interface CreateMirrorExportRequest {
 
 export interface UpdateMirrorExportRequest {
   resourceVersion?: string;
+  expectedGeneration?: number;
   spec: MirrorExportSpec;
 }

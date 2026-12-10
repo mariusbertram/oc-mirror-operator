@@ -28,9 +28,11 @@ export interface MirrorExportEditorProps {
   initialName?: string;
   namespace?: string;
   initialSpec: MirrorExportSpec;
+  /** metadata.generation that initialSpec was read at. */
+  initialGeneration?: number;
   saving?: boolean;
   error?: string | null;
-  onSubmit: (payload: { name: string; spec: MirrorExportSpec }) => Promise<void> | void;
+  onSubmit: (payload: { name: string; spec: MirrorExportSpec; baseGeneration?: number }) => Promise<void> | void;
   onCancel?: () => void;
 }
 
@@ -41,6 +43,7 @@ export const MirrorExportEditor: React.FC<MirrorExportEditorProps> = ({
   initialName = '',
   namespace,
   initialSpec,
+  initialGeneration,
   saving = false,
   error = null,
   onSubmit,
@@ -48,6 +51,9 @@ export const MirrorExportEditor: React.FC<MirrorExportEditorProps> = ({
 }) => {
   const [name, setName] = useState(initialName);
   const [spec, setSpec] = useState<MirrorExportSpec>(initialSpec);
+  // Background polling updates the props; keep the generation the edit started from
+  // so a concurrent spec change is reported instead of silently overwritten.
+  const [baseGeneration] = useState(initialGeneration);
   const [editorTab, setEditorTab] = useState<string | number>('endpoints');
   const [copiedYaml, setCopiedYaml] = useState(false);
 
@@ -105,6 +111,7 @@ export const MirrorExportEditor: React.FC<MirrorExportEditorProps> = ({
     await onSubmit({
       name: mode === 'create' ? trimmedName : initialName,
       spec: cleanMirrorExportSpec(spec),
+      baseGeneration,
     });
   };
 

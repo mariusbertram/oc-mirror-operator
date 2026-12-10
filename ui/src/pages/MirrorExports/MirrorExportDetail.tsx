@@ -73,21 +73,23 @@ function formatBytes(bytes: number): string {
 const ArtifactRow: React.FC<{
   exportName: string;
   artifact: MirrorExportArtifact;
+  artifactVersion: string;
   stale: boolean;
-}> = ({ exportName, artifact, stale }) => {
+}> = ({ exportName, artifact, artifactVersion, stale }) => {
   const [expanded, setExpanded] = useState(false);
   const [content, setContent] = useState<string | null>(null);
+  const [contentVersion, setContentVersion] = useState<string | null>(null);
   const [fetching, setFetching] = useState(false);
   const [copied, setCopied] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
 
-  const ensureContent = async (): Promise<string | null> => {
-    if (content !== null) return content;
+  const loadContent = useCallback(async (): Promise<string | null> => {
     setFetching(true);
     setFetchError(null);
     try {
       const text = await fetchRawText(artifact.url);
       setContent(text);
+      setContentVersion(artifactVersion);
       return text;
     } catch (e: unknown) {
       setFetchError(e instanceof Error ? e.message : String(e));
@@ -95,6 +97,21 @@ const ArtifactRow: React.FC<{
     } finally {
       setFetching(false);
     }
+  }, [artifact.url, artifactVersion]);
+
+  useEffect(() => {
+    if (contentVersion !== null && contentVersion !== artifactVersion) {
+      setContent(null);
+      setContentVersion(null);
+      if (expanded) {
+        void loadContent();
+      }
+    }
+  }, [artifactVersion, contentVersion, expanded, loadContent]);
+
+  const ensureContent = async (): Promise<string | null> => {
+    if (content !== null && contentVersion === artifactVersion) return content;
+    return loadContent();
   };
 
   const handleCopy = async () => {
@@ -257,14 +274,14 @@ export const MirrorExportDetail: React.FC = () => {
     return () => clearInterval(interval);
   }, [load, pollInterval, deleted]);
 
-  const handleSave = async ({ spec }: { name: string; spec: MirrorExportSpec }) => {
+  const handleSave = async ({ spec, baseGeneration }: { name: string; spec: MirrorExportSpec; baseGeneration?: number }) => {
     if (!detail) return;
     setSaving(true);
     setSaveError(null);
     setSaveSuccess(null);
     try {
       const updated = await updateMirrorExport(detail.name, {
-        resourceVersion: detail.resourceVersion,
+        expectedGeneration: baseGeneration,
         spec,
       });
       setDetail(updated);
@@ -273,7 +290,11 @@ export const MirrorExportDetail: React.FC = () => {
         'Configuration saved. Existing artifacts are marked stale until the controller finishes rendering the updated spec.',
       );
     } catch (e: unknown) {
-      setSaveError(e instanceof Error ? e.message : String(e));
+      setSaveError(
+        e instanceof ApiError && e.status === 409
+          ? 'The MirrorExport was changed elsewhere since you started editing. Switch to another tab and back to load the current configuration (your unsaved edits are discarded).'
+          : e instanceof Error ? e.message : String(e),
+      );
     } finally {
       setSaving(false);
     }
@@ -697,7 +718,13 @@ export const MirrorExportDetail: React.FC = () => {
                   <CardBody style={{ paddingTop: 0 }}>
                     <div className="mirror-resource-list">
                       {planArtifacts.map((a) => (
-                        <ArtifactRow key={a.key} exportName={detail.name} artifact={a} stale={detail.stale} />
+                        <ArtifactRow
+                          key={a.key}
+                          exportName={detail.name}
+                          artifact={a}
+                          artifactVersion={`${detail.artifactsResourceVersion ?? ''}:${detail.lastRenderedSignature ?? ''}:${a.sizeBytes}`}
+                          stale={detail.stale}
+                        />
                       ))}
                     </div>
                   </CardBody>
@@ -719,7 +746,13 @@ export const MirrorExportDetail: React.FC = () => {
                   <CardBody style={{ paddingTop: 0 }}>
                     <div className="mirror-resource-list">
                       {yamlArtifacts.map((a) => (
-                        <ArtifactRow key={a.key} exportName={detail.name} artifact={a} stale={detail.stale} />
+                        <ArtifactRow
+                          key={a.key}
+                          exportName={detail.name}
+                          artifact={a}
+                          artifactVersion={`${detail.artifactsResourceVersion ?? ''}:${detail.lastRenderedSignature ?? ''}:${a.sizeBytes}`}
+                          stale={detail.stale}
+                        />
                       ))}
                     </div>
                   </CardBody>
@@ -731,11 +764,12 @@ export const MirrorExportDetail: React.FC = () => {
 
         {activeTab === 'configuration' && (
           <MirrorExportEditor
-            key={`${detail.name}-${detail.resourceVersion ?? ''}-${editorResetKey}`}
+            key={`${detail.namespace}/${detail.name}-${editorResetKey}`}
             mode="edit"
             initialName={detail.name}
             namespace={detail.namespace}
             initialSpec={detail.spec}
+            initialGeneration={detail.generation}
             saving={saving}
             error={saveError}
             onSubmit={handleSave}
