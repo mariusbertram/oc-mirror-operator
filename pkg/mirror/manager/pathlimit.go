@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	mirrorv1alpha1 "github.com/mariusbertram/oc-mirror-operator/api/v1alpha1"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror"
@@ -38,21 +39,56 @@ const (
 
 // pathPolicyFailure remembers the last path-depth policy/override/collision
 // failure for an ImageSet so subsequent reconcile ticks do not re-probe
-// upstream registries until either the ImageSet or MirrorTarget spec changes
-// (or a recollect annotation is set).
+// upstream registries until either the ImageSet, the MirrorTarget or another
+// ImageSet of the target changes, a recollect annotation is set, or
+// pathPolicyRetryInterval has passed (a collision can also end because the
+// upstream content changed).
 type pathPolicyFailure struct {
 	isGen          int64
 	registry       string
 	maxNestedPaths int
+	peers          string
+	at             time.Time
 	reason         string
 	message        string
 }
 
-func (f pathPolicyFailure) matches(is *mirrorv1alpha1.ImageSet, mt *mirrorv1alpha1.MirrorTarget) bool {
+// pathPolicyRetryInterval bounds how long a pathPolicyFailure is reused.
+const pathPolicyRetryInterval = 15 * time.Minute
+
+func (f pathPolicyFailure) matches(is *mirrorv1alpha1.ImageSet, mt *mirrorv1alpha1.MirrorTarget, peers string, now time.Time) bool {
 	return f.reason != "" &&
 		f.isGen == is.Generation &&
 		f.registry == mt.Spec.Registry &&
-		f.maxNestedPaths == mt.Spec.MaxNestedPaths
+		f.maxNestedPaths == mt.Spec.MaxNestedPaths &&
+		f.peers == peers &&
+		now.Sub(f.at) < pathPolicyRetryInterval
+}
+
+// pathPolicyPeers identifies the specs a path collision on mt can depend on:
+// the MirrorTarget itself and every ImageSet it lists.
+func pathPolicyPeers(mt *mirrorv1alpha1.MirrorTarget, imageSets *mirrorv1alpha1.ImageSetList) string {
+	peers := make([]string, 0, len(imageSets.Items))
+	for i := range imageSets.Items {
+		is := &imageSets.Items[i]
+		if containsString(mt.Spec.ImageSets, is.Name) {
+			peers = append(peers, is.Name+"@"+strconv.FormatInt(is.Generation, 10))
+		}
+	}
+	sort.Strings(peers)
+	return strconv.FormatInt(mt.Generation, 10) + ";" + strings.Join(peers, ",")
+}
+
+// recordPathPolicyFailureLocked remembers a policy failure of is.
+// Caller must hold m.mu.
+func (m *MirrorManager) recordPathPolicyFailureLocked(mt *mirrorv1alpha1.MirrorTarget, is *mirrorv1alpha1.ImageSet, peers, reason, message string) {
+	if m.pathPolicyFailures == nil {
+		m.pathPolicyFailures = make(map[string]pathPolicyFailure)
+	}
+	m.pathPolicyFailures[is.Name] = pathPolicyFailure{
+		isGen: is.Generation, registry: mt.Spec.Registry, maxNestedPaths: mt.Spec.MaxNestedPaths,
+		peers: peers, at: time.Now(), reason: reason, message: message,
+	}
 }
 
 func pathPolicyReason(err error) string {
@@ -71,6 +107,49 @@ func resolvedMaxNestedPathsValue(maxNestedPaths int) string {
 		return ""
 	}
 	return strconv.Itoa(maxNestedPaths)
+}
+
+// pendingMaxNestedPathsValue marks a path-depth change whose resolve had
+// errors: every section with a cache key has been collected for the new depth,
+// the failed ones have none and are collected once their source is back.
+func pendingMaxNestedPathsValue(maxNestedPaths int) string {
+	return "pending:" + strconv.Itoa(maxNestedPaths)
+}
+
+// maxNestedPathsNeedsCollect reports whether the cached resolve results still
+// describe another path depth. Unlike maxNestedPathsChanged it is false while
+// a change is only waiting for failed sections, so a source that stays broken
+// does not force a full collection on every tick.
+func maxNestedPathsNeedsCollect(is *mirrorv1alpha1.ImageSet, mt *mirrorv1alpha1.MirrorTarget, currentState imagestate.ImageState) bool {
+	return is.Annotations[mirrorv1alpha1.ResolvedMaxNestedPathsAnnotation] != pendingMaxNestedPathsValue(mt.Spec.MaxNestedPaths) &&
+		maxNestedPathsChanged(is, mt, currentState)
+}
+
+// setMaxNestedPathsMarker records in annotations the path depth that was just
+// resolved, or that its change is still pending when the resolve had errors.
+func setMaxNestedPathsMarker(annotations map[string]string, maxNestedPaths int, hadError bool) {
+	want := resolvedMaxNestedPathsValue(maxNestedPaths)
+	switch {
+	case hadError && annotations[mirrorv1alpha1.ResolvedMaxNestedPathsAnnotation] == want:
+		// Not a depth change; keep the marker.
+	case hadError:
+		annotations[mirrorv1alpha1.ResolvedMaxNestedPathsAnnotation] = pendingMaxNestedPathsValue(maxNestedPaths)
+	case want == "":
+		delete(annotations, mirrorv1alpha1.ResolvedMaxNestedPathsAnnotation)
+	default:
+		annotations[mirrorv1alpha1.ResolvedMaxNestedPathsAnnotation] = want
+	}
+}
+
+// dropDigestCacheKeys removes the release and catalog digest cache keys, so a
+// section that fails now is not taken for unchanged later.
+func dropDigestCacheKeys(annotations map[string]string) {
+	for k := range annotations {
+		if strings.HasPrefix(k, mirrorv1alpha1.CatalogDigestAnnotationPrefix) ||
+			strings.HasPrefix(k, mirrorv1alpha1.ReleaseDigestAnnotationPrefix) {
+			delete(annotations, k)
+		}
+	}
 }
 
 // maxNestedPathsChanged reports whether mt.Spec.MaxNestedPaths differs from the

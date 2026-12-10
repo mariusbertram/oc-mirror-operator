@@ -142,7 +142,7 @@ What to mirror. Bound to a target only through `MirrorTarget.spec.imageSets`. Se
 | `operators` | [][Operator](#operator) | OLM catalogs. |
 | `additionalImages` | [][AdditionalImage](#additionalimage) | Individual images. |
 | `helm` | [Helm](#helm) | Helm chart images. |
-| `blockedImages` | []`{name, matchMode?}` | `Regex` matches the full source reference using RE2. With the default `Literal` mode, images to exclude from every other section. `name` is a repository path without registry, optionally with `:tag` or `@digest`. |
+| `blockedImages` | []`{name, matchMode?}` | Images to exclude from every other section. With `matchMode: Literal` (default) `name` is a repository path without registry, optionally with `:tag` or `@digest`; with `Regex` it is an RE2 expression matched against the full source reference. See [Blocked images](../configuration/imagesets.md#blocked-images). |
 | `requireSignedImages` | bool | Require a cosign signature at every mirrored destination (presence check during the drift sweep; failing images become `Failed`). |
 | `architectures` | []string | Copy only these CPU architectures (`amd64`, `arm64`, `ppc64le`, `s390x`, `arm`, `386`, `riscv64`) of every manifest list; the list itself is pushed unchanged (digest preserved, sparse at the destination). Empty: all. Changing it later backfills mirrored images, and prunes them with `cleanup-policy: Delete`. See [Limiting architectures](../configuration/imagesets.md#limiting-architectures). |
 | `skipMissingArchitectures` | bool | Leave out manifest-list entries whose image does not exist at the source instead of failing the copy; same sparse-list behavior as `architectures`. |
@@ -231,11 +231,7 @@ Set by users:
 | `mirror.openshift.io/recollect` | One-shot. Re-resolve everything ignoring the cache, retry failed images, rebuild catalogs once mirrored. Honoured once by every listing MirrorTarget (`status.targets[].recollectHandled`), then removed by the controller. Any value; change it to trigger again. |
 | `mirror.openshift.io/force-resync` | One-shot. Reset every image of the ImageSet to `Pending`, including mirrored ones. Applied once by every listing MirrorTarget (`status.targets[].forceResyncHandled`), then removed by the controller. |
 
-Set by the operator (do not edit):
-
-| Annotation | Owner | Purpose |
-|---|---|---|
-None. The resolution cache (catalog/release digests, graph-image build time) is kept per
+Set by the operator: none. The resolution cache (catalog/release digests, graph-image build time) is kept per
 MirrorTarget in the annotations of its image-state ConfigMap, the catalog build
 bookkeeping in `status.targets[]`. The former ImageSet annotations
 `mirror.openshift.io/recollect-honored` and `mirror.openshift.io/catalog-build-*` are
@@ -245,11 +241,10 @@ removed on upgrade.
 
 `MirrorComplete` is published per target and for the ImageSet. Compare the condition’s `observedGeneration` with `metadata.generation` before using it for automation. See [Waiting for an ImageSet to finish](../operations.md#waiting-for-an-imageset-to-finish).
 
-
 | Field | Type | Description |
 |---|---|---|
-| `targets[]` | list | One entry per MirrorTarget listing the ImageSet (key `mirrorTarget`): `registry`, `conditions` (`Ready` from its manager, `CatalogReady` from the controller), the counts, `failedImageDetails`, `observedGeneration`, `lastSuccessfulPollTime`, and trigger/catalog-build bookkeeping. |
-| `conditions` | []Condition | `Ready`, `CatalogReady` — summarised over `targets[]` (see below). |
+| `targets[]` | list | One entry per MirrorTarget listing the ImageSet (key `mirrorTarget`): `registry`, `conditions` (`Ready`, `GraphReady` and `UpgradePathReady` from its manager, `CatalogReady` and `MirrorComplete` from the controller), the counts, `failedImageDetails`, `observedGeneration`, `lastSuccessfulPollTime`, and trigger/catalog-build bookkeeping. |
+| `conditions` | []Condition | `Ready`, `CatalogReady`, `MirrorComplete`, `UpgradePathReady` — summarised over `targets[]` (see below). |
 | `totalImages`, `mirroredImages`, `pendingImages`, `failedImages` | int | Sum over `targets[]` (`failedImages` = permanently failed). With two MirrorTargets each image counts twice. |
 | `failedImageDetails[]` | list | Up to 20 permanently failed images: `source`, `destination`, `error`, `origin`. |
 | `observedGeneration` | int64 | Lowest spec generation any target has resolved without upstream errors. |
@@ -263,15 +258,30 @@ target.
 | Condition | Status | Reason | Meaning |
 |---|---|---|---|
 | `Ready` | True | `Collected` | Resolved (counts in the message). |
+| `Ready` | True | `CollectedWithWarnings` | Resolved, but there is an upgrade path warning (in the message). |
 | `Ready` | False | `Empty` | Nothing resolved yet. |
 | `Ready` | False | `Unbound` | No MirrorTarget lists this ImageSet. |
 | `Ready` | False | `Resolving` | Listed by a MirrorTarget whose manager has not resolved it yet. |
 | `Ready` | False | `StateSaveFailed` | The manager could not save the image state of a target (message has the error); that target's counts, `observedGeneration` and handled triggers stay at the last saved state until a save succeeds. |
 | `Ready` | False | `InvalidPathPolicy` / `IncompatiblePathOverride` / `PathCollision` | Destination path-depth validation failed for `maxNestedPaths` (invalid registry prefix, explicit `targetRepo`/`targetCatalog` deeper than allowed, or colliding collapsed destinations); previous saved state is preserved and nothing is copied. |
+| `Ready` | False | `InvalidBlockedImages` | A `blockedImages` regular expression does not compile; the last saved plan stays in place. |
 | `CatalogReady` | True | `CatalogBuildSucceeded` | All catalog-build Jobs succeeded. |
 | `CatalogReady` | False | `WaitingForOperatorMirror` | Build deferred until no image is pending and the current spec is resolved. |
 | `CatalogReady` | False | `CatalogBuildRunning` | Job running. |
 | `CatalogReady` | False | `CatalogBuildFailed` | Job failed. |
+| `GraphReady` | True / False | `GraphPublished` / `GraphPending` | Per target only, with `platform.graph`: whether the OSUS graph image is published. |
+| `UpgradePathReady` | True | `UpgradePathResolved` | Only with OCP channels of several major versions: the upgrade path between them is mirrored. |
+| `UpgradePathReady` | False | `NoUpgradePath` | No supported upgrade path between the selected major versions, or a required release failed signature verification. |
+| `MirrorComplete` | True | `MirroringComplete` | Every image is mirrored and the requested catalogs and graph image are ready. |
+| `MirrorComplete` | True | `EmptyPlan` | The current generation resolved to no images. |
+| `MirrorComplete` | False | `Unbound` | No MirrorTarget lists this ImageSet. |
+| `MirrorComplete` | False | `AwaitingResolution` | The current generation is not resolved yet. |
+| `MirrorComplete` | False | `RecollectPending` / `ResyncPending` | A requested recollect or force resync has not been handled yet. |
+| `MirrorComplete` | False | `CopiesPending` | Copies or retries are outstanding. |
+| `MirrorComplete` | False | `ImagesFailed` | Images failed permanently. |
+| `MirrorComplete` | False | `ArtifactsPending` | A catalog or the graph image is not ready. |
+| `MirrorComplete` | False | `NoUpgradePath` | Everything else is done, but `UpgradePathReady` is False. |
+| `MirrorComplete` | False | other | The reason of the target's `Ready=False`, e.g. `StateSaveFailed`. |
 
 ### Generated objects
 
@@ -304,7 +314,7 @@ Resolve content into downloadable artifacts without copying images. See
 
 | Field | Type | Description |
 |---|---|---|
-| `conditions` | []Condition | `Ready`: `ExportBuildRunning`, `Rendered` (True), `ExportBuildFailed`, `RBACFailed`, `ConfigMapFailed`. |
+| `conditions` | []Condition | `Ready`: `ExportBuildRunning`, `Rendered` (True), `RenderedWithWarnings` (True), `ExportBuildFailed`, `RBACFailed`, `ConfigMapFailed`. `UpgradePathReady=False`/`NoUpgradePath` when the selected major versions have no supported upgrade path; otherwise absent. |
 | `observedGeneration` | int64 | |
 | `totalImages` | int | Images in the rendered manifest. |
 | `artifactsConfigMap` | string | `<name>-artifacts`. |

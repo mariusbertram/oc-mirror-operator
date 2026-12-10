@@ -126,6 +126,9 @@ func main() {
 		slog.Error("failed to resolve content", "error", err)
 		os.Exit(1)
 	}
+	for _, w := range manifest.Warnings {
+		slog.Warn("release resolution warning", "warning", w)
+	}
 
 	buildSpec, err := export.BuildSpecForPolicy(spec, policy)
 	if err != nil {

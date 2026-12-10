@@ -67,12 +67,12 @@ var legacyCatalogBuildAnnotations = []string{
 // ImageSet.
 const reasonUnbound = "Unbound"
 
-// +kubebuilder:rbac:groups=mirror.openshift.io,resources=imagesets,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=mirror.openshift.io,resources=imagesets/status,verbs=get;list;watch;update;patch
-// +kubebuilder:rbac:groups=mirror.openshift.io,resources=imagesets/finalizers,verbs=update
-// +kubebuilder:rbac:groups=mirror.openshift.io,resources=mirrortargets,verbs=get;list;watch
-// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=mirror.openshift.io,resources=imagesets,verbs=get;list;watch;create;update;patch;delete,namespace=system
+// +kubebuilder:rbac:groups=mirror.openshift.io,resources=imagesets/status,verbs=get;list;watch;update;patch,namespace=system
+// +kubebuilder:rbac:groups=mirror.openshift.io,resources=imagesets/finalizers,verbs=update,namespace=system
+// +kubebuilder:rbac:groups=mirror.openshift.io,resources=mirrortargets,verbs=get;list;watch,namespace=system
+// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;update;patch;delete,namespace=system
+// +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete,namespace=system
 
 func (r *ImageSetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, rerr error) {
 	l := log.FromContext(ctx)
@@ -368,6 +368,7 @@ func summarizeTargets(is *mirrorv1alpha1.ImageSet) {
 			fmt.Sprintf("no MirrorTarget references ImageSet %s", is.Name), is.Generation)
 		setCondition(&st.Conditions, conditionMirrorComplete, metav1.ConditionFalse, reasonUnbound, "No MirrorTarget references this ImageSet", is.Generation)
 		apimeta.RemoveStatusCondition(&st.Conditions, conditionCatalogReady)
+		apimeta.RemoveStatusCondition(&st.Conditions, conditionTypeUpgradePathReady)
 		return
 	}
 
@@ -406,6 +407,7 @@ func summarizeTargets(is *mirrorv1alpha1.ImageSet) {
 	summarizeCondition(is, conditionMirrorComplete, true)
 	summarizeCondition(is, conditionTypeReady, true)
 	summarizeCondition(is, conditionCatalogReady, false)
+	summarizeCondition(is, conditionTypeUpgradePathReady, false)
 }
 
 // mirrorCompletion is derived from the most recently persisted result for this target.
@@ -442,6 +444,12 @@ func mirrorCompletion(is *mirrorv1alpha1.ImageSet, ts *mirrorv1alpha1.ImageSetTa
 		if c == nil || c.ObservedGeneration != is.Generation || c.Status != metav1.ConditionTrue {
 			return metav1.ConditionFalse, "ArtifactsPending", fmt.Sprintf("Waiting for %s for the current generation", artifact.condition)
 		}
+	}
+	// A configured cross-major selection without a supported upgrade path must
+	// not be reported as complete: automation would treat the mirror as
+	// upgrade-ready. The condition is absent when no cross-major pair is set.
+	if c := apimeta.FindStatusCondition(ts.Conditions, conditionTypeUpgradePathReady); c != nil && c.Status != metav1.ConditionTrue {
+		return metav1.ConditionFalse, c.Reason, c.Message
 	}
 	if ts.TotalImages == 0 {
 		return metav1.ConditionTrue, "EmptyPlan", "Current generation resolved with no images to copy"

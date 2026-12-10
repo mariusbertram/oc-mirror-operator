@@ -1,18 +1,14 @@
 # ClusterRole and ClusterRoleBinding for resources that are truly cluster-scoped.
-# All namespace-scoped permissions are granted via the manager-role ClusterRole bound
-# through a namespace-scoped RoleBinding (see role_binding.yaml).
+# All ordinary mirror credentials (Secrets) and workload permissions live in
+# the namespace-scoped manager-role Role (see role.yaml / role_binding.yaml).
+# Optional monitoring permissions live in monitoring_role.yaml, and metrics
+# endpoint authentication/authorization lives in metrics_auth_role.yaml.
 #
-# Cluster-scoped resources managed by this operator:
+# Cluster-scoped resources managed or watched by this operator:
 #   - consoleplugins.console.openshift.io  (ConsolePlugin CR, OpenShift-specific)
 #   - clusteroperators.config.openshift.io (detect the Console version for plugin image selection)
 #   - namespaces (list/watch required for ConsolePluginReconciler and MonitoringReconciler
-#                 namespace trigger — cache informer is always cluster-scoped)
-#
-# Cross-namespace namespace-scoped access:
-#   - configmaps: the MonitoringReconciler must write the Grafana dashboard ConfigMap
-#     into openshift-config-managed so that the OpenShift monitoring console plugin
-#     can discover it under Observe > Dashboards.  A namespace-scoped RoleBinding
-#     cannot grant this; a ClusterRoleBinding is required.
+#                 singleton startup trigger — cache informer is always cluster-scoped)
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -28,17 +24,6 @@ rules:
   verbs:
   - get
   - list
-  - watch
-- apiGroups:
-  - ""
-  resources:
-  - configmaps
-  verbs:
-  - create
-  - get
-  - list
-  - patch
-  - update
   - watch
 - apiGroups:
   - console.openshift.io

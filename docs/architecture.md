@@ -19,10 +19,6 @@ this page goes one level deeper.
 
 ---
 
-Worker pods report to the manager, and catalog builders read mounted inputs and
-push to the registry. Both disable Kubernetes service account token automounting.
-Their registry credentials and image pull secrets are independent of API tokens.
-
 ## Process model
 
 One code base, three images, several roles:
@@ -63,8 +59,10 @@ One code base, three images, several roles:
 ## Controller
 
 `internal/controller/` holds five reconcilers in one controller-runtime manager. The
-operator is namespace-scoped: informers are restricted to the operator namespace (plus
-`openshift-config-managed` for the dashboard ConfigMap).
+operator is namespace-scoped (`OwnNamespace` OLM install mode): all namespace-scoped
+informers are restricted to the operator namespace (`OPERATOR_NAMESPACE`). The optional
+OpenShift dashboard ConfigMap in `openshift-config-managed` is reconciled via a direct
+uncached `APIReader` so no cross-namespace ConfigMap informer is created.
 
 | Reconciler | Watches | Creates / maintains |
 |---|---|---|
@@ -155,6 +153,7 @@ reported per image.
 | Source | Resolver | Cache key | Cached value |
 |---|---|---|---|
 | Release channel | Cincinnati graph → `ResolveReleaseNodes` (full / min / max / shortest path) → GPG verification → payload `image-references` extraction | `ReleaseChannelSignature` (name, type, range, flags, arches, kubevirt) | Hash of the resolved payload list, in annotation `release-digest-<sig>` |
+| Cross-major bridge | Shortest unconditional path between OCP channels of several majors, per architecture → GPG verification → payload extraction | `ReleaseBridgeSignature` (channels, arches, kubevirt) | Hash of the bridge releases and warnings, in annotation `release-digest-<sig>` |
 | Operator entry | `GetCatalogDigest` → pinned pull → FBC parse → `FilterFBC` (heads-only / channels / ranges, BFS dependencies) → bundle + related images | `OperatorEntrySignature` (catalog, target overrides, flags, packages with channels/ranges) | `v5:<catalog digest>` in annotation `catalog-digest-<sig>` |
 | Helm chart | index → download → `helm template` → JSONPath scan | none (re-rendered every resolve) | — |
 | Additional images | pass-through | none | — |
@@ -227,14 +226,15 @@ objects. Design notes:
 
 | Aspect | Implementation |
 |---|---|
-| Scope | Namespace-scoped operator; `Role`s, no `ClusterRole` (except what the console plugin needs). |
+| Scope | `OwnNamespace`-only OLM install mode; ordinary mirror credentials (`Secrets`) and workloads live in a namespace-scoped `Role` (`oc-mirror-manager-role`). Optional monitoring (`oc-mirror-monitoring-role`, `oc-mirror-monitoring-dashboard-role`), OpenShift console plugin (`oc-mirror-manager-cluster-role`), and metrics auth (`oc-mirror-metrics-auth-role`) live in explicit separate roles; no `ClusterRole` grants `Secrets` or cluster-wide `ConfigMap` list/watch. |
 | Per-target RBAC | `<target>-coordinator` (manager: ImageSets status, pods, ConfigMaps, worker-token secret, PVCs) and `<target>-worker` (no API access) ServiceAccounts, owned by the MirrorTarget. |
 | Resource API | Runs as `oc-mirror-resource-api` with read-only access. Write endpoints require the **caller's** bearer token (from the console) and act with it, so cluster RBAC decides; without a token they answer `401` and never fall back to the service account. |
 | Pod security | All pods: `runAsNonRoot`, `allowPrivilegeEscalation: false`, drop `ALL`, seccomp `RuntimeDefault`. |
+| API tokens | Worker and catalog-builder pods mount no Kubernetes API token: workers report to the manager, builders read mounted inputs and push to the registry. Registry credentials and image pull secrets are separate. |
 | Worker → manager | Bearer token in a Secret, injected via `secretKeyRef`, constant-time comparison. |
 | NetworkPolicies | `<target>-manager-ingress`: 8080 only from that target's workers, 9090 (metrics, probes) open in-cluster; the manager serves nothing on 8081. `<target>-worker-ingress-deny`: no ingress to workers. Egress is not restricted (registry and DNS topologies vary too much); add your own policy on the worker selector if needed. |
 | Credentials | `authSecret` mounted as a volume (`config.json` key only), never in env or logs. |
-| Content trust | Release payloads GPG-verified against embedded Red Hat keys; optional cosign key pinning per catalog; optional signature presence check per ImageSet; cosign signatures and referrers copied along. |
+| Content trust | Release payloads GPG-verified against embedded Red Hat keys; optional cosign key pinning per catalog; optional signature presence check per ImageSet (both accept cosign v3 bundles and `.sig` tags); cosign signatures and referrers copied along. |
 | Supply chain | Pinned base images, VEX statements under `vex/`, `grype` and CodeQL in CI. |
 
 ## Repository layout

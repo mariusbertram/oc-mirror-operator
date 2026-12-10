@@ -53,7 +53,12 @@ const (
 	statePending  = "Pending"
 	stateFailed   = "Failed"
 
-	conditionReady = "Ready"
+	conditionReady            = "Ready"
+	conditionUpgradePathReady = "UpgradePathReady"
+
+	reasonNoUpgradePath         = "NoUpgradePath"
+	reasonUpgradePathResolved   = "UpgradePathResolved"
+	reasonCollectedWithWarnings = "CollectedWithWarnings"
 
 	// defaultMaxRetries is the retry budget of an image before it is marked
 	// permanently failed, unless MirrorTarget.spec.maxRetries overrides it.
@@ -224,6 +229,11 @@ type MirrorManager struct {
 	// the ImageSet status yet (Phase G publishes it once the state is saved),
 	// with the generation they resolved; see unpublishedResolve.
 	unpublishedResolves map[string]unpublishedResolve
+	// upgradePaths tracks per-ImageSet cross-major upgrade path resolution
+	// state (whether cross-major channels were detected and any NoUpgradePath
+	// warnings) so Phase G publishes an UpgradePathReady condition and visible
+	// Ready warning instead of claiming the mirror is upgrade-ready.
+	upgradePaths map[string]upgradePathState
 	// pendingOrphans buffers destinations that lost their last owner until
 	// the pending-orphans ConfigMap has them. The state is not flushed while
 	// they are unsaved, so the owning state ConfigMaps keep listing them and
@@ -1444,6 +1454,8 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 		return nil
 	}
 
+	pathPeers := pathPolicyPeers(mt, imageSets)
+
 	// Phase B: Per-IS resolution (may unlock mutex for network I/O).
 	// The resolver does cheap network probes (manifest digest + Cincinnati
 	// graph) and is gated via shouldResolve() so we don't hammer upstream
@@ -1472,20 +1484,12 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 		}
 		if err := mirror.ValidateStaticSpec(targetPolicy, &is.Spec); err != nil {
 			invalidRules[is.Name] = true
-			reason := pathPolicyReason(err)
-			if m.pathPolicyFailures == nil {
-				m.pathPolicyFailures = make(map[string]pathPolicyFailure)
-			}
-			m.pathPolicyFailures[is.Name] = pathPolicyFailure{
-				isGen: is.Generation, registry: mt.Spec.Registry, maxNestedPaths: mt.Spec.MaxNestedPaths,
-				reason: reason, message: err.Error(),
-			}
-			m.reportFailureLocked(ctx, mt, &is, reason, err.Error())
+			m.reportFailureLocked(ctx, mt, &is, pathPolicyReason(err), err.Error())
 			continue
 		}
 		_, hasRecollect := is.Annotations[mirrorv1alpha1.RecollectAnnotation]
 		if !hasRecollect {
-			if prevFail, ok := m.pathPolicyFailures[is.Name]; ok && prevFail.matches(&is, mt) {
+			if prevFail, ok := m.pathPolicyFailures[is.Name]; ok && prevFail.matches(&is, mt, pathPeers, time.Now()) {
 				invalidRules[is.Name] = true
 				m.reportFailureLocked(ctx, mt, &is, prevFail.reason, prevFail.message)
 				continue
@@ -1513,7 +1517,8 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 			m.mu.Unlock()
 			recollectValue, recollect := is.Annotations[mirrorv1alpha1.RecollectAnnotation]
 			resolveCtx, cancelResolve := context.WithTimeout(ctx, resolveTimeout)
-			newPerISState, resolved, hadError, resolveErr := m.resolveImageSet(resolveCtx, isCopy, mt, isViewSnap)
+			resolveRes, resolveErr := m.resolveImageSetWithResult(resolveCtx, isCopy, mt, isViewSnap)
+			newPerISState, resolved, hadError := resolveRes.state, resolveRes.stateChanged, resolveRes.hadError
 			cancelResolve()
 			m.touchHeartbeat()
 			m.mu.Lock()
@@ -1522,12 +1527,8 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 				if destpath.IsPolicyError(resolveErr) {
 					invalidRules[is.Name] = true
 					reason := pathPolicyReason(resolveErr)
-					if m.pathPolicyFailures == nil {
-						m.pathPolicyFailures = make(map[string]pathPolicyFailure)
-					}
-					m.pathPolicyFailures[is.Name] = pathPolicyFailure{
-						isGen: is.Generation, registry: mt.Spec.Registry, maxNestedPaths: mt.Spec.MaxNestedPaths,
-						reason: reason, message: resolveErr.Error(),
+					if !hadError {
+						m.recordPathPolicyFailureLocked(mt, &is, pathPeers, reason, resolveErr.Error())
 					}
 					m.reportFailureLocked(ctx, mt, &is, reason, resolveErr.Error())
 				}
@@ -1535,19 +1536,19 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 				oclog.Printf("Warning: path collision for ImageSet %s: %v\n", is.Name, crossErr)
 				invalidRules[is.Name] = true
 				reason := pathPolicyReason(crossErr)
-				if m.pathPolicyFailures == nil {
-					m.pathPolicyFailures = make(map[string]pathPolicyFailure)
-				}
-				m.pathPolicyFailures[is.Name] = pathPolicyFailure{
-					isGen: is.Generation, registry: mt.Spec.Registry, maxNestedPaths: mt.Spec.MaxNestedPaths,
-					reason: reason, message: crossErr.Error(),
-				}
+				m.recordPathPolicyFailureLocked(mt, &is, pathPeers, reason, crossErr.Error())
 				m.reportFailureLocked(ctx, mt, &is, reason, crossErr.Error())
 			} else {
 				delete(m.pathPolicyFailures, is.Name)
 				// Merge any worker callbacks that fired during the unlock window.
 				newPerISState = mergeWorkerUpdates(newPerISState, m.imageState)
 				m.setUnpublishedResolveLocked(is.Name, unpublishedResolve{generation: is.Generation, clean: !hadError})
+				if !resolveRes.upgradePathSkipped {
+					m.setUpgradePathStateLocked(is.Name, upgradePathState{
+						hasCrossMajor: resolveRes.hasCrossMajor,
+						warnings:      resolveRes.warnings,
+					})
+				}
 				// Phase G is the only place that records a resolve
 				// (ObservedGeneration, LastSuccessfulPollTime, the Ready
 				// condition), and it only runs when status is dirty. Without
@@ -1574,7 +1575,7 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 					m.recordOwnerMetaLocked(is.Name, newPerISState)
 					m.stateDirty = true
 				}
-				if (registryMoved || depthChanged) && !recollect {
+				if (registryMoved || (depthChanged && !hadError)) && !recollect {
 					// The catalog images were built under the old registry or
 					// path-depth policy. A fresh honored marker (without a
 					// handled recollect) makes the ImageSet controller rebuild
@@ -1923,6 +1924,20 @@ type unpublishedResolve struct {
 	clean bool
 }
 
+// upgradePathState records the cross-major upgrade path evaluation for one
+// ImageSet from its most recent resolve.
+type upgradePathState struct {
+	hasCrossMajor bool
+	warnings      []string
+}
+
+func (m *MirrorManager) setUpgradePathStateLocked(isName string, st upgradePathState) {
+	if m.upgradePaths == nil {
+		m.upgradePaths = make(map[string]upgradePathState)
+	}
+	m.upgradePaths[isName] = st
+}
+
 // dropRemovedImageSetsLocked removes every owner that is no longer in
 // mt.Spec.ImageSets from m.owners, drops entries left without any owner and
 // forgets the removed ImageSets' catalog digests. Returns true if anything
@@ -1969,6 +1984,16 @@ func (m *MirrorManager) dropRemovedImageSetsLocked(mt *mirrorv1alpha1.MirrorTarg
 	for isName := range m.saveFailures {
 		if !containsString(mt.Spec.ImageSets, isName) {
 			delete(m.saveFailures, isName)
+		}
+	}
+	for isName := range m.upgradePaths {
+		if !containsString(mt.Spec.ImageSets, isName) {
+			delete(m.upgradePaths, isName)
+		}
+	}
+	for isName := range m.pathPolicyFailures {
+		if !containsString(mt.Spec.ImageSets, isName) {
+			delete(m.pathPolicyFailures, isName)
 		}
 	}
 	m.pruneGraphRetries(mt.Spec.ImageSets)
@@ -2602,6 +2627,23 @@ func (m *MirrorManager) updateImageSetStatusLocked(ctx context.Context, mt *mirr
 			readyReason = mirrorv1alpha1.ReasonEmpty
 			readyMsg = "no images resolved yet"
 		}
+		var activeWarnings string
+		if upState, hasUpState := m.upgradePaths[is.Name]; hasUpState {
+			if len(upState.warnings) > 0 {
+				activeWarnings = strings.Join(upState.warnings, "; ")
+				setNamedCondition(&ts.Conditions, conditionUpgradePathReady, metav1.ConditionFalse, reasonNoUpgradePath, activeWarnings, latestIS.Generation)
+			} else if upState.hasCrossMajor {
+				setNamedCondition(&ts.Conditions, conditionUpgradePathReady, metav1.ConditionTrue, reasonUpgradePathResolved, "All configured cross-major upgrade paths resolved", latestIS.Generation)
+			} else {
+				apimeta.RemoveStatusCondition(&ts.Conditions, conditionUpgradePathReady)
+			}
+		} else if existing := apimeta.FindStatusCondition(ts.Conditions, conditionUpgradePathReady); existing != nil && existing.Status == metav1.ConditionFalse {
+			activeWarnings = existing.Message
+		}
+		if activeWarnings != "" && total > 0 {
+			readyReason = reasonCollectedWithWarnings
+			readyMsg += "; warning: " + activeWarnings
+		}
 		setReadyCondition(&ts.Conditions, readyStatus, readyReason, readyMsg, latestIS.Generation)
 
 		// Update the passed-in view as well so that the caller sees the changes.
@@ -2669,11 +2711,15 @@ func saveFailureMessage(err error) string {
 // setReadyCondition manages a "Ready" condition on the ImageSet. Local helper
 // to avoid importing the controller package.
 func setReadyCondition(conditions *[]metav1.Condition, status metav1.ConditionStatus, reason, message string, gen int64) {
+	setNamedCondition(conditions, conditionReady, status, reason, message, gen)
+}
+
+func setNamedCondition(conditions *[]metav1.Condition, condType string, status metav1.ConditionStatus, reason, message string, gen int64) {
 	if conditions == nil {
 		return
 	}
 	for i, c := range *conditions {
-		if c.Type != conditionReady {
+		if c.Type != condType {
 			continue
 		}
 		if c.Status != status || c.Reason != reason || c.Message != message || c.ObservedGeneration != gen {
@@ -2686,7 +2732,7 @@ func setReadyCondition(conditions *[]metav1.Condition, status metav1.ConditionSt
 		return
 	}
 	*conditions = append(*conditions, metav1.Condition{
-		Type:               conditionReady,
+		Type:               condType,
 		Status:             status,
 		Reason:             reason,
 		Message:            message,

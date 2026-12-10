@@ -1,8 +1,14 @@
 package manager
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -371,5 +377,341 @@ func TestManagerSaveGlobalResources_MaxNestedPaths(t *testing.T) {
 	if !strings.Contains(usYAML, "releases: reg.io/mirror/openshift-release-images") ||
 		!strings.Contains(usYAML, "graphDataImage: reg.io/mirror/openshift-graph-image:latest") {
 		t.Errorf("update-service.yaml missing collapsed paths:\n%s", usYAML)
+	}
+}
+
+func TestManagerReconcile_CrossImageSetCollisionClearsOnDetach(t *testing.T) {
+	ctx := context.Background()
+	mt := &mirrorv1alpha1.MirrorTarget{
+		ObjectMeta: metav1.ObjectMeta{Name: "mt", Namespace: "ns"},
+		Spec: mirrorv1alpha1.MirrorTargetSpec{
+			Registry:       "reg.io/mirror",
+			MaxNestedPaths: 2,
+			ImageSets:      []string{"is-a", "is-b"},
+		},
+	}
+	isA := &mirrorv1alpha1.ImageSet{
+		ObjectMeta: metav1.ObjectMeta{Name: "is-a", Namespace: "ns", Generation: 1},
+		Spec: mirrorv1alpha1.ImageSetSpec{
+			Mirror: mirrorv1alpha1.Mirror{
+				AdditionalImages: []mirrorv1alpha1.AdditionalImage{{Name: "quay.io/a/b/c:v1"}},
+			},
+		},
+	}
+	isB := &mirrorv1alpha1.ImageSet{
+		ObjectMeta: metav1.ObjectMeta{Name: "is-b", Namespace: "ns", Generation: 1},
+		Spec: mirrorv1alpha1.ImageSetSpec{
+			Mirror: mirrorv1alpha1.Mirror{
+				AdditionalImages: []mirrorv1alpha1.AdditionalImage{{Name: "quay.io/a/b-c:v2"}},
+			},
+		},
+	}
+	m, fc := newPathLimitTestManager(t, mt, isA, isB)
+	if err := m.reconcile(ctx); err != nil {
+		t.Fatalf("initial reconcile: %v", err)
+	}
+
+	gotB := &mirrorv1alpha1.ImageSet{}
+	if err := fc.Get(ctx, client.ObjectKeyFromObject(isB), gotB); err != nil {
+		t.Fatal(err)
+	}
+	cond := apimeta.FindStatusCondition(gotB.Status.TargetStatus("mt").Conditions, conditionReady)
+	if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != reasonPathCollision {
+		t.Fatalf("is-b Ready condition = %+v, want False/%s", cond, reasonPathCollision)
+	}
+
+	if _, cached := m.pathPolicyFailures["is-b"]; !cached {
+		t.Fatal("a collision must be remembered instead of re-resolving upstream every tick")
+	}
+
+	// Detach is-a from the MirrorTarget; is-b must clear PathCollision on the
+	// next reconcile without any spec change on is-b itself.
+	if err := fc.Get(ctx, client.ObjectKeyFromObject(mt), mt); err != nil {
+		t.Fatal(err)
+	}
+	mt.Spec.ImageSets = []string{"is-b"}
+	if err := fc.Update(ctx, mt); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.reconcile(ctx); err != nil {
+		t.Fatalf("reconcile after detaching is-a: %v", err)
+	}
+
+	const destB = "reg.io/mirror/quay.io-a-b-c:v2"
+	if _, ok := m.imageState[destB]; !ok {
+		t.Fatalf("expected is-b destination %q to be committed after detaching is-a", destB)
+	}
+	if err := fc.Get(ctx, client.ObjectKeyFromObject(isB), gotB); err != nil {
+		t.Fatal(err)
+	}
+	cond = apimeta.FindStatusCondition(gotB.Status.TargetStatus("mt").Conditions, conditionReady)
+	if cond == nil || cond.Status != metav1.ConditionTrue {
+		t.Fatalf("is-b Ready condition after detaching is-a = %+v, want True", cond)
+	}
+}
+
+func buildPathLimitTestHelmArchive(t *testing.T, image string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gzw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gzw)
+	files := map[string]string{
+		"mychart/Chart.yaml":            "apiVersion: v2\nname: mychart\nversion: 1.0.0\n",
+		"mychart/templates/deploy.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: app\nspec:\n  template:\n    spec:\n      containers:\n        - name: app\n          image: " + image + "\n",
+	}
+	for name, content := range files {
+		hdr := &tar.Header{
+			Typeflag: tar.TypeReg,
+			Name:     name,
+			Size:     int64(len(content)),
+			Mode:     0644,
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatalf("tar header %s: %v", name, err)
+		}
+		if _, err := tw.Write([]byte(content)); err != nil {
+			t.Fatalf("tar write %s: %v", name, err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatalf("tar close: %v", err)
+	}
+	if err := gzw.Close(); err != nil {
+		t.Fatalf("gzip close: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestManagerReconcile_TransientHelmFailureAfterMaxNestedPathsRecovers(t *testing.T) {
+	ctx := context.Background()
+	archive := buildPathLimitTestHelmArchive(t, "quay.io/org/sub/app:v1")
+
+	var unavailable atomic.Bool
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if unavailable.Load() {
+			http.Error(w, "upstream unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		switch r.URL.Path {
+		case "/index.yaml":
+			w.Header().Set("Content-Type", "application/x-yaml")
+			_, _ = w.Write([]byte("apiVersion: v1\nentries:\n  mychart:\n    - name: mychart\n      version: 1.0.0\n      urls:\n        - " + srv.URL + "/mychart-1.0.0.tgz\n"))
+		case "/mychart-1.0.0.tgz":
+			w.Header().Set("Content-Type", "application/gzip")
+			_, _ = w.Write(archive)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	mt := &mirrorv1alpha1.MirrorTarget{
+		ObjectMeta: metav1.ObjectMeta{Name: "mt", Namespace: "ns"},
+		Spec: mirrorv1alpha1.MirrorTargetSpec{
+			Registry:       "reg.io/mirror",
+			MaxNestedPaths: 0,
+			PollInterval:   &metav1.Duration{Duration: 0},
+			ImageSets:      []string{"is-a"},
+		},
+	}
+	is := &mirrorv1alpha1.ImageSet{
+		ObjectMeta: metav1.ObjectMeta{Name: "is-a", Namespace: "ns", Generation: 1},
+		Spec: mirrorv1alpha1.ImageSetSpec{
+			Mirror: mirrorv1alpha1.Mirror{
+				AdditionalImages: []mirrorv1alpha1.AdditionalImage{{Name: "quay.io/keep/app:v1"}},
+				Helm: mirrorv1alpha1.Helm{
+					Repositories: []mirrorv1alpha1.Repository{{
+						Name: "myrepo",
+						URL:  srv.URL,
+						Charts: []mirrorv1alpha1.Chart{{
+							Name:    "mychart",
+							Version: "1.0.0",
+						}},
+					}},
+				},
+			},
+		},
+	}
+	m, fc := newPathLimitTestManager(t, mt, is)
+
+	// 1. Initial resolve with maxNestedPaths=0 produces deep Helm destinations.
+	if err := m.reconcile(ctx); err != nil {
+		t.Fatalf("initial reconcile: %v", err)
+	}
+	const deepHelmImg = "reg.io/mirror/quay.io/org/sub/app:v1"
+	const deepHelmChart = "reg.io/mirror/charts/myrepo/mychart:1.0.0"
+	if _, ok := m.imageState[deepHelmImg]; !ok {
+		t.Fatalf("expected initial deep helm image %q, got %v", deepHelmImg, m.imageState)
+	}
+	if _, ok := m.imageState[deepHelmChart]; !ok {
+		t.Fatalf("expected initial deep helm chart %q, got %v", deepHelmChart, m.imageState)
+	}
+
+	// 2. Tighten maxNestedPaths=2 while the Helm repository is transiently down.
+	unavailable.Store(true)
+	if err := fc.Get(ctx, client.ObjectKeyFromObject(mt), mt); err != nil {
+		t.Fatal(err)
+	}
+	mt.Spec.MaxNestedPaths = 2
+	if err := fc.Update(ctx, mt); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.reconcile(ctx); err != nil {
+		t.Fatalf("reconcile during transient outage: %v", err)
+	}
+
+	got := &mirrorv1alpha1.ImageSet{}
+	if err := fc.Get(ctx, client.ObjectKeyFromObject(is), got); err != nil {
+		t.Fatal(err)
+	}
+	cond := apimeta.FindStatusCondition(got.Status.TargetStatus("mt").Conditions, conditionReady)
+	if cond != nil && cond.Reason == reasonInvalidPathPolicy {
+		t.Fatalf("transient fetch failure must not become %s: %+v", reasonInvalidPathPolicy, cond)
+	}
+	if _, cached := m.pathPolicyFailures["is-a"]; cached {
+		t.Fatalf("transient fetch failure must not be cached in pathPolicyFailures")
+	}
+	if _, ok := m.imageState[deepHelmImg]; ok {
+		t.Fatalf("over-depth carried-over helm image %q should have been skipped", deepHelmImg)
+	}
+	if _, ok := m.imageState[deepHelmChart]; ok {
+		t.Fatalf("over-depth carried-over helm chart %q should have been skipped", deepHelmChart)
+	}
+	if gotMarker := m.catalogDigests["is-a"][mirrorv1alpha1.ResolvedMaxNestedPathsAnnotation]; gotMarker != "pending:2" {
+		t.Fatalf("resolved-max-nested-paths marker = %q, want pending:2 while hadError=true", gotMarker)
+	}
+	// A source that stays broken must not rebuild the catalogs on every tick.
+	if err := m.reconcile(ctx); err != nil {
+		t.Fatalf("second reconcile during outage: %v", err)
+	}
+	if h := m.triggers["is-a"].recollectHonored; h != "" {
+		t.Fatalf("catalog rebuild requested during the outage: %q", h)
+	}
+
+	// 3. Once the Helm repository recovers, the next reconcile resolves cleanly
+	//    under maxNestedPaths=2 without any spec change or recollect annotation.
+	unavailable.Store(false)
+	if err := m.reconcile(ctx); err != nil {
+		t.Fatalf("reconcile after recovery: %v", err)
+	}
+	const collapsedHelmImg = "reg.io/mirror/quay.io-org-sub-app:v1"
+	const collapsedHelmChart = "reg.io/mirror/charts-myrepo-mychart:1.0.0"
+	if _, ok := m.imageState[collapsedHelmImg]; !ok {
+		t.Fatalf("expected collapsed helm image %q after recovery, got %v", collapsedHelmImg, m.imageState)
+	}
+	if _, ok := m.imageState[collapsedHelmChart]; !ok {
+		t.Fatalf("expected collapsed helm chart %q after recovery, got %v", collapsedHelmChart, m.imageState)
+	}
+	if gotMarker := m.catalogDigests["is-a"][mirrorv1alpha1.ResolvedMaxNestedPathsAnnotation]; gotMarker != "2" {
+		t.Fatalf("resolved-max-nested-paths marker = %q, want 2 after clean recovery", gotMarker)
+	}
+	if err := fc.Get(ctx, client.ObjectKeyFromObject(is), got); err != nil {
+		t.Fatal(err)
+	}
+	cond = apimeta.FindStatusCondition(got.Status.TargetStatus("mt").Conditions, conditionReady)
+	if cond == nil || cond.Status != metav1.ConditionTrue {
+		t.Fatalf("Ready condition after recovery = %+v, want True", cond)
+	}
+}
+
+func TestCarryOverByOriginAndSigWithLimit_SkipsOverDepth(t *testing.T) {
+	src := imagestate.ImageState{
+		"reg.io/mirror/openshift/release-images:4.16.1-x86_64": {
+			Source:   "quay.io/openshift-release-dev/ocp-release@sha256:1111",
+			State:    stateMirrored,
+			Origin:   imagestate.OriginRelease,
+			EntrySig: "sig1",
+		},
+		"reg.io/mirror/openshift-release-images:4.16.2-x86_64": {
+			Source:   "quay.io/openshift-release-dev/ocp-release@sha256:2222",
+			State:    stateMirrored,
+			Origin:   imagestate.OriginRelease,
+			EntrySig: "sig1",
+		},
+	}
+	dst := imagestate.ImageState{}
+	carryOverByOriginAndSigWithLimit(src, dst, imagestate.OriginRelease, "sig1", "stable-4.16 [amd64]", 2)
+
+	if _, ok := dst["reg.io/mirror/openshift/release-images:4.16.1-x86_64"]; ok {
+		t.Error("depth-3 entry should be skipped under maxNestedPaths=2")
+	}
+	if _, ok := dst["reg.io/mirror/openshift-release-images:4.16.2-x86_64"]; !ok {
+		t.Error("depth-2 entry should be preserved under maxNestedPaths=2")
+	}
+}
+
+func TestMaxNestedPathsMarker(t *testing.T) {
+	const key = mirrorv1alpha1.ResolvedMaxNestedPathsAnnotation
+	for _, tc := range []struct {
+		name     string
+		before   string
+		depth    int
+		hadError bool
+		want     string
+	}{
+		{"clean change", "", 2, false, "2"},
+		{"failed change is pending", "", 2, true, "pending:2"},
+		{"pending resolves", "pending:2", 2, false, "2"},
+		{"pending stays pending", "pending:2", 2, true, "pending:2"},
+		{"unrelated error keeps marker", "2", 2, true, "2"},
+		{"unlimited with error stays unset", "", 0, true, ""},
+		{"disabling with error is pending", "2", 0, true, "pending:0"},
+		{"disabling", "pending:0", 0, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			annotations := map[string]string{}
+			if tc.before != "" {
+				annotations[key] = tc.before
+			}
+			setMaxNestedPathsMarker(annotations, tc.depth, tc.hadError)
+			if got := annotations[key]; got != tc.want {
+				t.Errorf("marker = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	state := imagestate.ImageState{"reg.io/mirror/a:v1": {Origin: imagestate.OriginAdditional}}
+	mt := &mirrorv1alpha1.MirrorTarget{Spec: mirrorv1alpha1.MirrorTargetSpec{MaxNestedPaths: 2}}
+	is := &mirrorv1alpha1.ImageSet{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{key: "pending:2"}}}
+	if !maxNestedPathsChanged(is, mt, state) || maxNestedPathsNeedsCollect(is, mt, state) {
+		t.Error("a pending change must be retried, but not collected again in full")
+	}
+	mt.Spec.MaxNestedPaths = 3
+	if !maxNestedPathsNeedsCollect(is, mt, state) {
+		t.Error("another depth must be collected in full")
+	}
+}
+
+func TestDropDigestCacheKeys(t *testing.T) {
+	annotations := map[string]string{
+		mirrorv1alpha1.CatalogDigestAnnotationKey("a"): "x",
+		mirrorv1alpha1.ReleaseDigestAnnotationKey("b"): "y",
+		mirrorv1alpha1.GraphImageBuiltAnnotation:       "z",
+	}
+	dropDigestCacheKeys(annotations)
+	if len(annotations) != 1 || annotations[mirrorv1alpha1.GraphImageBuiltAnnotation] != "z" {
+		t.Errorf("got %v, want only the graph annotation", annotations)
+	}
+}
+
+func TestPathPolicyFailureMatches(t *testing.T) {
+	mt := &mirrorv1alpha1.MirrorTarget{Spec: mirrorv1alpha1.MirrorTargetSpec{Registry: "r", MaxNestedPaths: 2, ImageSets: []string{"a", "b"}}}
+	list := &mirrorv1alpha1.ImageSetList{Items: []mirrorv1alpha1.ImageSet{
+		{ObjectMeta: metav1.ObjectMeta{Name: "a", Generation: 1}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "b", Generation: 1}},
+	}}
+	m := &MirrorManager{}
+	m.recordPathPolicyFailureLocked(mt, &list.Items[0], pathPolicyPeers(mt, list), reasonPathCollision, "msg")
+	f := m.pathPolicyFailures["a"]
+	if !f.matches(&list.Items[0], mt, pathPolicyPeers(mt, list), time.Now()) {
+		t.Error("unchanged specs must match")
+	}
+	if f.matches(&list.Items[0], mt, pathPolicyPeers(mt, list), time.Now().Add(pathPolicyRetryInterval)) {
+		t.Error("an old failure must not match")
+	}
+	list.Items[1].Generation = 2
+	if f.matches(&list.Items[0], mt, pathPolicyPeers(mt, list), time.Now()) {
+		t.Error("a changed peer ImageSet must not match")
 	}
 }

@@ -36,6 +36,7 @@ import (
 	certutil "k8s.io/client-go/util/cert"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
@@ -241,37 +242,151 @@ var _ = Describe("Monitoring Controller", func() {
 		})
 	})
 
-	Context("enqueueForDashboardConfigMap", func() {
-		It("returns a reconcile request for the matching ConfigMap", func() {
-			cm := &corev1.ConfigMap{
+	Context("ensureDashboardConfigMap APIReader and drift", func() {
+		It("uses APIReader when configured so reads bypass the namespace-scoped cache", func() {
+			scheme := runtime.NewScheme()
+			_ = corev1.AddToScheme(scheme)
+
+			backing := fake.NewClientBuilder().WithScheme(scheme).Build()
+			cacheReads := 0
+			readerReads := 0
+			wrappedClient := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+						cacheReads++
+						return backing.Get(ctx, key, obj, opts...)
+					},
+					Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+						return backing.Create(ctx, obj, opts...)
+					},
+					Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+						return backing.Update(ctx, obj, opts...)
+					},
+				}).Build()
+			wrappedReader := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+						readerReads++
+						return backing.Get(ctx, key, obj, opts...)
+					},
+				}).Build()
+
+			fr := &MonitoringReconciler{
+				Client:    wrappedClient,
+				APIReader: wrappedReader,
+				Scheme:    scheme,
+				Namespace: testNS,
+			}
+
+			Expect(fr.ensureDashboardConfigMap(ctx)).To(Succeed())
+			Expect(fr.ensureDashboardConfigMap(ctx)).To(Succeed())
+			Expect(readerReads).To(Equal(2))
+			Expect(cacheReads).To(Equal(0))
+
+			cm := &corev1.ConfigMap{}
+			Expect(backing.Get(ctx, types.NamespacedName{
+				Name:      dashboardConfigMapName,
+				Namespace: dashboardConfigMapNamespace,
+			}, cm)).To(Succeed())
+			Expect(cm.Labels).To(HaveKeyWithValue("console.openshift.io/dashboard", "true"))
+		})
+
+		It("updates an existing dashboard ConfigMap whose labels or data drifted", func() {
+			stale := &corev1.ConfigMap{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      dashboardConfigMapName,
 					Namespace: dashboardConfigMapNamespace,
 				},
+				Data: map[string]string{"oc-mirror-dashboard.json": "{}"},
 			}
-			requests := r.enqueueForDashboardConfigMap(ctx, cm)
-			Expect(requests).To(HaveLen(1))
-			Expect(requests[0].Name).To(Equal(testNS))
+			Expect(r.Client.Create(ctx, stale)).To(Succeed())
+			Expect(r.ensureDashboardConfigMap(ctx)).To(Succeed())
+
+			cm := &corev1.ConfigMap{}
+			Expect(r.Client.Get(ctx, types.NamespacedName{
+				Name:      dashboardConfigMapName,
+				Namespace: dashboardConfigMapNamespace,
+			}, cm)).To(Succeed())
+			Expect(cm.Labels).To(HaveKeyWithValue("console.openshift.io/dashboard", "true"))
+			Expect(cm.Data["oc-mirror-dashboard.json"]).To(Equal(string(dashboardJSON)))
+		})
+	})
+
+	Context("optional monitoring RBAC fallback", func() {
+		It("skips the dashboard ConfigMap cleanly when optional dashboard permissions are absent", func() {
+			scheme := runtime.NewScheme()
+			_ = corev1.AddToScheme(scheme)
+			rm := apimeta.NewDefaultRESTMapper([]schema.GroupVersion{
+				consolePluginGVK.GroupVersion(),
+				serviceMonitorGVK.GroupVersion(),
+			})
+			rm.Add(consolePluginGVK, apimeta.RESTScopeRoot)
+			rm.Add(serviceMonitorGVK, apimeta.RESTScopeNamespace)
+			rm.Add(prometheusRuleGVK, apimeta.RESTScopeNamespace)
+
+			forbidden := apierrors.NewForbidden(
+				corev1.Resource("configmaps"),
+				dashboardConfigMapName,
+				nil,
+			)
+			fakeClient := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithRESTMapper(rm).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+						if key.Namespace == dashboardConfigMapNamespace {
+							return forbidden
+						}
+						return c.Get(ctx, key, obj, opts...)
+					},
+				}).Build()
+
+			fr := &MonitoringReconciler{
+				Client:    fakeClient,
+				APIReader: fakeClient,
+				Scheme:    scheme,
+				Namespace: testNS,
+			}
+
+			req := reconcile.Request{NamespacedName: types.NamespacedName{Name: testNS}}
+			result, err := fr.Reconcile(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(Equal(monitoringReconcileInterval))
+
+			// ServiceMonitors and PrometheusRule in the operator namespace are still reconciled.
+			sm := &unstructured.Unstructured{}
+			sm.SetGroupVersionKind(serviceMonitorGVK)
+			Expect(fakeClient.Get(ctx, client.ObjectKey{Name: controllerServiceMonitorName, Namespace: testNS}, sm)).To(Succeed())
 		})
 
-		It("returns nil for a different ConfigMap name", func() {
-			cm := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "some-other-cm",
-					Namespace: dashboardConfigMapNamespace,
-				},
-			}
-			Expect(r.enqueueForDashboardConfigMap(ctx, cm)).To(BeNil())
-		})
+		It("skips ServiceMonitors and PrometheusRule cleanly when optional monitoring permissions are absent", func() {
+			scheme := runtime.NewScheme()
+			_ = corev1.AddToScheme(scheme)
+			rm := apimeta.NewDefaultRESTMapper([]schema.GroupVersion{serviceMonitorGVK.GroupVersion()})
+			rm.Add(serviceMonitorGVK, apimeta.RESTScopeNamespace)
+			rm.Add(prometheusRuleGVK, apimeta.RESTScopeNamespace)
 
-		It("returns nil for a different namespace", func() {
-			cm := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      dashboardConfigMapName,
-					Namespace: "wrong-namespace",
-				},
-			}
-			Expect(r.enqueueForDashboardConfigMap(ctx, cm)).To(BeNil())
+			forbidden := apierrors.NewForbidden(
+				schema.GroupResource{Group: "monitoring.coreos.com", Resource: "servicemonitors"},
+				controllerServiceMonitorName,
+				nil,
+			)
+			fakeClient := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithRESTMapper(rm).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+						return forbidden
+					},
+				}).Build()
+
+			fr := &MonitoringReconciler{Client: fakeClient, Scheme: scheme, Namespace: testNS}
+			req := reconcile.Request{NamespacedName: types.NamespacedName{Name: testNS}}
+			result, err := fr.Reconcile(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(Equal(monitoringReconcileInterval))
 		})
 	})
 })

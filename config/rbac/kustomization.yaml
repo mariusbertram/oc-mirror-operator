@@ -7,7 +7,11 @@ resources:
 - service_account.yaml
 - role.yaml
 - role_binding.yaml
-# Cluster-scoped permissions (ConsolePlugin, ClusterRole, ClusterRoleBinding).
+# Optional monitoring integration (ServiceMonitor/PrometheusRule Role and
+# narrowly scoped dashboard ConfigMap ClusterRole), separate from ordinary
+# mirror credentials and workload permissions in role.yaml.
+- monitoring_role.yaml
+# Cluster-scoped permissions (Namespace trigger, ConsolePlugin, ClusterOperator).
 # These require a ClusterRoleBinding and are intentionally separate from the
 # namespace-scoped role above.
 - cluster_permissions.yaml
