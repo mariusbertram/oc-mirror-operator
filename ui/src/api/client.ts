@@ -204,5 +204,5 @@ export const patchOperators = (namespace: string, imageSetName: string, operator
 export const getImageSetSettings = (namespace: string, imageSetName: string) =>
   get<ImageSetSettings>(`/api/v1/imagesets/${namespace}/${imageSetName}/settings`);
 
-export const patchImageSetSettings = (namespace: string, imageSetName: string, settings: ImageSetSettings) =>
+export const patchImageSetSettings = (namespace: string, imageSetName: string, settings: Partial<ImageSetSettings>) =>
   patch<void>(`/api/v1/imagesets/${namespace}/${imageSetName}/settings`, settings);

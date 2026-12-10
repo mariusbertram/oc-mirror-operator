@@ -7,12 +7,14 @@ import {
   Card,
   CardBody,
   CardTitle,
+  Checkbox,
   DescriptionList,
   DescriptionListDescription,
   DescriptionListGroup,
   DescriptionListTerm,
   Flex,
   FlexItem,
+  FormGroup,
   Label,
   Spinner,
   Switch,
@@ -20,7 +22,6 @@ import {
   Tabs,
   TabTitleText,
   TextArea,
-  FormGroup,
   TextInput,
   Title,
 } from '@patternfly/react-core';
@@ -44,6 +45,7 @@ import {
 } from '../../api/client';
 import type {
   AdditionalImageEntry,
+  HelmChart,
   HelmRepository,
   OperatorEntry,
   TargetDetail,
@@ -52,6 +54,7 @@ import type {
 import { StatusPill, computeStatus } from '../../components/StatusPill';
 import { ProgressBar } from '../../components/ProgressBar';
 import { ResourcesView } from '../../components/ResourcesView';
+import { OCI_ARCHITECTURES } from '../../constants/architectures';
 import '../../components/plugin-styles.css';
 import { PageSection } from '../../components/ThemePageSection';
 
@@ -110,6 +113,13 @@ export const ImageSetDetail: React.FC = () => {
   const [operatorsDirty, setOperatorsDirty] = useState(false);
   const [operatorsError, setOperatorsError] = useState<string | null>(null);
 
+  const [architectures, setArchitectures] = useState<string[]>([]);
+  const [savedArchitectures, setSavedArchitectures] = useState<string[]>([]);
+  const [skipMissing, setSkipMissing] = useState(false);
+  const [savedSkipMissing, setSavedSkipMissing] = useState(false);
+  const [archSaving, setArchSaving] = useState(false);
+  const [archError, setArchError] = useState<string | null>(null);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [requireSignedImages, setRequireSignedImages] = useState(false);
   const [settingsLoading, setSettingsLoading] = useState(true);
   const [settingsSaving, setSettingsSaving] = useState(false);
@@ -209,11 +219,11 @@ export const ImageSetDetail: React.FC = () => {
     setHelmDirty(true);
   };
 
-  const updateHelmChart = (repoIdx: number, chartIdx: number, field: 'name' | 'version', value: string) => {
+  const updateHelmChart = (repoIdx: number, chartIdx: number, changes: Partial<HelmChart>) => {
     setHelmRepos((prev) =>
       prev.map((r, i) =>
         i === repoIdx
-          ? { ...r, charts: r.charts.map((c, ci) => (ci === chartIdx ? { ...c, [field]: value } : c)) }
+          ? { ...r, charts: r.charts.map((c, ci) => (ci === chartIdx ? { ...c, ...changes } : c)) }
           : r,
       ),
     );
@@ -225,7 +235,15 @@ export const ImageSetDetail: React.FC = () => {
     setHelmSaving(true);
     setHelmError(null);
     try {
-      await patchHelmRepositories(target.namespace, imageSetName, helmRepos);
+      const repositories = helmRepos.map((repo) => ({
+        ...repo,
+        charts: repo.charts.map((chart) => {
+          if (!chart.imagePaths) return chart;
+          return { ...chart, imagePaths: chart.imagePaths.map((path) => path.trim()).filter(Boolean) };
+        }),
+      }));
+      await patchHelmRepositories(target.namespace, imageSetName, repositories);
+      setHelmRepos(repositories);
       setHelmDirty(false);
     } catch (e: unknown) {
       setHelmError(e instanceof Error ? e.message : String(e));
@@ -370,12 +388,70 @@ export const ImageSetDetail: React.FC = () => {
 
   useEffect(() => {
     if (!target?.namespace || !imageSetName) return;
+    let active = true;
+    setSettingsLoaded(false);
     setSettingsLoading(true);
+    setArchError(null);
+    setSettingsError(null);
     getImageSetSettings(target.namespace, imageSetName)
-      .then((s) => setRequireSignedImages(s.requireSignedImages))
-      .catch((e: Error) => setSettingsError(e.message))
-      .finally(() => setSettingsLoading(false));
+      .then((s) => {
+        if (!active) return;
+        const loadedArchs = s.architectures ?? [];
+        const loadedSkip = s.skipMissingArchitectures ?? false;
+        setRequireSignedImages(s.requireSignedImages);
+        setArchitectures(loadedArchs);
+        setSavedArchitectures(loadedArchs);
+        setSkipMissing(loadedSkip);
+        setSavedSkipMissing(loadedSkip);
+        setSettingsLoaded(true);
+      })
+      .catch((e: Error) => { if (active) setSettingsError(e.message); })
+      .finally(() => { if (active) setSettingsLoading(false); });
+    return () => { active = false; };
   }, [target?.namespace, imageSetName]);
+
+  const archDirty =
+    skipMissing !== savedSkipMissing ||
+    architectures.length !== savedArchitectures.length ||
+    architectures.some((a) => !savedArchitectures.includes(a));
+
+  const ociArchitectureOptions = [
+    ...OCI_ARCHITECTURES,
+    ...architectures.filter((a) => !(OCI_ARCHITECTURES as readonly string[]).includes(a)),
+  ];
+
+  const toggleArchitecture = (arch: string, checked: boolean) => {
+    setArchitectures((prev) =>
+      checked
+        ? (prev.includes(arch) ? prev : [...prev, arch])
+        : prev.filter((a) => a !== arch),
+    );
+    setArchError(null);
+  };
+
+  const resetArchitectures = () => {
+    setArchitectures(savedArchitectures);
+    setSkipMissing(savedSkipMissing);
+    setArchError(null);
+  };
+
+  const saveArchitectures = async () => {
+    if (!target?.namespace || !imageSetName || !settingsLoaded) return;
+    setArchSaving(true);
+    setArchError(null);
+    try {
+      await patchImageSetSettings(target.namespace, imageSetName, {
+        architectures,
+        skipMissingArchitectures: skipMissing,
+      });
+      setSavedArchitectures(architectures);
+      setSavedSkipMissing(skipMissing);
+    } catch (e: unknown) {
+      setArchError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setArchSaving(false);
+    }
+  };
 
   const toggleRequireSignedImages = async (checked: boolean) => {
     if (!target?.namespace || !imageSetName) return;
@@ -550,6 +626,84 @@ export const ImageSetDetail: React.FC = () => {
                     <DescriptionListDescription>{is.resources.length} available</DescriptionListDescription>
                   </DescriptionListGroup>
                   <DescriptionListGroup>
+                    <DescriptionListTerm>OCI image architectures</DescriptionListTerm>
+                    <DescriptionListDescription>
+                      {settingsLoading ? (
+                        <Spinner size="sm" />
+                      ) : (
+                        <>
+                          <FormGroup
+                            role="group"
+                            fieldId="oci-image-architectures"
+                            hasNoPaddingTop
+                            label={architectures.length ? 'Selected manifest-list children' : 'All architectures (default)'}
+                          >
+                            <Flex gap={{ default: 'gapMd' }} flexWrap={{ default: 'wrap' }}>
+                              {ociArchitectureOptions.map((arch) => (
+                                <FlexItem key={arch}>
+                                  <Checkbox
+                                    id={`oci-arch-${arch}`}
+                                    label={arch}
+                                    isChecked={architectures.includes(arch)}
+                                    isDisabled={archSaving || !settingsLoaded}
+                                    onChange={(_e, checked) => toggleArchitecture(arch, checked)}
+                                  />
+                                </FlexItem>
+                              ))}
+                            </Flex>
+                          </FormGroup>
+                          <div style={{ marginTop: 8 }}>
+                            <Checkbox
+                              id="oci-skip-missing-architectures"
+                              label="Skip missing upstream architectures"
+                              isChecked={skipMissing}
+                              isDisabled={archSaving || !settingsLoaded}
+                              onChange={(_e, checked) => {
+                                setSkipMissing(checked);
+                                setArchError(null);
+                              }}
+                            />
+                          </div>
+                          <Flex gap={{ default: 'gapSm' }} style={{ marginTop: 8 }}>
+                            <FlexItem>
+                              <Button
+                                variant="primary"
+                                size="sm"
+                                onClick={saveArchitectures}
+                                isDisabled={!archDirty || archSaving || !settingsLoaded}
+                                isLoading={archSaving}
+                              >
+                                Save
+                              </Button>
+                            </FlexItem>
+                            {archDirty && (
+                              <FlexItem>
+                                <Button
+                                  variant="link"
+                                  size="sm"
+                                  onClick={resetArchitectures}
+                                  isDisabled={archSaving}
+                                >
+                                  Reset
+                                </Button>
+                              </FlexItem>
+                            )}
+                          </Flex>
+                          {archError && (
+                            <Alert variant="danger" title="Failed to save" isInline isPlain style={{ marginTop: 8 }}>
+                              {archError}
+                            </Alert>
+                          )}
+                        </>
+                      )}
+                      <p style={{ marginTop: 8 }}>
+                        An empty selection copies all architectures. The manifest digest stays unchanged.
+                        Pulls for omitted architectures can fail. The Delete cleanup policy removes deselected children.
+                        These settings apply to live copies only. Select release payload architectures in the release editor.
+                      </p>
+                    </DescriptionListDescription>
+                  </DescriptionListGroup>
+                  <DescriptionListGroup>
                     <DescriptionListTerm>Require signed images</DescriptionListTerm>
                     <DescriptionListDescription>
                       {settingsLoading ? (
@@ -558,7 +712,7 @@ export const ImageSetDetail: React.FC = () => {
                         <Switch
                           aria-label="Require signed images"
                           isChecked={requireSignedImages}
-                          isDisabled={settingsSaving}
+                          isDisabled={settingsSaving || !settingsLoaded}
                           onChange={(_e, checked) => toggleRequireSignedImages(checked)}
                         />
                       )}
@@ -726,7 +880,9 @@ export const ImageSetDetail: React.FC = () => {
               <p>
                 Charts are downloaded, rendered, and scanned for container image
                 references (default paths plus any custom <code className="mirror-mono">imagePaths</code>).
-                Leave chart version empty to resolve the latest.
+                Enter one Kubernetes JSONPath per line, for example <code>{'{.spec.workers[*].image}'}</code>.
+                Clear the list to use only the default container and init-container paths.
+                Local charts are currently unsupported. Leave chart version empty to resolve the latest.
               </p>
               {helmError && (
                 <Alert variant="danger" title="Failed to load or save Helm repositories" isInline style={{ marginBottom: 16 }}>
@@ -767,7 +923,7 @@ export const ImageSetDetail: React.FC = () => {
 
                         <Table aria-label={`Charts for ${repo.name}`} variant="compact">
                           <Thead>
-                            <Tr><Th>Chart name</Th><Th>Version</Th><Th screenReaderText="Actions" /></Tr>
+                            <Tr><Th>Chart name</Th><Th>Version</Th><Th>Additional image paths</Th><Th screenReaderText="Actions" /></Tr>
                           </Thead>
                           <Tbody>
                             {repo.charts.map((chart, chartIdx) => (
@@ -776,7 +932,7 @@ export const ImageSetDetail: React.FC = () => {
                                   <TextInput
                                     aria-label="Chart name"
                                     value={chart.name}
-                                    onChange={(_e, v) => updateHelmChart(repoIdx, chartIdx, 'name', v)}
+                                    onChange={(_e, v) => updateHelmChart(repoIdx, chartIdx, { name: v })}
                                   />
                                 </Td>
                                 <Td dataLabel="Version">
@@ -784,7 +940,19 @@ export const ImageSetDetail: React.FC = () => {
                                     aria-label="Chart version"
                                     placeholder="latest"
                                     value={chart.version ?? ''}
-                                    onChange={(_e, v) => updateHelmChart(repoIdx, chartIdx, 'version', v)}
+                                    onChange={(_e, v) => updateHelmChart(repoIdx, chartIdx, { version: v })}
+                                  />
+                                </Td>
+                                <Td dataLabel="Additional image paths">
+                                  <TextArea
+                                    aria-label={`Additional image paths for ${chart.name || 'chart'}`}
+                                    placeholder="{.spec.workers[*].image}"
+                                    rows={2}
+                                    resizeOrientation="vertical"
+                                    value={(chart.imagePaths ?? []).join('\n')}
+                                    onChange={(_e, value) => updateHelmChart(repoIdx, chartIdx, {
+                                      imagePaths: value ? value.split('\n') : undefined,
+                                    })}
                                   />
                                 </Td>
                                 <Td dataLabel="Actions">
@@ -795,7 +963,7 @@ export const ImageSetDetail: React.FC = () => {
                               </Tr>
                             ))}
                             {repo.charts.length === 0 && (
-                              <Tr><Td colSpan={3}>No charts added yet.</Td></Tr>
+                              <Tr><Td colSpan={4}>No charts added yet.</Td></Tr>
                             )}
                           </Tbody>
                         </Table>

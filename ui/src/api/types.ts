@@ -180,6 +180,8 @@ export interface OperatorsSpec {
 }
 
 export interface ImageSetSettings {
+  architectures?: string[];
+  skipMissingArchitectures?: boolean;
   requireSignedImages: boolean;
 }
 
