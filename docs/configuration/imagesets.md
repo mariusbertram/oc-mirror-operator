@@ -259,8 +259,10 @@ its own filtered image, and its own `CatalogSource`.
 
 ### Verifying the catalog signature
 
-Third-party catalogs can be pinned to a cosign public key. A catalog whose signature does
-not verify is skipped on that resolution pass (its previously mirrored state is kept) and
+Third-party catalogs can be pinned to a cosign public key. Both cosign v3 Sigstore
+bundle referrers (OCI 1.1 referrers API and `sha256-<digest>` fallback index tags) and
+legacy `sha256-<digest>.sig` tags are verified. A catalog whose signature does not
+verify is skipped on that resolution pass (its previously mirrored state is kept) and
 retried on the next poll.
 
 ```bash
@@ -408,8 +410,10 @@ spec:
 ```
 
 During the drift check, every mirrored image of the `ImageSet` must carry a well-formed
-cosign signature at its destination (digest-bound; self-consistent with an embedded
-certificate when present). Images without one are marked `Failed` with a descriptive
+cosign signature at its destination — either a cosign v3 Sigstore bundle attached as an
+OCI referrer or a legacy `sha256-<digest>.sig` tag (digest-bound; self-consistent with
+an embedded certificate when present; attestation-only bundles such as SBOMs or OpenVEX
+do not satisfy the check). Images without one are marked `Failed` with a descriptive
 error and go through the normal retry cycle. This is a **presence check**, not trust
 verification — use `operators[].signatureVerification` to pin a specific key, and note
 that release component images are trusted through the GPG-verified payload rather than
