@@ -161,6 +161,17 @@ type MirrorManager struct {
 	statusMu    sync.Mutex
 	statusQueue []WorkerStatusRequest
 
+	// graphRetries tracks consecutive graph-data image build failures per
+	// ImageSet so persistent failures back off instead of retrying every
+	// reconcile tick. Protected by graphMu (leaf lock, never held across I/O).
+	graphMu      sync.Mutex
+	graphRetries map[string]graphRetryState
+
+	// buildGraphImage builds and pushes the Cincinnati graph-data image for mt.
+	// When nil, defaults to graph.New(m.registryClientFor(mt)).BuildAndPush.
+	// Overridden in unit tests.
+	buildGraphImage func(ctx context.Context, mt *mirrorv1alpha1.MirrorTarget) (string, error)
+
 	// State in memory — protected by mu
 	mu         sync.RWMutex
 	inProgress map[string]string // dest → podName
@@ -1540,6 +1551,23 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 					m.stateDirty = true
 				}
 			}
+		} else if m.shouldRetryGraph(&is, time.Now()) {
+			isCopy := is.DeepCopy()
+			annotations := copyMap(isCopy.Annotations)
+			m.mu.Unlock()
+			resolveCtx, cancelResolve := context.WithTimeout(ctx, resolveTimeout)
+			built := m.resolveGraphImage(resolveCtx, isCopy, mt, annotations, false)
+			cancelResolve()
+			m.touchHeartbeat()
+			m.mu.Lock()
+			if built {
+				updated := copyMap(m.catalogDigests[is.Name])
+				updated[mirrorv1alpha1.GraphImageBuiltAnnotation] = annotations[mirrorv1alpha1.GraphImageBuiltAnnotation]
+				if m.setCatalogDigestsLocked(is.Name, updated) {
+					m.stateDirty = true
+				}
+			}
+			m.statusDirty = true
 		}
 	}
 
@@ -1821,7 +1849,7 @@ func (m *MirrorManager) publishImageSetStatusLocked(ctx context.Context, mt *mir
 		return
 	}
 	u, resolved := m.unpublishedResolves[is.Name]
-	if m.updateImageSetStatusLocked(ctx, mt, is, m.filterByImageSetLocked(is.Name), resolved && u.clean) {
+	if m.updateImageSetStatusLocked(ctx, mt, is, m.filterByImageSetLocked(is.Name), resolved && u.clean && u.generation == is.Generation) {
 		delete(m.unpublishedResolves, is.Name)
 	}
 }
@@ -1904,7 +1932,64 @@ func (m *MirrorManager) dropRemovedImageSetsLocked(mt *mirrorv1alpha1.MirrorTarg
 			delete(m.upgradePaths, isName)
 		}
 	}
+	m.pruneGraphRetries(mt.Spec.ImageSets)
 	return changed
+}
+
+// graphRetryState tracks exponential backoff for a failing Cincinnati
+// graph-data image build.
+type graphRetryState struct {
+	failures    int
+	nextRetryAt time.Time
+}
+
+func (m *MirrorManager) inGraphBackoff(isName string, now time.Time) bool {
+	m.graphMu.Lock()
+	defer m.graphMu.Unlock()
+	st, ok := m.graphRetries[isName]
+	return ok && now.Before(st.nextRetryAt)
+}
+
+func (m *MirrorManager) recordGraphFailure(isName string, now time.Time) time.Time {
+	m.graphMu.Lock()
+	defer m.graphMu.Unlock()
+	if m.graphRetries == nil {
+		m.graphRetries = make(map[string]graphRetryState)
+	}
+	st := m.graphRetries[isName]
+	st.failures++
+	st.nextRetryAt = now.Add(retryBackoff(st.failures))
+	m.graphRetries[isName] = st
+	return st.nextRetryAt
+}
+
+func (m *MirrorManager) clearGraphFailure(isName string) {
+	m.graphMu.Lock()
+	defer m.graphMu.Unlock()
+	delete(m.graphRetries, isName)
+}
+
+func (m *MirrorManager) pruneGraphRetries(keep []string) {
+	m.graphMu.Lock()
+	defer m.graphMu.Unlock()
+	for isName := range m.graphRetries {
+		if !containsString(keep, isName) {
+			delete(m.graphRetries, isName)
+		}
+	}
+}
+
+// shouldRetryGraph reports whether is needs a graph-only retry because
+// platform.graph is enabled, no graph image is recorded yet, and any previous
+// failure backoff has elapsed.
+func (m *MirrorManager) shouldRetryGraph(is *mirrorv1alpha1.ImageSet, now time.Time) bool {
+	if !is.Spec.Mirror.Platform.Graph {
+		return false
+	}
+	if is.Annotations[mirrorv1alpha1.GraphImageBuiltAnnotation] != "" {
+		return false
+	}
+	return !m.inGraphBackoff(is.Name, now)
 }
 
 // setImageStateLocked updates the in-memory state for a single destination
@@ -2300,6 +2385,9 @@ func (m *MirrorManager) updateImageSetStatusLocked(ctx context.Context, mt *mirr
 			return err
 		}
 
+		if latestIS.Generation != is.Generation || latestIS.UID != is.UID {
+			return fmt.Errorf("ImageSet changed while publishing generation %d", is.Generation)
+		}
 		// Only this MirrorTarget's own entry is written: other targets
 		// mirroring the same ImageSet own theirs, and the ImageSet
 		// controller derives the top-level summary from all of them.
@@ -2309,6 +2397,16 @@ func (m *MirrorManager) updateImageSetStatusLocked(ctx context.Context, mt *mirr
 		ts.MirroredImages = mirrored
 		ts.PendingImages = pending
 		ts.FailedImages = failed
+		if latestIS.Spec.Mirror.Platform.Graph {
+			status := metav1.ConditionFalse
+			reason, message := "GraphPending", "Waiting for the graph-data image in this target"
+			if m.catalogDigests[is.Name][mirrorv1alpha1.GraphImageBuiltAnnotation] != "" {
+				status, reason, message = metav1.ConditionTrue, "GraphPublished", "Graph-data image published to this target"
+			}
+			apimeta.SetStatusCondition(&ts.Conditions, metav1.Condition{Type: mirrorv1alpha1.ConditionTypeGraphReady, Status: status, Reason: reason, Message: message, ObservedGeneration: is.Generation})
+		} else {
+			apimeta.RemoveStatusCondition(&ts.Conditions, mirrorv1alpha1.ConditionTypeGraphReady)
+		}
 		if justResolved {
 			ts.ObservedGeneration = latestIS.Generation
 			now := metav1.Now()
@@ -2360,7 +2458,7 @@ func (m *MirrorManager) updateImageSetStatusLocked(ctx context.Context, mt *mirr
 		}
 		if total == 0 {
 			readyStatus = metav1.ConditionFalse
-			readyReason = "Empty"
+			readyReason = mirrorv1alpha1.ReasonEmpty
 			readyMsg = "no images resolved yet"
 		}
 		var activeWarnings string

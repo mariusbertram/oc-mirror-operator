@@ -178,6 +178,7 @@ const IMAGE_FAILURES = {
         lastError: 'unexpected EOF reading manifest',
         retryCount: 7,
         permanentlyFailed: false,
+        nextRetryAt: new Date(Date.now() + 15 * 60_000).toISOString(),
         imageSet: 'release-4-14',
       },
       {
@@ -476,6 +477,29 @@ function registerMockHandlers(app) {
 
   app.patch('/api/v1/targets/:namespace/:mt/spec', (_req, res) => res.status(204).end());
 
+  app.get('/api/v1/image-queue', (req, res) => {
+    const scoped = Object.entries(IMAGE_FAILURES).flatMap(([target, groups]) =>
+      [...groups.failed, ...groups.pending].map((row) => ({
+        ...row,
+        target,
+        namespace: TARGET_DETAILS[target]?.namespace ?? 'oc-mirror-operator',
+        queueState: row.permanentlyFailed ? 'permanent' : row.nextRetryAt ? 'retry' : 'queued',
+      })))
+      .filter((row) => (!req.query.target || req.query.target === row.target) &&
+        (!req.query.imageSet || req.query.imageSet === row.imageSet) &&
+        (!req.query.q || JSON.stringify(row).toLowerCase().includes(String(req.query.q).toLowerCase())));
+    const counts = { queued: 0, retry: 0, permanent: 0 };
+    for (const row of scoped) counts[row.queueState]++;
+    const rows = scoped.filter((row) => !req.query.state || req.query.state === row.queueState);
+    const offset = Number(req.query.offset || 0);
+    json(res, {
+      rows: rows.slice(offset, offset + Number(req.query.limit || 50)),
+      total: rows.length,
+      counts,
+      unavailable: [],
+    });
+  });
+
   app.get('/api/v1/targets/:mt/image-failures', (req, res) => {
     const failures = IMAGE_FAILURES[req.params.mt] ?? { failed: [], pending: [] };
     json(res, failures);
@@ -512,6 +536,9 @@ function registerMockHandlers(app) {
   );
   app.get('/api/v1/imagesets/:namespace/:name/operators', (req, res) =>
     json(res, IMAGESET_DATA[req.params.name]?.operators ?? { operators: [] }),
+  );
+  app.get('/api/v1/imagesets/:namespace/:name/health', (_req, res) =>
+    json(res, { generation: 1, conditions: [], targets: [{ name: 'demo-target', observedGeneration: 1, conditions: [], recollectPending: false, forceResyncPending: false }] }),
   );
   app.get('/api/v1/imagesets/:namespace/:name/settings', (req, res) =>
     json(res, IMAGESET_DATA[req.params.name]?.settings ?? { requireSignedImages: false }),

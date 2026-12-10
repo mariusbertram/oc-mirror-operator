@@ -241,6 +241,9 @@ removed on upgrade.
 
 ### Status
 
+`MirrorComplete` is published per target and for the ImageSet. Compare the condition’s `observedGeneration` with `metadata.generation` before using it for automation. See [Waiting for an ImageSet to finish](../operations.md#waiting-for-an-imageset-to-finish).
+
+
 | Field | Type | Description |
 |---|---|---|
 | `targets[]` | list | One entry per MirrorTarget listing the ImageSet (key `mirrorTarget`): `registry`, `conditions` (`Ready` from its manager, `CatalogReady` from the controller), the counts, `failedImageDetails`, `observedGeneration`, `lastSuccessfulPollTime`, and trigger/catalog-build bookkeeping. |

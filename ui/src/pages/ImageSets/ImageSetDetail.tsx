@@ -7,12 +7,14 @@ import {
   Card,
   CardBody,
   CardTitle,
+  Checkbox,
   DescriptionList,
   DescriptionListDescription,
   DescriptionListGroup,
   DescriptionListTerm,
   Flex,
   FlexItem,
+  FormGroup,
   Label,
   Spinner,
   Switch,
@@ -20,7 +22,6 @@ import {
   Tabs,
   TabTitleText,
   TextArea,
-  FormGroup,
   TextInput,
   Title,
 } from '@patternfly/react-core';
@@ -32,6 +33,7 @@ import {
   getBlockedImages,
   getAdditionalImages,
   getOperators,
+  getImageSetHealth,
   getImageSetSettings,
   getTarget,
   patchHelmRepositories,
@@ -44,14 +46,18 @@ import {
 } from '../../api/client';
 import type {
   AdditionalImageEntry,
+  HelmChart,
   HelmRepository,
   OperatorEntry,
   TargetDetail,
+  HealthCondition,
+  ImageSetHealth,
   ImageSetSummary,
 } from '../../api/types';
 import { StatusPill, computeStatus } from '../../components/StatusPill';
 import { ProgressBar } from '../../components/ProgressBar';
 import { ResourcesView } from '../../components/ResourcesView';
+import { OCI_ARCHITECTURES } from '../../constants/architectures';
 import '../../components/plugin-styles.css';
 import { PageSection } from '../../components/ThemePageSection';
 
@@ -110,11 +116,32 @@ export const ImageSetDetail: React.FC = () => {
   const [operatorsDirty, setOperatorsDirty] = useState(false);
   const [operatorsError, setOperatorsError] = useState<string | null>(null);
 
+  const [architectures, setArchitectures] = useState<string[]>([]);
+  const [savedArchitectures, setSavedArchitectures] = useState<string[]>([]);
+  const [skipMissing, setSkipMissing] = useState(false);
+  const [savedSkipMissing, setSavedSkipMissing] = useState(false);
+  const [archSaving, setArchSaving] = useState(false);
+  const [archError, setArchError] = useState<string | null>(null);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [requireSignedImages, setRequireSignedImages] = useState(false);
   const [settingsLoading, setSettingsLoading] = useState(true);
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [settingsError, setSettingsError] = useState<string | null>(null);
 
+  const [health, setHealth] = useState<ImageSetHealth | null>(null);
+  const [healthError, setHealthError] = useState('');
+  useEffect(() => {
+    let active = true;
+    setHealth(null);
+    setHealthError('');
+    if (!target?.namespace || !imageSetName) return;
+    const refresh = () => getImageSetHealth(target.namespace, imageSetName).then((value) => {
+      if (active) { setHealth(value); setHealthError(''); }
+    }).catch((e: Error) => { if (active) { setHealth(null); setHealthError(e.message); } });
+    refresh();
+    const timer = setInterval(refresh, 30000);
+    return () => { active = false; clearInterval(timer); };
+  }, [target?.namespace, imageSetName]);
   const [forceResyncOpen, setForceResyncOpen] = useState(false);
   const [forceResyncing, setForceResyncing] = useState(false);
   const [recollecting, setRecollecting] = useState(false);
@@ -209,11 +236,11 @@ export const ImageSetDetail: React.FC = () => {
     setHelmDirty(true);
   };
 
-  const updateHelmChart = (repoIdx: number, chartIdx: number, field: 'name' | 'version', value: string) => {
+  const updateHelmChart = (repoIdx: number, chartIdx: number, changes: Partial<HelmChart>) => {
     setHelmRepos((prev) =>
       prev.map((r, i) =>
         i === repoIdx
-          ? { ...r, charts: r.charts.map((c, ci) => (ci === chartIdx ? { ...c, [field]: value } : c)) }
+          ? { ...r, charts: r.charts.map((c, ci) => (ci === chartIdx ? { ...c, ...changes } : c)) }
           : r,
       ),
     );
@@ -225,7 +252,15 @@ export const ImageSetDetail: React.FC = () => {
     setHelmSaving(true);
     setHelmError(null);
     try {
-      await patchHelmRepositories(target.namespace, imageSetName, helmRepos);
+      const repositories = helmRepos.map((repo) => ({
+        ...repo,
+        charts: repo.charts.map((chart) => {
+          if (!chart.imagePaths) return chart;
+          return { ...chart, imagePaths: chart.imagePaths.map((path) => path.trim()).filter(Boolean) };
+        }),
+      }));
+      await patchHelmRepositories(target.namespace, imageSetName, repositories);
+      setHelmRepos(repositories);
       setHelmDirty(false);
     } catch (e: unknown) {
       setHelmError(e instanceof Error ? e.message : String(e));
@@ -370,12 +405,70 @@ export const ImageSetDetail: React.FC = () => {
 
   useEffect(() => {
     if (!target?.namespace || !imageSetName) return;
+    let active = true;
+    setSettingsLoaded(false);
     setSettingsLoading(true);
+    setArchError(null);
+    setSettingsError(null);
     getImageSetSettings(target.namespace, imageSetName)
-      .then((s) => setRequireSignedImages(s.requireSignedImages))
-      .catch((e: Error) => setSettingsError(e.message))
-      .finally(() => setSettingsLoading(false));
+      .then((s) => {
+        if (!active) return;
+        const loadedArchs = s.architectures ?? [];
+        const loadedSkip = s.skipMissingArchitectures ?? false;
+        setRequireSignedImages(s.requireSignedImages);
+        setArchitectures(loadedArchs);
+        setSavedArchitectures(loadedArchs);
+        setSkipMissing(loadedSkip);
+        setSavedSkipMissing(loadedSkip);
+        setSettingsLoaded(true);
+      })
+      .catch((e: Error) => { if (active) setSettingsError(e.message); })
+      .finally(() => { if (active) setSettingsLoading(false); });
+    return () => { active = false; };
   }, [target?.namespace, imageSetName]);
+
+  const archDirty =
+    skipMissing !== savedSkipMissing ||
+    architectures.length !== savedArchitectures.length ||
+    architectures.some((a) => !savedArchitectures.includes(a));
+
+  const ociArchitectureOptions = [
+    ...OCI_ARCHITECTURES,
+    ...architectures.filter((a) => !(OCI_ARCHITECTURES as readonly string[]).includes(a)),
+  ];
+
+  const toggleArchitecture = (arch: string, checked: boolean) => {
+    setArchitectures((prev) =>
+      checked
+        ? (prev.includes(arch) ? prev : [...prev, arch])
+        : prev.filter((a) => a !== arch),
+    );
+    setArchError(null);
+  };
+
+  const resetArchitectures = () => {
+    setArchitectures(savedArchitectures);
+    setSkipMissing(savedSkipMissing);
+    setArchError(null);
+  };
+
+  const saveArchitectures = async () => {
+    if (!target?.namespace || !imageSetName || !settingsLoaded) return;
+    setArchSaving(true);
+    setArchError(null);
+    try {
+      await patchImageSetSettings(target.namespace, imageSetName, {
+        architectures,
+        skipMissingArchitectures: skipMissing,
+      });
+      setSavedArchitectures(architectures);
+      setSavedSkipMissing(skipMissing);
+    } catch (e: unknown) {
+      setArchError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setArchSaving(false);
+    }
+  };
 
   const toggleRequireSignedImages = async (checked: boolean) => {
     if (!target?.namespace || !imageSetName) return;
@@ -413,6 +506,47 @@ export const ImageSetDetail: React.FC = () => {
   if (!is || !target) return null;
 
   const status = computeStatus(is.total, is.mirrored, is.pending, is.failed);
+  const targetHealth = health?.targets.find((row) => row.name === target.name);
+  const noBoundTargets = health !== null && health.targets.length === 0;
+  const conditionColor = (c: HealthCondition): 'green' | 'red' | 'grey' => {
+    if (c.status === 'True') return 'green';
+    if (c.status === 'False') return 'red';
+    return 'grey';
+  };
+  const renderConditions = (rows?: HealthCondition[] | null) => {
+    if (!rows || rows.length === 0) return 'None';
+    return (
+      <Flex direction={{ default: 'column' }} gap={{ default: 'gapSm' }}>
+        {rows.map((c) => {
+          const stale = health !== null && c.observedGeneration !== health.generation;
+          return (
+            <FlexItem key={c.type}>
+              <Flex gap={{ default: 'gapXs' }} alignItems={{ default: 'alignItemsCenter' }} flexWrap={{ default: 'wrap' }}>
+                <FlexItem>
+                  <Label isCompact color={conditionColor(c)}>
+                    {c.type}: {c.status}
+                  </Label>
+                </FlexItem>
+                {c.reason && (
+                  <FlexItem>
+                    <Label isCompact color="grey">{c.reason}</Label>
+                  </FlexItem>
+                )}
+                <FlexItem>
+                  <Label isCompact color={stale ? 'orange' : 'grey'}>
+                    generation {c.observedGeneration}{stale ? ' (stale)' : ''}
+                  </Label>
+                </FlexItem>
+              </Flex>
+              {c.message && <div className="mirror-sub-text">{c.message}</div>}
+            </FlexItem>
+          );
+        })}
+      </Flex>
+    );
+  };
+  const targetResources = target.resources.filter((r) => r.type === 'yaml' && !r.catalogSlug);
+  const configuredCatalogs = is.configuredCatalogs ?? is.catalogs;
   const targetCatalogs = target.catalogs;
   const imageSetCatalogs = targetCatalogs.filter((c) => is.catalogs.includes(c.slug));
 
@@ -425,6 +559,16 @@ export const ImageSetDetail: React.FC = () => {
           <BreadcrumbItem isActive>{imageSetName}</BreadcrumbItem>
         </Breadcrumb>
 
+        {healthError && (
+          <Alert variant="warning" isInline title="Unable to load target health" style={{ marginBottom: 12 }}>
+            {healthError}
+          </Alert>
+        )}
+        {health && (
+          <p className="mirror-sub-text" style={{ marginBottom: 8 }}>
+            Recollect and Force Resync affect these targets: {health.targets.map((row) => row.name).join(', ') || 'none'}.
+          </p>
+        )}
         <Flex alignItems={{ default: 'alignItemsCenter' }} style={{ rowGap: 'var(--pf-v6-global--spacer--sm)' }}>
           <FlexItem>
             <Title headingLevel="h1">{imageSetName}</Title>
@@ -442,7 +586,7 @@ export const ImageSetDetail: React.FC = () => {
                   variant="secondary"
                   size="sm"
                   onClick={handleRecollect}
-                  isDisabled={recollecting}
+                  isDisabled={recollecting || noBoundTargets}
                   isLoading={recollecting}
                 >
                   Recollect
@@ -457,6 +601,7 @@ export const ImageSetDetail: React.FC = () => {
                     setActionSuccess(null);
                     setForceResyncOpen(true);
                   }}
+                  isDisabled={noBoundTargets}
                 >
                   Force Resync
                 </Button>
@@ -488,9 +633,7 @@ export const ImageSetDetail: React.FC = () => {
           style={{ borderBottom: '1px solid var(--pf-v6-global--BorderColor--100)', paddingLeft: 24 }}
         >
           <Tab eventKey="overview" title={<TabTitleText>Overview</TabTitleText>} />
-          {is.resources.length > 0 && (
-            <Tab eventKey="resources" title={<TabTitleText>Resources ({is.resources.length})</TabTitleText>} />
-          )}
+          <Tab eventKey="resources" title={<TabTitleText>Resources</TabTitleText>} />
           {imageSetCatalogs.length > 0 && (
             <Tab eventKey="catalogs" title={<TabTitleText>Catalogs</TabTitleText>} />
           )}
@@ -538,6 +681,41 @@ export const ImageSetDetail: React.FC = () => {
                     <DescriptionListDescription>{target.namespace}</DescriptionListDescription>
                   </DescriptionListGroup>
                   <DescriptionListGroup>
+                    <DescriptionListTerm>Health for {target.name}</DescriptionListTerm>
+                    <DescriptionListDescription>
+                      {targetHealth ? (
+                        <>
+                          <div className="mirror-sub-text" style={{ marginBottom: 8 }}>
+                            Resolved generation {targetHealth.observedGeneration} of {health?.generation}. Last upstream success:{' '}
+                            {targetHealth.lastSuccessfulPollTime ? new Date(targetHealth.lastSuccessfulPollTime).toLocaleString() : 'Awaiting first resolution'}.
+                          </div>
+                          {renderConditions(targetHealth.conditions)}
+                          {(targetHealth.recollectPending || targetHealth.forceResyncPending) && (
+                            <Flex gap={{ default: 'gapXs' }} style={{ marginTop: 8 }}>
+                              {targetHealth.recollectPending && (
+                                <FlexItem><Label isCompact color="blue">Recollect pending</Label></FlexItem>
+                              )}
+                              {targetHealth.forceResyncPending && (
+                                <FlexItem><Label isCompact color="blue">Force Resync pending</Label></FlexItem>
+                              )}
+                            </Flex>
+                          )}
+                          <div style={{ marginTop: 8 }}>
+                            <Link to={`/oc-mirror/targets/${encodeURIComponent(target.name)}/failures?imageSet=${encodeURIComponent(is.name)}`}>
+                              Pending and failed images
+                            </Link>
+                          </div>
+                        </>
+                      ) : (healthError ? 'Unavailable' : 'Awaiting target health')}
+                    </DescriptionListDescription>
+                  </DescriptionListGroup>
+                  <DescriptionListGroup>
+                    <DescriptionListTerm>All bound targets</DescriptionListTerm>
+                    <DescriptionListDescription>
+                      {health ? renderConditions(health.conditions) : (healthError ? 'Unavailable' : 'Awaiting target health')}
+                    </DescriptionListDescription>
+                  </DescriptionListGroup>
+                  <DescriptionListGroup>
                     <DescriptionListTerm>Found</DescriptionListTerm>
                     <DescriptionListDescription>
                       <Label isCompact color={is.found ? 'green' : 'red'}>
@@ -547,7 +725,85 @@ export const ImageSetDetail: React.FC = () => {
                   </DescriptionListGroup>
                   <DescriptionListGroup>
                     <DescriptionListTerm>Resources</DescriptionListTerm>
-                    <DescriptionListDescription>{is.resources.length} available</DescriptionListDescription>
+                    <DescriptionListDescription>{targetResources.length} target-wide, {is.resources.length} catalog manifests</DescriptionListDescription>
+                  </DescriptionListGroup>
+                  <DescriptionListGroup>
+                    <DescriptionListTerm>OCI image architectures</DescriptionListTerm>
+                    <DescriptionListDescription>
+                      {settingsLoading ? (
+                        <Spinner size="sm" />
+                      ) : (
+                        <>
+                          <FormGroup
+                            role="group"
+                            fieldId="oci-image-architectures"
+                            hasNoPaddingTop
+                            label={architectures.length ? 'Selected manifest-list children' : 'All architectures (default)'}
+                          >
+                            <Flex gap={{ default: 'gapMd' }} flexWrap={{ default: 'wrap' }}>
+                              {ociArchitectureOptions.map((arch) => (
+                                <FlexItem key={arch}>
+                                  <Checkbox
+                                    id={`oci-arch-${arch}`}
+                                    label={arch}
+                                    isChecked={architectures.includes(arch)}
+                                    isDisabled={archSaving || !settingsLoaded}
+                                    onChange={(_e, checked) => toggleArchitecture(arch, checked)}
+                                  />
+                                </FlexItem>
+                              ))}
+                            </Flex>
+                          </FormGroup>
+                          <div style={{ marginTop: 8 }}>
+                            <Checkbox
+                              id="oci-skip-missing-architectures"
+                              label="Skip missing upstream architectures"
+                              isChecked={skipMissing}
+                              isDisabled={archSaving || !settingsLoaded}
+                              onChange={(_e, checked) => {
+                                setSkipMissing(checked);
+                                setArchError(null);
+                              }}
+                            />
+                          </div>
+                          <Flex gap={{ default: 'gapSm' }} style={{ marginTop: 8 }}>
+                            <FlexItem>
+                              <Button
+                                variant="primary"
+                                size="sm"
+                                onClick={saveArchitectures}
+                                isDisabled={!archDirty || archSaving || !settingsLoaded}
+                                isLoading={archSaving}
+                              >
+                                Save
+                              </Button>
+                            </FlexItem>
+                            {archDirty && (
+                              <FlexItem>
+                                <Button
+                                  variant="link"
+                                  size="sm"
+                                  onClick={resetArchitectures}
+                                  isDisabled={archSaving}
+                                >
+                                  Reset
+                                </Button>
+                              </FlexItem>
+                            )}
+                          </Flex>
+                          {archError && (
+                            <Alert variant="danger" title="Failed to save" isInline isPlain style={{ marginTop: 8 }}>
+                              {archError}
+                            </Alert>
+                          )}
+                        </>
+                      )}
+                      <p style={{ marginTop: 8 }}>
+                        An empty selection copies all architectures. The manifest digest stays unchanged.
+                        Pulls for omitted architectures can fail. The Delete cleanup policy removes deselected children.
+                        These settings apply to live copies only. Select release payload architectures in the release editor.
+                      </p>
+                    </DescriptionListDescription>
                   </DescriptionListGroup>
                   <DescriptionListGroup>
                     <DescriptionListTerm>Require signed images</DescriptionListTerm>
@@ -558,7 +814,7 @@ export const ImageSetDetail: React.FC = () => {
                         <Switch
                           aria-label="Require signed images"
                           isChecked={requireSignedImages}
-                          isDisabled={settingsSaving}
+                          isDisabled={settingsSaving || !settingsLoaded}
                           onChange={(_e, checked) => toggleRequireSignedImages(checked)}
                         />
                       )}
@@ -576,7 +832,17 @@ export const ImageSetDetail: React.FC = () => {
         )}
 
         {activeTab === 'resources' && (
-          <ResourcesView resources={is.resources} />
+          <Card><CardBody>
+            {target.resourceLookupIncomplete && <Alert variant="warning" isInline title="Resource inventory is incomplete. Check your access to ImageSets and ConfigMaps." />}
+            <Title headingLevel="h3">Target-wide resources for {target.name}</Title>
+            {targetResources.length ? <ResourcesView resources={targetResources} /> :
+              !target.resourceLookupIncomplete && <p>Waiting for target-wide resources.</p>}
+            <Title headingLevel="h3">Catalog resources for {is.name}</Title>
+            {is.resources.length > 0 && <ResourcesView resources={is.resources} />}
+            {!target.resourceLookupIncomplete && (configuredCatalogs.length === 0 ? <p>No operator catalogs configured.</p> :
+              configuredCatalogs.filter((slug) => !is.resources.some((link) => link.catalogSlug === slug))
+                .map((slug) => <p key={slug}>Waiting for catalog manifests for {slug}.</p>))}
+          </CardBody></Card>
         )}
 
         {activeTab === 'catalogs' && (
@@ -726,7 +992,9 @@ export const ImageSetDetail: React.FC = () => {
               <p>
                 Charts are downloaded, rendered, and scanned for container image
                 references (default paths plus any custom <code className="mirror-mono">imagePaths</code>).
-                Leave chart version empty to resolve the latest.
+                Enter one Kubernetes JSONPath per line, for example <code>{'{.spec.workers[*].image}'}</code>.
+                Clear the list to use only the default container and init-container paths.
+                Local charts are currently unsupported. Leave chart version empty to resolve the latest.
               </p>
               {helmError && (
                 <Alert variant="danger" title="Failed to load or save Helm repositories" isInline style={{ marginBottom: 16 }}>
@@ -767,7 +1035,7 @@ export const ImageSetDetail: React.FC = () => {
 
                         <Table aria-label={`Charts for ${repo.name}`} variant="compact">
                           <Thead>
-                            <Tr><Th>Chart name</Th><Th>Version</Th><Th screenReaderText="Actions" /></Tr>
+                            <Tr><Th>Chart name</Th><Th>Version</Th><Th>Additional image paths</Th><Th screenReaderText="Actions" /></Tr>
                           </Thead>
                           <Tbody>
                             {repo.charts.map((chart, chartIdx) => (
@@ -776,7 +1044,7 @@ export const ImageSetDetail: React.FC = () => {
                                   <TextInput
                                     aria-label="Chart name"
                                     value={chart.name}
-                                    onChange={(_e, v) => updateHelmChart(repoIdx, chartIdx, 'name', v)}
+                                    onChange={(_e, v) => updateHelmChart(repoIdx, chartIdx, { name: v })}
                                   />
                                 </Td>
                                 <Td dataLabel="Version">
@@ -784,7 +1052,19 @@ export const ImageSetDetail: React.FC = () => {
                                     aria-label="Chart version"
                                     placeholder="latest"
                                     value={chart.version ?? ''}
-                                    onChange={(_e, v) => updateHelmChart(repoIdx, chartIdx, 'version', v)}
+                                    onChange={(_e, v) => updateHelmChart(repoIdx, chartIdx, { version: v })}
+                                  />
+                                </Td>
+                                <Td dataLabel="Additional image paths">
+                                  <TextArea
+                                    aria-label={`Additional image paths for ${chart.name || 'chart'}`}
+                                    placeholder="{.spec.workers[*].image}"
+                                    rows={2}
+                                    resizeOrientation="vertical"
+                                    value={(chart.imagePaths ?? []).join('\n')}
+                                    onChange={(_e, value) => updateHelmChart(repoIdx, chartIdx, {
+                                      imagePaths: value ? value.split('\n') : undefined,
+                                    })}
                                   />
                                 </Td>
                                 <Td dataLabel="Actions">
@@ -795,7 +1075,7 @@ export const ImageSetDetail: React.FC = () => {
                               </Tr>
                             ))}
                             {repo.charts.length === 0 && (
-                              <Tr><Td colSpan={3}>No charts added yet.</Td></Tr>
+                              <Tr><Td colSpan={4}>No charts added yet.</Td></Tr>
                             )}
                           </Tbody>
                         </Table>
