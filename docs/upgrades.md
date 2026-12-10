@@ -15,6 +15,10 @@
 Releases are published as OLM bundles in the `brtrm-dev-catalog` catalog; the CSVs form
 a linear upgrade graph, so OLM steps through intermediate versions automatically.
 
+> Installed in a global OperatorGroup such as `openshift-operators`? Follow the
+> [migration](#migrating-an-existing-global-allnamespaces-olm-installation) first; OLM
+> cannot upgrade that installation.
+
 1. **Before**: note the current version and make sure nothing is mid-flight that you
    would mind repeating.
    ```bash
@@ -48,6 +52,9 @@ git fetch && git checkout <new tag>
 make install                                                     # CRDs
 make deploy IMG=ghcr.io/mariusbertram/oc-mirror-operator-controller:<new tag>
 ```
+
+Before upgrading from v0.1.14 or earlier, delete the old RoleBinding and ClusterRole once,
+see [Manifest-based upgrades](#manifest-based-upgrades-make-deploy--oc-mirror-operatoryaml).
 
 `make deploy` sets `MANAGER_IMAGE`, `WORKER_IMAGE` and `PLUGIN_IMAGE` to the matching
 tags.
