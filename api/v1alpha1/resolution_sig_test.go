@@ -248,3 +248,25 @@ func TestReleaseChannelSignature(t *testing.T) {
 		t.Errorf("Expected different signature for different ReleaseChannel properties")
 	}
 }
+
+func TestReleaseBridgeSignature(t *testing.T) {
+	ch422 := ReleaseChannel{Name: "stable-4.22", MinVersion: "4.22.0", MaxVersion: "4.22.5"}
+	ch50 := ReleaseChannel{Name: "stable-5.0", MaxVersion: "5.0.0"}
+
+	s1 := ReleaseBridgeSignature([]ReleaseChannel{ch422, ch50}, []string{"amd64", "arm64"}, false)
+	s2 := ReleaseBridgeSignature([]ReleaseChannel{ch50, ch422}, []string{"arm64", "amd64"}, false)
+	if s1 != s2 {
+		t.Errorf("expected order-independent bridge signature, got %s != %s", s1, s2)
+	}
+
+	ch50Changed := ReleaseChannel{Name: "stable-5.0", MaxVersion: "5.0.1"}
+	s3 := ReleaseBridgeSignature([]ReleaseChannel{ch422, ch50Changed}, []string{"amd64", "arm64"}, false)
+	if s1 == s3 {
+		t.Error("expected different bridge signature when a channel bound changes")
+	}
+
+	s4 := ReleaseBridgeSignature([]ReleaseChannel{ch422, ch50}, []string{"amd64", "arm64"}, true)
+	if s1 == s4 {
+		t.Error("expected different bridge signature when kubeVirt changes")
+	}
+}

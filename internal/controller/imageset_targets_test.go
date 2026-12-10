@@ -131,6 +131,19 @@ func TestSummarizeTargets(t *testing.T) {
 	if is.Status.LastSuccessfulPollTime != nil {
 		t.Errorf("LastSuccessfulPollTime = %v, want nil while a target has not polled", is.Status.LastSuccessfulPollTime)
 	}
+
+	// UpgradePathReady=False (NoUpgradePath) on any target is promoted to top-level status.
+	is.Status.Targets[0].Conditions = append(is.Status.Targets[0].Conditions, metav1.Condition{
+		Type:    conditionTypeUpgradePathReady,
+		Status:  metav1.ConditionFalse,
+		Reason:  "NoUpgradePath",
+		Message: "NoUpgradePath: no unconditional path from 4.22.0 to 5.0.0",
+	})
+	summarizeTargets(is)
+	up := apimeta.FindStatusCondition(is.Status.Conditions, conditionTypeUpgradePathReady)
+	if up == nil || up.Status != metav1.ConditionFalse || up.Reason != "NoUpgradePath" {
+		t.Errorf("UpgradePathReady = %+v, want False/NoUpgradePath", up)
+	}
 }
 
 func newTargetsFakeClient(t *testing.T, funcs interceptor.Funcs, objs ...client.Object) client.Client {

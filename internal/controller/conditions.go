@@ -4,7 +4,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-const conditionTypeReady = "Ready"
+const (
+	conditionTypeReady            = "Ready"
+	conditionTypeUpgradePathReady = "UpgradePathReady"
+)
 
 // setCondition merges a new condition into the slice keyed by Type. It updates
 // Status, Reason, and Message in place, bumping LastTransitionTime only when

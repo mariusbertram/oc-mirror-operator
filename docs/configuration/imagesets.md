@@ -74,7 +74,56 @@ spec:
 Use `shortestPath: true` to prepare an upgrade from a known starting version: it mirrors
 the intermediate releases the cluster will actually step through and nothing else.
 
-Several channels can be listed; each is resolved independently.
+Several channels can be listed; each is resolved independently, with one exception for
+explicit cross-major upgrades described below.
+
+### Cross-major upgrades (4.x to 5.x)
+
+When an `ImageSet` (or `MirrorExport`) lists OCP channels that span major versions — for
+example a `4.22` channel alongside a `5.0` channel — the operator resolves the shortest
+supported **unconditional** upgrade path per configured architecture from the lowest
+selected release to the highest selected release:
+
+```yaml
+spec:
+  mirror:
+    platform:
+      architectures: [amd64, arm64]
+      channels:
+        - name: stable-4.22
+          minVersion: "4.22.0"
+          maxVersion: "4.22.5"
+        - name: stable-5.0
+          minVersion: "5.0.0"
+          maxVersion: "5.0.2"
+```
+
+- **Bridge discovery per architecture**: For each architecture independently, the resolver
+  searches the target channel's Cincinnati graph first, then the merged target and source
+  graphs (and any configured channels tied on the same start or target version). Any
+  required intermediate patch releases missing from the individual channel selections (for
+  example `4.22.7` on `amd64` or `4.22.8` on `arm64`) are added once along with their
+  component images.
+- **Unconditional GA edges only**: Conditional update edges are never followed, and
+  pre-release versions (such as `5.0.0-rc.1`) are skipped when both the start and target
+  releases are generally available.
+- **Signature verification & cache invalidation**: Discovered bridge releases go through
+  the same GPG signature verification pipeline as normal channel releases (skipping
+  verification only when both participating channels set `skipSignatureVerification: true`).
+  In live mirroring, the resolved bridge plan is cached separately and automatically
+  invalidated on poll or recollect whenever upstream Cincinnati graphs change the required
+  bridge path.
+- **Visible `NoUpgradePath` warning**: If no qualifying unconditional path connects the
+  selected major versions for an architecture, the individually selected releases are still
+  mirrored, and a visible `NoUpgradePath` warning is reported rather than claiming the
+  mirror is upgrade-ready:
+  - **Live mirroring (`ImageSet`)**: Sets `UpgradePathReady=False` (`reason: NoUpgradePath`)
+    and `Ready` reason `CollectedWithWarnings` with the warning message (also logged by the
+    manager).
+  - **Offline export (`MirrorExport`)**: Records the warning in `manifest.json` under
+    `warnings`, logs it in the export Job, and sets `UpgradePathReady=False`
+    (`reason: NoUpgradePath`) and `Ready` reason `RenderedWithWarnings` on the
+    `MirrorExport`.
 
 ### Architectures
 

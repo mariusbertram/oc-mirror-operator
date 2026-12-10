@@ -153,12 +153,25 @@ func (r *ReleaseResolver) FetchGraph(ctx context.Context, channel string, arch [
 	return &graph, nil
 }
 
-// ResolveReleaseNodes resolves the Cincinnati upgrade graph for the given
-// channel and version constraints, returning the matching Nodes (both Image
-// and Version fields populated). This allows callers to use the version string
-// for destination tagging, avoiding the tag-collision bug that occurs when
-// multiple versions are resolved but only a single effectiveMaxVersion is
-// available.
+// ResolveReleaseNodesWithGraph fetches the Cincinnati upgrade graph for the
+// given channel and architecture, applies the version constraints via
+// SelectReleaseNodes, and returns both the matched nodes and the fetched graph
+// so callers performing cross-channel resolution can reuse the graph without a
+// second HTTP request.
+func (r *ReleaseResolver) ResolveReleaseNodesWithGraph(ctx context.Context, channel, minVersion, maxVersion string, arch []string, full, shortestPath bool, platformType string) ([]Node, *Graph, error) {
+	graph, err := r.FetchGraph(ctx, channel, arch, platformType)
+	if err != nil {
+		return nil, nil, err
+	}
+	nodes, err := SelectReleaseNodes(graph, channel, minVersion, maxVersion, full, shortestPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	return nodes, graph, nil
+}
+
+// SelectReleaseNodes filters an already-fetched Cincinnati graph according to
+// the channel's version constraints.
 //
 // Resolution modes (evaluated in order):
 //   - full=true: return all nodes in the channel.
@@ -167,12 +180,10 @@ func (r *ReleaseResolver) FetchGraph(ctx context.Context, channel string, arch [
 //   - minVersion!="" && maxVersion!="": range filter [min, max] inclusive.
 //   - minVersion!="" && maxVersion="": all nodes >= minVersion.
 //   - no constraints: return only the latest (highest semver) node.
-func (r *ReleaseResolver) ResolveReleaseNodes(ctx context.Context, channel, minVersion, maxVersion string, arch []string, full, shortestPath bool, platformType string) ([]Node, error) {
-	graph, err := r.FetchGraph(ctx, channel, arch, platformType)
-	if err != nil {
-		return nil, err
+func SelectReleaseNodes(graph *Graph, channel, minVersion, maxVersion string, full, shortestPath bool) ([]Node, error) {
+	if graph == nil {
+		return nil, fmt.Errorf("empty graph for channel %s", channel)
 	}
-
 	if full {
 		nodes := make([]Node, len(graph.Nodes))
 		copy(nodes, graph.Nodes)
@@ -192,7 +203,7 @@ func (r *ReleaseResolver) ResolveReleaseNodes(ctx context.Context, channel, minV
 	// both minVersion and maxVersion set
 	if minVersion != "" && maxVersion != "" {
 		if shortestPath {
-			return r.shortestPathNodes(graph, minVersion, maxVersion)
+			return shortestPathNodes(graph, minVersion, maxVersion)
 		}
 		minSV, err := semver.ParseTolerant(minVersion)
 		if err != nil {
@@ -241,6 +252,17 @@ func (r *ReleaseResolver) ResolveReleaseNodes(ctx context.Context, channel, minV
 	}
 	oclog.Printf("No version constraint specified for channel %s, defaulting to latest: %s\n", channel, latest.Version)
 	return []Node{*latest}, nil
+}
+
+// ResolveReleaseNodes resolves the Cincinnati upgrade graph for the given
+// channel and version constraints, returning the matching Nodes (both Image
+// and Version fields populated). This allows callers to use the version string
+// for destination tagging, avoiding the tag-collision bug that occurs when
+// multiple versions are resolved but only a single effectiveMaxVersion is
+// available.
+func (r *ReleaseResolver) ResolveReleaseNodes(ctx context.Context, channel, minVersion, maxVersion string, arch []string, full, shortestPath bool, platformType string) ([]Node, error) {
+	nodes, _, err := r.ResolveReleaseNodesWithGraph(ctx, channel, minVersion, maxVersion, arch, full, shortestPath, platformType)
+	return nodes, err
 }
 
 // ResolveRelease resolves the Cincinnati graph and returns the payload image
@@ -628,6 +650,10 @@ func collectKubeVirtRefs(stream coreOSStream, wantArches map[string]bool) []stri
 	return refs
 }
 func (r *ReleaseResolver) shortestPathNodes(graph *Graph, fromVersion, toVersion string) ([]Node, error) {
+	return shortestPathNodes(graph, fromVersion, toVersion)
+}
+
+func shortestPathNodes(graph *Graph, fromVersion, toVersion string) ([]Node, error) {
 	versionIdx := make(map[string]int, len(graph.Nodes))
 	for i, node := range graph.Nodes {
 		versionIdx[node.Version] = i
