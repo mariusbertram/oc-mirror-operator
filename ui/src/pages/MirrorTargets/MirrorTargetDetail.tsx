@@ -503,23 +503,48 @@ const emptyMirrorTargetSpec: MirrorTargetSpecWire = { registry: '', insecure: fa
 
 const SettingsTab: React.FC<{ target: TargetDetail }> = ({ target }) => {
   const [spec, setSpec] = useState<MirrorTargetSpecWire>(emptyMirrorTargetSpec);
+  const [scannerMode, setScannerMode] = useState('disabled');
+  const [scannerVersion, setScannerVersion] = useState('');
+  const [scannerVersions, setScannerVersions] = useState('');
+  const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    let active = true;
     setLoading(true);
+    setLoaded(false);
+    setError(null);
     getMirrorTargetSpec(target.namespace, target.name)
-      .then(setSpec)
-      .catch((e: Error) => setError(e.message))
-      .finally(() => setLoading(false));
+      .then((value) => {
+        if (!active) return;
+        setSpec(value);
+        const db = value.acsScannerDB;
+        setScannerMode(!db ? 'disabled' : db.version || db.versions?.length ? 'v4' : 'legacy');
+        setScannerVersion(db?.version ?? '');
+        setScannerVersions((db?.versions ?? []).join('\n'));
+        setLoaded(true);
+      })
+      .catch((e: Error) => { if (active) setError(e.message); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
   }, [target.namespace, target.name]);
 
+  const versions = scannerVersions.split('\n').map((v) => v.trim()).filter(Boolean);
+  const primary = scannerVersion.trim();
+  const effective = Array.from(new Set([primary, ...versions].filter(Boolean)));
+  const invalid = scannerMode === 'v4' && (effective.length === 0 || versions.length > 10 ||
+    versions.length !== new Set(versions).size || effective.some((v) => v.length > 128 ||
+      !/^[0-9]+\.[0-9]+(\.[0-9]+)?(-[A-Za-z0-9_.-]+)?$/.test(v)));
   const save = async () => {
     setSaving(true);
     setError(null);
     try {
-      await patchMirrorTargetSpec(target.namespace, target.name, spec);
+      const scanner = scannerMode === 'disabled' ? null : scannerMode === 'legacy' ? {} : {
+        ...(primary && { version: primary }), ...(versions.length > 0 && { versions }),
+      };
+      await patchMirrorTargetSpec(target.namespace, target.name, { ...spec, acsScannerDB: scanner });
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -621,13 +646,35 @@ const SettingsTab: React.FC<{ target: TargetDetail }> = ({ target }) => {
               />
             </DescriptionListDescription>
           </DescriptionListGroup>
+          <DescriptionListGroup>
+            <DescriptionListTerm>RHACS Scanner database</DescriptionListTerm>
+            <DescriptionListDescription>
+              <select aria-label="RHACS Scanner database" value={scannerMode} onChange={(e) => setScannerMode(e.target.value)}>
+                <option value="disabled">Disabled</option><option value="legacy">Legacy StackRox Scanner</option>
+                <option value="v4">Scanner V4</option>
+              </select>
+              {scannerMode === 'v4' && <div>
+                <label>Primary version <TextInput aria-label="Primary scanner version" placeholder="4.11.0"
+                  value={scannerVersion} onChange={(_e, v) => setScannerVersion(v)} /></label>
+                <label>Additional versions (one per line, up to 10)
+                  <textarea aria-label="Additional scanner versions" value={scannerVersions} onChange={(e) => setScannerVersions(e.target.value)} />
+                </label>
+                {invalid && <p role="alert">Enter a supported version, such as 4.11.0. Use distinct entries in the additional list.</p>}
+              </div>}
+              {scannerMode !== 'disabled' && <ul>{(scannerMode === 'legacy' ? ['latest'] : effective).map((tag) =>
+                <li key={tag}><code>{spec.registry}/rhacs/scanner-db:{tag}</code></li>)}</ul>}
+              {spec.acsScannerDB && <p>Refresh outcomes are in the publisher pod logs.
+                {' '}<a href={`/k8s/ns/${encodeURIComponent(target.namespace)}/deployments/${encodeURIComponent(target.name)}-acs-scanner-db`}>Open publisher deployment</a>
+              </p>}
+            </DescriptionListDescription>
+          </DescriptionListGroup>
         </DescriptionList>
 
         <Button
           variant="primary"
           style={{ marginTop: 16 }}
           onClick={save}
-          isDisabled={saving || !spec.registry.trim()}
+          isDisabled={!loaded || saving || invalid || !spec.registry.trim()}
           isLoading={saving}
         >
           Save
