@@ -81,6 +81,7 @@ type MirrorTargetReconciler struct {
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes,verbs=get;list;watch;create;update;patch;delete,namespace=system
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;update;patch;delete,namespace=system
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete,namespace=system
+// +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch,namespace=system
 // persistentvolumeclaims: the operator must hold PVC verbs itself so that it
 // can grant them to the coordinator Role (Kubernetes RBAC anti-escalation).
 // Worker pods use generic ephemeral volumes which require PVC create on behalf
