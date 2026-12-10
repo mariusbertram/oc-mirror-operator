@@ -140,7 +140,7 @@ What to mirror. Bound to a target only through `MirrorTarget.spec.imageSets`. Se
 | `operators` | [][Operator](#operator) | OLM catalogs. |
 | `additionalImages` | [][AdditionalImage](#additionalimage) | Individual images. |
 | `helm` | [Helm](#helm) | Helm chart images. |
-| `blockedImages` | []`{name}` | Images to exclude from every other section. `name` is a repository path without registry, optionally with `:tag` or `@digest`. |
+| `blockedImages` | []`{name, matchMode?}` | `Regex` matches the full source reference using RE2. With the default `Literal` mode, images to exclude from every other section. `name` is a repository path without registry, optionally with `:tag` or `@digest`. |
 | `requireSignedImages` | bool | Require a cosign signature at every mirrored destination (presence check during the drift sweep; failing images become `Failed`). |
 | `architectures` | []string | Copy only these CPU architectures (`amd64`, `arm64`, `ppc64le`, `s390x`, `arm`, `386`, `riscv64`) of every manifest list; the list itself is pushed unchanged (digest preserved, sparse at the destination). Empty: all. Changing it later backfills mirrored images, and prunes them with `cleanup-policy: Delete`. See [Limiting architectures](../configuration/imagesets.md#limiting-architectures). |
 | `skipMissingArchitectures` | bool | Leave out manifest-list entries whose image does not exist at the source instead of failing the copy; same sparse-list behavior as `architectures`. |
@@ -177,6 +177,8 @@ What to mirror. Bound to a target only through `MirrorTarget.spec.imageSets`. Se
 | `skipDependencies` | bool | Do not follow `olm.package.required` / `olm.gvk.required` / companion packages. |
 | `targetCatalog` | string | Path under the target registry for the filtered catalog image (default: the full source reference). |
 | `targetTag` | string | Tag of the filtered catalog image (default: the source tag). |
+| `catalogSource.pollIntervalMinutes` | integer ≥ 1 | OLM Classic registry poll interval in minutes. Defaults to 10. |
+| `catalogSource.securityContextConfig` | `legacy` or `restricted` | Security context mode of the generated CatalogSource's gRPC pod. Omit to use OLM's default. |
 | `signatureVerification.publicKeySecretRef` | `{name, key}` | Secret key holding a PEM cosign public key; the catalog must verify against it before every resolution. |
 
 #### IncludePackage

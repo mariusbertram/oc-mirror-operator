@@ -593,12 +593,17 @@ var _ = Describe("Manager Coverage", func() {
 	// ─── filterBlockedImages ──────────────────────────────────────────
 
 	Context("filterBlockedImages", func() {
+		matcherFor := func(rules []mirrorv1alpha1.BlockedImage) func(string) bool {
+			match, err := mirror.CompileBlockedImages(rules)
+			Expect(err).NotTo(HaveOccurred())
+			return match
+		}
 		It("removes entries whose Source matches a blocked name", func() {
 			state := imagestate.ImageState{
 				"d1": &imagestate.ImageEntry{Source: "quay.io/foo/blocked:v1", State: "Mirrored"},
 				"d2": &imagestate.ImageEntry{Source: "quay.io/foo/keep:v1", State: "Pending"},
 			}
-			filterBlockedImages(state, []mirrorv1alpha1.BlockedImage{{Name: "foo/blocked"}})
+			filterBlockedImages(state, matcherFor([]mirrorv1alpha1.BlockedImage{{Name: "foo/blocked"}}))
 			Expect(state).To(HaveKey("d2"))
 			Expect(state).NotTo(HaveKey("d1"))
 		})
@@ -613,7 +618,7 @@ var _ = Describe("Manager Coverage", func() {
 
 		It("skips nil entries", func() {
 			state := imagestate.ImageState{"d1": nil}
-			Expect(func() { filterBlockedImages(state, []mirrorv1alpha1.BlockedImage{{Name: "x"}}) }).NotTo(Panic())
+			Expect(func() { filterBlockedImages(state, matcherFor([]mirrorv1alpha1.BlockedImage{{Name: "x"}})) }).NotTo(Panic())
 		})
 
 		It("narrows to a single digest when the blocked name specifies one", func() {
@@ -621,7 +626,7 @@ var _ = Describe("Manager Coverage", func() {
 				"d1": &imagestate.ImageEntry{Source: "nvcr.io/nvidia/driver@sha256:aaa", State: "Failed"},
 				"d2": &imagestate.ImageEntry{Source: "nvcr.io/nvidia/driver@sha256:bbb", State: "Pending"},
 			}
-			filterBlockedImages(state, []mirrorv1alpha1.BlockedImage{{Name: "nvidia/driver@sha256:aaa"}})
+			filterBlockedImages(state, matcherFor([]mirrorv1alpha1.BlockedImage{{Name: "nvidia/driver@sha256:aaa"}}))
 			Expect(state).NotTo(HaveKey("d1"))
 			Expect(state).To(HaveKey("d2"))
 		})
@@ -631,7 +636,7 @@ var _ = Describe("Manager Coverage", func() {
 				"d1": &imagestate.ImageEntry{Source: "quay.io/foo/bar:v1", State: "Failed"},
 				"d2": &imagestate.ImageEntry{Source: "quay.io/foo/bar:v2", State: "Pending"},
 			}
-			filterBlockedImages(state, []mirrorv1alpha1.BlockedImage{{Name: "foo/bar:v1"}})
+			filterBlockedImages(state, matcherFor([]mirrorv1alpha1.BlockedImage{{Name: "foo/bar:v1"}}))
 			Expect(state).NotTo(HaveKey("d1"))
 			Expect(state).To(HaveKey("d2"))
 		})

@@ -7,18 +7,21 @@ import {
   Card,
   CardBody,
   CardTitle,
+  Checkbox,
   DescriptionList,
   DescriptionListDescription,
   DescriptionListGroup,
   DescriptionListTerm,
   Flex,
   FlexItem,
+  FormGroup,
   Label,
   Spinner,
   Switch,
   Tab,
   Tabs,
   TabTitleText,
+  TextArea,
   TextInput,
   Title,
 } from '@patternfly/react-core';
@@ -43,6 +46,7 @@ import {
 } from '../../api/client';
 import type {
   AdditionalImageEntry,
+  HelmChart,
   HelmRepository,
   OperatorEntry,
   TargetDetail,
@@ -53,6 +57,7 @@ import type {
 import { StatusPill, computeStatus } from '../../components/StatusPill';
 import { ProgressBar } from '../../components/ProgressBar';
 import { ResourcesView } from '../../components/ResourcesView';
+import { OCI_ARCHITECTURES } from '../../constants/architectures';
 import '../../components/plugin-styles.css';
 import { PageSection } from '../../components/ThemePageSection';
 
@@ -90,6 +95,8 @@ export const ImageSetDetail: React.FC = () => {
   const [helmDirty, setHelmDirty] = useState(false);
   const [helmError, setHelmError] = useState<string | null>(null);
 
+  const [regexPatterns, setRegexPatterns] = useState<string[]>([]);
+  const [rulesLoaded, setRulesLoaded] = useState(false);
   const [blockedImages, setBlockedImages] = useState<string[]>([]);
   const [blockedLoading, setBlockedLoading] = useState(true);
   const [blockedSaving, setBlockedSaving] = useState(false);
@@ -109,6 +116,13 @@ export const ImageSetDetail: React.FC = () => {
   const [operatorsDirty, setOperatorsDirty] = useState(false);
   const [operatorsError, setOperatorsError] = useState<string | null>(null);
 
+  const [architectures, setArchitectures] = useState<string[]>([]);
+  const [savedArchitectures, setSavedArchitectures] = useState<string[]>([]);
+  const [skipMissing, setSkipMissing] = useState(false);
+  const [savedSkipMissing, setSavedSkipMissing] = useState(false);
+  const [archSaving, setArchSaving] = useState(false);
+  const [archError, setArchError] = useState<string | null>(null);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [requireSignedImages, setRequireSignedImages] = useState(false);
   const [settingsLoading, setSettingsLoading] = useState(true);
   const [settingsSaving, setSettingsSaving] = useState(false);
@@ -222,11 +236,11 @@ export const ImageSetDetail: React.FC = () => {
     setHelmDirty(true);
   };
 
-  const updateHelmChart = (repoIdx: number, chartIdx: number, field: 'name' | 'version', value: string) => {
+  const updateHelmChart = (repoIdx: number, chartIdx: number, changes: Partial<HelmChart>) => {
     setHelmRepos((prev) =>
       prev.map((r, i) =>
         i === repoIdx
-          ? { ...r, charts: r.charts.map((c, ci) => (ci === chartIdx ? { ...c, [field]: value } : c)) }
+          ? { ...r, charts: r.charts.map((c, ci) => (ci === chartIdx ? { ...c, ...changes } : c)) }
           : r,
       ),
     );
@@ -238,7 +252,15 @@ export const ImageSetDetail: React.FC = () => {
     setHelmSaving(true);
     setHelmError(null);
     try {
-      await patchHelmRepositories(target.namespace, imageSetName, helmRepos);
+      const repositories = helmRepos.map((repo) => ({
+        ...repo,
+        charts: repo.charts.map((chart) => {
+          if (!chart.imagePaths) return chart;
+          return { ...chart, imagePaths: chart.imagePaths.map((path) => path.trim()).filter(Boolean) };
+        }),
+      }));
+      await patchHelmRepositories(target.namespace, imageSetName, repositories);
+      setHelmRepos(repositories);
       setHelmDirty(false);
     } catch (e: unknown) {
       setHelmError(e instanceof Error ? e.message : String(e));
@@ -250,9 +272,12 @@ export const ImageSetDetail: React.FC = () => {
   useEffect(() => {
     if (!target?.namespace || !imageSetName) return;
     setBlockedLoading(true);
+    setRulesLoaded(false);
     getBlockedImages(target.namespace, imageSetName)
       .then((spec) => {
         setBlockedImages(spec.blockedImages ?? []);
+        setRegexPatterns(spec.regexPatterns ?? []);
+        setRulesLoaded(true);
         setBlockedDirty(false);
       })
       .catch((e: Error) => setBlockedError(e.message))
@@ -277,7 +302,7 @@ export const ImageSetDetail: React.FC = () => {
     setBlockedSaving(true);
     setBlockedError(null);
     try {
-      await patchBlockedImages(target.namespace, imageSetName, blockedImages);
+      await patchBlockedImages(target.namespace, imageSetName, blockedImages, regexPatterns.map((line) => line.trim()).filter(Boolean));
       setBlockedDirty(false);
     } catch (e: unknown) {
       setBlockedError(e instanceof Error ? e.message : String(e));
@@ -380,12 +405,70 @@ export const ImageSetDetail: React.FC = () => {
 
   useEffect(() => {
     if (!target?.namespace || !imageSetName) return;
+    let active = true;
+    setSettingsLoaded(false);
     setSettingsLoading(true);
+    setArchError(null);
+    setSettingsError(null);
     getImageSetSettings(target.namespace, imageSetName)
-      .then((s) => setRequireSignedImages(s.requireSignedImages))
-      .catch((e: Error) => setSettingsError(e.message))
-      .finally(() => setSettingsLoading(false));
+      .then((s) => {
+        if (!active) return;
+        const loadedArchs = s.architectures ?? [];
+        const loadedSkip = s.skipMissingArchitectures ?? false;
+        setRequireSignedImages(s.requireSignedImages);
+        setArchitectures(loadedArchs);
+        setSavedArchitectures(loadedArchs);
+        setSkipMissing(loadedSkip);
+        setSavedSkipMissing(loadedSkip);
+        setSettingsLoaded(true);
+      })
+      .catch((e: Error) => { if (active) setSettingsError(e.message); })
+      .finally(() => { if (active) setSettingsLoading(false); });
+    return () => { active = false; };
   }, [target?.namespace, imageSetName]);
+
+  const archDirty =
+    skipMissing !== savedSkipMissing ||
+    architectures.length !== savedArchitectures.length ||
+    architectures.some((a) => !savedArchitectures.includes(a));
+
+  const ociArchitectureOptions = [
+    ...OCI_ARCHITECTURES,
+    ...architectures.filter((a) => !(OCI_ARCHITECTURES as readonly string[]).includes(a)),
+  ];
+
+  const toggleArchitecture = (arch: string, checked: boolean) => {
+    setArchitectures((prev) =>
+      checked
+        ? (prev.includes(arch) ? prev : [...prev, arch])
+        : prev.filter((a) => a !== arch),
+    );
+    setArchError(null);
+  };
+
+  const resetArchitectures = () => {
+    setArchitectures(savedArchitectures);
+    setSkipMissing(savedSkipMissing);
+    setArchError(null);
+  };
+
+  const saveArchitectures = async () => {
+    if (!target?.namespace || !imageSetName || !settingsLoaded) return;
+    setArchSaving(true);
+    setArchError(null);
+    try {
+      await patchImageSetSettings(target.namespace, imageSetName, {
+        architectures,
+        skipMissingArchitectures: skipMissing,
+      });
+      setSavedArchitectures(architectures);
+      setSavedSkipMissing(skipMissing);
+    } catch (e: unknown) {
+      setArchError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setArchSaving(false);
+    }
+  };
 
   const toggleRequireSignedImages = async (checked: boolean) => {
     if (!target?.namespace || !imageSetName) return;
@@ -462,6 +545,8 @@ export const ImageSetDetail: React.FC = () => {
       </Flex>
     );
   };
+  const targetResources = target.resources.filter((r) => r.type === 'yaml' && !r.catalogSlug);
+  const configuredCatalogs = is.configuredCatalogs ?? is.catalogs;
   const targetCatalogs = target.catalogs;
   const imageSetCatalogs = targetCatalogs.filter((c) => is.catalogs.includes(c.slug));
 
@@ -548,16 +633,14 @@ export const ImageSetDetail: React.FC = () => {
           style={{ borderBottom: '1px solid var(--pf-v6-global--BorderColor--100)', paddingLeft: 24 }}
         >
           <Tab eventKey="overview" title={<TabTitleText>Overview</TabTitleText>} />
-          {is.resources.length > 0 && (
-            <Tab eventKey="resources" title={<TabTitleText>Resources ({is.resources.length})</TabTitleText>} />
-          )}
+          <Tab eventKey="resources" title={<TabTitleText>Resources</TabTitleText>} />
           {imageSetCatalogs.length > 0 && (
             <Tab eventKey="catalogs" title={<TabTitleText>Catalogs</TabTitleText>} />
           )}
           <Tab eventKey="operators" title={<TabTitleText>Operators{operators.length > 0 ? ` (${operators.length})` : ''}</TabTitleText>} />
           <Tab eventKey="helm" title={<TabTitleText>Helm{helmRepos.length > 0 ? ` (${helmRepos.length})` : ''}</TabTitleText>} />
           <Tab eventKey="additional" title={<TabTitleText>Additional Images{additionalImages.length > 0 ? ` (${additionalImages.length})` : ''}</TabTitleText>} />
-          <Tab eventKey="blocked" title={<TabTitleText>Blocked Images{blockedImages.length > 0 ? ` (${blockedImages.length})` : ''}</TabTitleText>} />
+          <Tab eventKey="blocked" title={<TabTitleText>Blocked Images{blockedImages.length + regexPatterns.filter(Boolean).length > 0 ? ` (${blockedImages.length + regexPatterns.filter(Boolean).length})` : ''}</TabTitleText>} />
         </Tabs>
       </PageSection>
 
@@ -642,7 +725,85 @@ export const ImageSetDetail: React.FC = () => {
                   </DescriptionListGroup>
                   <DescriptionListGroup>
                     <DescriptionListTerm>Resources</DescriptionListTerm>
-                    <DescriptionListDescription>{is.resources.length} available</DescriptionListDescription>
+                    <DescriptionListDescription>{targetResources.length} target-wide, {is.resources.length} catalog manifests</DescriptionListDescription>
+                  </DescriptionListGroup>
+                  <DescriptionListGroup>
+                    <DescriptionListTerm>OCI image architectures</DescriptionListTerm>
+                    <DescriptionListDescription>
+                      {settingsLoading ? (
+                        <Spinner size="sm" />
+                      ) : (
+                        <>
+                          <FormGroup
+                            role="group"
+                            fieldId="oci-image-architectures"
+                            hasNoPaddingTop
+                            label={architectures.length ? 'Selected manifest-list children' : 'All architectures (default)'}
+                          >
+                            <Flex gap={{ default: 'gapMd' }} flexWrap={{ default: 'wrap' }}>
+                              {ociArchitectureOptions.map((arch) => (
+                                <FlexItem key={arch}>
+                                  <Checkbox
+                                    id={`oci-arch-${arch}`}
+                                    label={arch}
+                                    isChecked={architectures.includes(arch)}
+                                    isDisabled={archSaving || !settingsLoaded}
+                                    onChange={(_e, checked) => toggleArchitecture(arch, checked)}
+                                  />
+                                </FlexItem>
+                              ))}
+                            </Flex>
+                          </FormGroup>
+                          <div style={{ marginTop: 8 }}>
+                            <Checkbox
+                              id="oci-skip-missing-architectures"
+                              label="Skip missing upstream architectures"
+                              isChecked={skipMissing}
+                              isDisabled={archSaving || !settingsLoaded}
+                              onChange={(_e, checked) => {
+                                setSkipMissing(checked);
+                                setArchError(null);
+                              }}
+                            />
+                          </div>
+                          <Flex gap={{ default: 'gapSm' }} style={{ marginTop: 8 }}>
+                            <FlexItem>
+                              <Button
+                                variant="primary"
+                                size="sm"
+                                onClick={saveArchitectures}
+                                isDisabled={!archDirty || archSaving || !settingsLoaded}
+                                isLoading={archSaving}
+                              >
+                                Save
+                              </Button>
+                            </FlexItem>
+                            {archDirty && (
+                              <FlexItem>
+                                <Button
+                                  variant="link"
+                                  size="sm"
+                                  onClick={resetArchitectures}
+                                  isDisabled={archSaving}
+                                >
+                                  Reset
+                                </Button>
+                              </FlexItem>
+                            )}
+                          </Flex>
+                          {archError && (
+                            <Alert variant="danger" title="Failed to save" isInline isPlain style={{ marginTop: 8 }}>
+                              {archError}
+                            </Alert>
+                          )}
+                        </>
+                      )}
+                      <p style={{ marginTop: 8 }}>
+                        An empty selection copies all architectures. The manifest digest stays unchanged.
+                        Pulls for omitted architectures can fail. The Delete cleanup policy removes deselected children.
+                        These settings apply to live copies only. Select release payload architectures in the release editor.
+                      </p>
+                    </DescriptionListDescription>
                   </DescriptionListGroup>
                   <DescriptionListGroup>
                     <DescriptionListTerm>Require signed images</DescriptionListTerm>
@@ -653,7 +814,7 @@ export const ImageSetDetail: React.FC = () => {
                         <Switch
                           aria-label="Require signed images"
                           isChecked={requireSignedImages}
-                          isDisabled={settingsSaving}
+                          isDisabled={settingsSaving || !settingsLoaded}
                           onChange={(_e, checked) => toggleRequireSignedImages(checked)}
                         />
                       )}
@@ -671,7 +832,17 @@ export const ImageSetDetail: React.FC = () => {
         )}
 
         {activeTab === 'resources' && (
-          <ResourcesView resources={is.resources} />
+          <Card><CardBody>
+            {target.resourceLookupIncomplete && <Alert variant="warning" isInline title="Resource inventory is incomplete. Check your access to ImageSets and ConfigMaps." />}
+            <Title headingLevel="h3">Target-wide resources for {target.name}</Title>
+            {targetResources.length ? <ResourcesView resources={targetResources} /> :
+              !target.resourceLookupIncomplete && <p>Waiting for target-wide resources.</p>}
+            <Title headingLevel="h3">Catalog resources for {is.name}</Title>
+            {is.resources.length > 0 && <ResourcesView resources={is.resources} />}
+            {!target.resourceLookupIncomplete && (configuredCatalogs.length === 0 ? <p>No operator catalogs configured.</p> :
+              configuredCatalogs.filter((slug) => !is.resources.some((link) => link.catalogSlug === slug))
+                .map((slug) => <p key={slug}>Waiting for catalog manifests for {slug}.</p>))}
+          </CardBody></Card>
         )}
 
         {activeTab === 'catalogs' && (
@@ -743,6 +914,7 @@ export const ImageSetDetail: React.FC = () => {
                             {op.packagesConfigured && (
                               <Label isCompact color="blue" style={{ marginTop: 4 }}>packages configured</Label>
                             )}
+                            {op.catalogSourceConfigured && <Label isCompact>CatalogSource options configured</Label>}
                             {op.signatureVerificationConfigured && (
                               <Label isCompact color="purple" style={{ marginTop: 4, marginLeft: 4 }}>signature-verified</Label>
                             )}
@@ -820,7 +992,9 @@ export const ImageSetDetail: React.FC = () => {
               <p>
                 Charts are downloaded, rendered, and scanned for container image
                 references (default paths plus any custom <code className="mirror-mono">imagePaths</code>).
-                Leave chart version empty to resolve the latest.
+                Enter one Kubernetes JSONPath per line, for example <code>{'{.spec.workers[*].image}'}</code>.
+                Clear the list to use only the default container and init-container paths.
+                Local charts are currently unsupported. Leave chart version empty to resolve the latest.
               </p>
               {helmError && (
                 <Alert variant="danger" title="Failed to load or save Helm repositories" isInline style={{ marginBottom: 16 }}>
@@ -861,7 +1035,7 @@ export const ImageSetDetail: React.FC = () => {
 
                         <Table aria-label={`Charts for ${repo.name}`} variant="compact">
                           <Thead>
-                            <Tr><Th>Chart name</Th><Th>Version</Th><Th screenReaderText="Actions" /></Tr>
+                            <Tr><Th>Chart name</Th><Th>Version</Th><Th>Additional image paths</Th><Th screenReaderText="Actions" /></Tr>
                           </Thead>
                           <Tbody>
                             {repo.charts.map((chart, chartIdx) => (
@@ -870,7 +1044,7 @@ export const ImageSetDetail: React.FC = () => {
                                   <TextInput
                                     aria-label="Chart name"
                                     value={chart.name}
-                                    onChange={(_e, v) => updateHelmChart(repoIdx, chartIdx, 'name', v)}
+                                    onChange={(_e, v) => updateHelmChart(repoIdx, chartIdx, { name: v })}
                                   />
                                 </Td>
                                 <Td dataLabel="Version">
@@ -878,7 +1052,19 @@ export const ImageSetDetail: React.FC = () => {
                                     aria-label="Chart version"
                                     placeholder="latest"
                                     value={chart.version ?? ''}
-                                    onChange={(_e, v) => updateHelmChart(repoIdx, chartIdx, 'version', v)}
+                                    onChange={(_e, v) => updateHelmChart(repoIdx, chartIdx, { version: v })}
+                                  />
+                                </Td>
+                                <Td dataLabel="Additional image paths">
+                                  <TextArea
+                                    aria-label={`Additional image paths for ${chart.name || 'chart'}`}
+                                    placeholder="{.spec.workers[*].image}"
+                                    rows={2}
+                                    resizeOrientation="vertical"
+                                    value={(chart.imagePaths ?? []).join('\n')}
+                                    onChange={(_e, value) => updateHelmChart(repoIdx, chartIdx, {
+                                      imagePaths: value ? value.split('\n') : undefined,
+                                    })}
                                   />
                                 </Td>
                                 <Td dataLabel="Actions">
@@ -889,7 +1075,7 @@ export const ImageSetDetail: React.FC = () => {
                               </Tr>
                             ))}
                             {repo.charts.length === 0 && (
-                              <Tr><Td colSpan={3}>No charts added yet.</Td></Tr>
+                              <Tr><Td colSpan={4}>No charts added yet.</Td></Tr>
                             )}
                           </Tbody>
                         </Table>
@@ -1020,7 +1206,7 @@ export const ImageSetDetail: React.FC = () => {
               <p>
                 Images matching a blocked name are excluded from mirroring across all
                 content types (releases, operator catalogs, additional images).
-                Matching is done on the repository path, ignoring registry host and tag
+                Literal rules match the repository path across registries. A tag or digest narrows a literal rule
                 (e.g. <code className="mirror-mono">redhat/postgresql-operator-bundle</code>).
               </p>
               {blockedError && (
@@ -1070,11 +1256,16 @@ export const ImageSetDetail: React.FC = () => {
                     </Tbody>
                   </Table>
 
+                  <FormGroup label="Regular expressions (one per line, matched against the full source including registry)" fieldId="blocked-image-regex">
+                    <TextArea id="blocked-image-regex" aria-label="Regular expression exclusions"
+                      value={regexPatterns.join('\n')} placeholder={'^quay\\.io/org/image:old-'}
+                      onChange={(_e, value) => { setRegexPatterns(value.split('\n')); setBlockedDirty(true); }} />
+                  </FormGroup>
                   <Button
                     variant="primary"
                     style={{ marginTop: 16 }}
                     onClick={saveBlockedImages}
-                    isDisabled={!blockedDirty || blockedSaving}
+                    isDisabled={!rulesLoaded || !blockedDirty || blockedSaving}
                     isLoading={blockedSaving}
                   >
                     Save

@@ -132,7 +132,7 @@ jobs:
 
       # Keyless (OIDC) signing/attestation — no signing key to manage or leak.
       # Requires the job's id-token: write permission (granted above).
-      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Build and push component image
         id: build
@@ -256,7 +256,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Build and push versioned plugin image
         id: build-plugin
@@ -379,7 +379,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       # Keyless (OIDC) signing/attestation — no signing key to manage or leak.
-      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Build and push bundle image (multi-arch)
         id: build
@@ -496,7 +496,9 @@ jobs:
 
             ### Image Verification
 
-            All release images (manifest lists and platform manifests) are signed keyless via Sigstore Cosign:
+            All release images (manifest lists and platform manifests) are signed keyless via Sigstore Cosign.
+            Signatures and attestations use the Sigstore bundle format stored as OCI referrers,
+            so verification requires **cosign v3 or later** (cosign v2 reports "no signatures found"):
 
             ```bash
             cosign verify \

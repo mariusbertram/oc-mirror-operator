@@ -276,3 +276,12 @@ In the console, **ImageSet → Overview** shows the selected target’s conditio
 their generations and reasons, the last upstream success, outstanding triggers
 and the aggregate conditions. Both Recollect and Force Resync apply to all
 listed targets. Follow the pending/failed images link to investigate copies.
+
+### Inspecting the retry queue
+
+Open **Pending & Failed Images** to see queued copies, scheduled retries and
+permanent failures with separate per-state counts (clickable as quick filters).
+The retry time uses your local time zone. The ImageSet link opens the affected
+binding. Filter by target, ImageSet, state, image or error and share the
+resulting URL. Each page contains at most fifty rows. A warning names partitions
+that could not be loaded; their images are excluded from the counts.

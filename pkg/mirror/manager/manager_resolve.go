@@ -177,6 +177,10 @@ func (m *MirrorManager) writeCatalogPackagesCM(ctx context.Context, slug string,
 // LastSuccessfulPollTime advanced anyway, and the newly-added content would
 // not be picked up again until the next scheduled poll.
 func (m *MirrorManager) resolveImageSet(ctx context.Context, is *mirrorv1alpha1.ImageSet, mt *mirrorv1alpha1.MirrorTarget, currentState imagestate.ImageState) (newState imagestate.ImageState, stateChanged bool, hadError bool, err error) {
+	matches, err := mirror.CompileBlockedImages(is.Spec.Mirror.BlockedImages)
+	if err != nil {
+		return nil, false, true, err
+	}
 	if currentState == nil {
 		currentState = make(imagestate.ImageState)
 	}
@@ -249,7 +253,7 @@ func (m *MirrorManager) resolveImageSet(ctx context.Context, is *mirrorv1alpha1.
 	// ref during mergeResolvedIntoConsolidated and are picked up by the
 	// existing orphan-cleanup path the same way a removed/narrowed ImageSet
 	// entry would be.
-	filterBlockedImages(newState, is.Spec.Mirror.BlockedImages)
+	filterBlockedImages(newState, matches)
 
 	// Drop any annotation whose sig is no longer in spec.
 	pruneObsoleteCacheAnnotations(newAnnotations, is)
@@ -925,19 +929,13 @@ func carryOverByOriginAndSig(src, dst imagestate.ImageState, origin imagestate.I
 // filterBlockedImages deletes any state entry whose Source matches a
 // configured spec.mirror.blockedImages name. See mirror.ImageBlocked for the
 // matching rules (registry-agnostic path, with optional tag/digest narrowing).
-func filterBlockedImages(state imagestate.ImageState, blocked []mirrorv1alpha1.BlockedImage) {
-	if len(blocked) == 0 {
+func filterBlockedImages(state imagestate.ImageState, matches func(string) bool) {
+	if matches == nil {
 		return
 	}
 	for dest, entry := range state {
-		if entry == nil {
-			continue
-		}
-		for _, b := range blocked {
-			if mirror.ImageBlocked(entry.Source, b.Name) {
-				delete(state, dest)
-				break
-			}
+		if entry != nil && matches(entry.Source) {
+			delete(state, dest)
 		}
 	}
 }

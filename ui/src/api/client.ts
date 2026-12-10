@@ -6,6 +6,7 @@ import type {
   HelmRepository,
   ImageFailuresResponse,
   ImageSetHealth,
+  ImageQueuePage,
   ImageSetSettings,
   ImageSetInventoryRow,
   MirrorTargetSpecWire,
@@ -187,8 +188,8 @@ export const patchHelmRepositories = (namespace: string, imageSetName: string, r
 export const getBlockedImages = (namespace: string, imageSetName: string) =>
   get<BlockedImagesSpec>(`/api/v1/imagesets/${namespace}/${imageSetName}/blocked-images`);
 
-export const patchBlockedImages = (namespace: string, imageSetName: string, blockedImages: string[]) =>
-  patch<void>(`/api/v1/imagesets/${namespace}/${imageSetName}/blocked-images`, { blockedImages });
+export const patchBlockedImages = (namespace: string, imageSetName: string, blockedImages: string[], regexPatterns?: string[]) =>
+  patch<void>(`/api/v1/imagesets/${namespace}/${imageSetName}/blocked-images`, { blockedImages, regexPatterns });
 
 export const getAdditionalImages = (namespace: string, imageSetName: string) =>
   get<AdditionalImagesSpec>(`/api/v1/imagesets/${namespace}/${imageSetName}/additional-images`);
@@ -205,8 +206,10 @@ export const patchOperators = (namespace: string, imageSetName: string, operator
 export const getImageSetSettings = (namespace: string, imageSetName: string) =>
   get<ImageSetSettings>(`/api/v1/imagesets/${namespace}/${imageSetName}/settings`);
 
-export const patchImageSetSettings = (namespace: string, imageSetName: string, settings: ImageSetSettings) =>
+export const patchImageSetSettings = (namespace: string, imageSetName: string, settings: Partial<ImageSetSettings>) =>
   patch<void>(`/api/v1/imagesets/${namespace}/${imageSetName}/settings`, settings);
 
 export const getImageSetHealth = (namespace: string, name: string) =>
   get<ImageSetHealth>(`/api/v1/imagesets/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/health`);
+
+export const getImageQueue = (query: URLSearchParams) => get<ImageQueuePage>(`/api/v1/image-queue?${query}`);

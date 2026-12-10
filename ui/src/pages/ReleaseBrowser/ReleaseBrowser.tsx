@@ -3,6 +3,9 @@ import {
   Alert,
   Button,
   Checkbox,
+  Flex,
+  FlexItem,
+  FormGroup,
   SearchInput,
   Spinner,
   TextInput,
@@ -14,6 +17,7 @@ import {
 import { Link, useParams } from '@router';
 import { getOcpChannels, getReleases, patchReleases } from '../../api/client';
 import type { OcpChannelEntry, ReleaseChannel, ReleaseSpec } from '../../api/types';
+import { RELEASE_ARCHITECTURES } from '../../constants/architectures';
 import '../../components/plugin-styles.css';
 import { PageSection } from '../../components/ThemePageSection';
 
@@ -58,7 +62,7 @@ export const ReleaseBrowser: React.FC = () => {
   const [graph, setGraph] = useState(false);
   const [kubeVirtContainer, setKubeVirtContainer] = useState(false);
   const [loaded, setLoaded] = useState(false);
-  const [architectures, setArchitectures] = useState('');
+  const [architectures, setArchitectures] = useState<string[]>([]);
   const [dirty, setDirty] = useState(false);
   const [loading, setLoading] = useState(true);
   const [channelsLoading, setChannelsLoading] = useState(true);
@@ -91,7 +95,7 @@ export const ReleaseBrowser: React.FC = () => {
         if (!active) return;
         setGraph(spec.graph ?? false);
         setKubeVirtContainer(spec.kubeVirtContainer ?? false);
-        setArchitectures((spec.architectures ?? []).join(','));
+        setArchitectures(spec.architectures ?? []);
         setChannels(spec.channels ?? []);
         setDirty(false);
         setLoaded(true);
@@ -121,17 +125,30 @@ export const ReleaseBrowser: React.FC = () => {
     setDirty(true);
   };
 
+  const toggleArchitecture = (arch: string, checked: boolean) => {
+    setArchitectures((prev) =>
+      checked
+        ? (prev.includes(arch) ? prev : [...prev, arch])
+        : prev.filter((a) => a !== arch),
+    );
+    setDirty(true);
+  };
+
+  const releaseArchitectureOptions = [
+    ...RELEASE_ARCHITECTURES,
+    ...architectures.filter((a) => !(RELEASE_ARCHITECTURES as readonly string[]).includes(a)),
+  ];
+
   const handleSave = async () => {
     if (!namespace || !imageSetName || !loaded) return;
     setSaving(true);
     setError(null);
     setSuccessMsg(null);
     try {
-      const archList = architectures.split(',').map((s) => s.trim()).filter(Boolean);
       await patchReleases(namespace, imageSetName, {
         graph,
         kubeVirtContainer,
-        architectures: archList,
+        architectures,
         channels,
       });
       setDirty(false);
@@ -199,16 +216,25 @@ export const ReleaseBrowser: React.FC = () => {
             isChecked={kubeVirtContainer}
             onChange={(_e, checked) => { setKubeVirtContainer(checked); setDirty(true); }}
           />
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <label style={{ fontSize: 13 }} htmlFor="arch-input">Architectures:</label>
-            <TextInput
-              id="arch-input"
-              value={architectures}
-              onChange={(_e, v) => { setArchitectures(v); setDirty(true); }}
-              placeholder="Default: amd64"
-              style={{ width: 180, fontSize: 13 }}
-            />
-          </div>
+          <FormGroup
+            label="Release payload architectures (default: amd64)"
+            role="group"
+            fieldId="release-payload-architectures"
+            hasNoPaddingTop
+          >
+            <Flex gap={{ default: 'gapMd' }} flexWrap={{ default: 'wrap' }}>
+              {releaseArchitectureOptions.map((arch) => (
+                <FlexItem key={arch}>
+                  <Checkbox
+                    id={`release-arch-${arch}`}
+                    label={arch}
+                    isChecked={architectures.includes(arch)}
+                    onChange={(_e, checked) => toggleArchitecture(arch, checked)}
+                  />
+                </FlexItem>
+              ))}
+            </Flex>
+          </FormGroup>
         </div>
       </PageSection>
 

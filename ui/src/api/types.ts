@@ -16,12 +16,14 @@ export interface ConditionSummary {
 }
 
 export interface ResourceLink {
+  catalogSlug?: string;
   name: string;
   url: string;
   type: string;
 }
 
 export interface ImageSetSummary {
+  configuredCatalogs?: string[];
   name: string;
   found: boolean;
   total: number;
@@ -49,6 +51,7 @@ export interface CatalogSummary {
 }
 
 export interface TargetDetail extends TargetSummary {
+  resourceLookupIncomplete?: boolean;
   conditions: ConditionSummary[];
   deleteOnDetach?: boolean;
   imageSets: ImageSetSummary[];
@@ -148,6 +151,7 @@ export interface HelmSpec {
 }
 
 export interface BlockedImagesSpec {
+  regexPatterns?: string[];
   blockedImages: string[];
 }
 
@@ -170,6 +174,7 @@ export interface OperatorEntry {
   /** Read-only hint: this catalog has package filters configured via the Catalogs tab. */
   packagesConfigured?: boolean;
   /** Read-only hint: this catalog has cosign signature verification configured (kubectl-only). */
+  catalogSourceConfigured?: boolean;
   signatureVerificationConfigured?: boolean;
 }
 
@@ -178,10 +183,13 @@ export interface OperatorsSpec {
 }
 
 export interface ImageSetSettings {
+  architectures?: string[];
+  skipMissingArchitectures?: boolean;
   requireSignedImages: boolean;
 }
 
 export interface MirrorTargetSpecWire {
+  acsScannerDB?: { version?: string; versions?: string[] } | null;
   registry: string;
   insecure: boolean;
   authSecret?: string;
@@ -216,4 +224,19 @@ export interface ImageSetHealth {
 
 export interface HealthCondition extends ConditionSummary {
   observedGeneration: number;
+}
+
+export type ImageQueueState = 'queued' | 'retry' | 'permanent';
+
+export interface ImageQueueCounts {
+  queued: number;
+  retry: number;
+  permanent: number;
+}
+
+export interface ImageQueuePage {
+  total: number;
+  counts: ImageQueueCounts;
+  unavailable: string[];
+  rows: (FailedImageDetail & { target: string; namespace: string; queueState: ImageQueueState })[];
 }
