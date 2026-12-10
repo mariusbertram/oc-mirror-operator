@@ -379,6 +379,9 @@ export const CatalogBrowser: React.FC = () => {
     setImportedChannels((prev) => { const n = { ...prev }; delete n[name]; return n; });
     setDefaultChannels((prev) => { const n = { ...prev }; delete n[name]; return n; });
     setPreviousVersions((prev) => { const n = { ...prev }; delete n[name]; return n; });
+    if (packageBounds[name]) {
+      setClearedPackageBounds((prev) => new Set([...prev, name]));
+    }
     setPackageBounds((prev) => { const n = { ...prev }; delete n[name]; return n; });
     dropPin(name);
     if (selectedFiltered === name) setSelectedFiltered(null);
@@ -401,6 +404,12 @@ export const CatalogBrowser: React.FC = () => {
       if (next.size === 0) {
         // No channels left — remove the whole package.
         setImported((p2) => { const s = new Set(p2); s.delete(pkgName); return s; });
+        setDefaultChannels((p2) => { const n = { ...p2 }; delete n[pkgName]; return n; });
+        setPreviousVersions((p2) => { const n = { ...p2 }; delete n[pkgName]; return n; });
+        if (packageBounds[pkgName]) {
+          setClearedPackageBounds((p2) => new Set([...p2, pkgName]));
+        }
+        setPackageBounds((p2) => { const n = { ...p2 }; delete n[pkgName]; return n; });
         if (selectedFiltered === pkgName) setSelectedFiltered(null);
         const n = { ...prev }; delete n[pkgName]; return n;
       }
@@ -422,6 +431,10 @@ export const CatalogBrowser: React.FC = () => {
     setPinnedBundles({});
     setDefaultChannels({});
     setPreviousVersions({});
+    const boundedNames = Object.keys(packageBounds);
+    if (boundedNames.length > 0) {
+      setClearedPackageBounds((prev) => new Set([...prev, ...boundedNames]));
+    }
     setPackageBounds({});
     setSelectedFiltered(null);
     setDirty(true);

@@ -1282,3 +1282,114 @@ func TestRepairChannelGraph(t *testing.T) {
 		}
 	})
 }
+
+func TestFilterFBC_DefaultChannelOverride(t *testing.T) {
+	newCatalog := func(pkgDefault string) *declcfg.DeclarativeConfig {
+		return &declcfg.DeclarativeConfig{
+			Packages: []declcfg.Package{{Name: "my-op", DefaultChannel: pkgDefault}},
+			Channels: []declcfg.Channel{
+				{
+					Name:    "stable",
+					Package: "my-op",
+					Entries: []declcfg.ChannelEntry{{Name: "my-op.v1.0.0"}},
+				},
+				{
+					Name:    "fast",
+					Package: "my-op",
+					Entries: []declcfg.ChannelEntry{{Name: "my-op.v2.0.0"}},
+				},
+				{
+					Name:    "candidate",
+					Package: "my-op",
+					Entries: []declcfg.ChannelEntry{{Name: "my-op.v2.0.0"}},
+				},
+			},
+			Bundles: []declcfg.Bundle{
+				{
+					Name: "my-op.v1.0.0", Package: "my-op", Image: "reg/my-op@sha256:100",
+					Properties: []property.Property{{Type: olmPackage, Value: json.RawMessage(`{"packageName":"my-op","version":"1.0.0"}`)}},
+				},
+				{
+					Name: "my-op.v2.0.0", Package: "my-op", Image: "reg/my-op@sha256:200",
+					Properties: []property.Property{{Type: olmPackage, Value: json.RawMessage(`{"packageName":"my-op","version":"2.0.0"}`)}},
+				},
+			},
+		}
+	}
+
+	tests := []struct {
+		name               string
+		catalogDefault     string
+		include            mirrorv1alpha1.IncludePackage
+		wantDefaultChannel string
+	}{
+		{
+			name:               "heads-only overrides catalog default channel",
+			catalogDefault:     "stable",
+			include:            mirrorv1alpha1.IncludePackage{Name: "my-op", DefaultChannel: "fast"},
+			wantDefaultChannel: "fast",
+		},
+		{
+			name:           "explicit channels applies override when surviving",
+			catalogDefault: "stable",
+			include: mirrorv1alpha1.IncludePackage{
+				Name:           "my-op",
+				Channels:       []mirrorv1alpha1.IncludeChannel{{Name: "stable"}, {Name: "fast"}},
+				DefaultChannel: "fast",
+			},
+			wantDefaultChannel: "fast",
+		},
+		{
+			name:           "override filtered out keeps surviving catalog default",
+			catalogDefault: "stable",
+			include: mirrorv1alpha1.IncludePackage{
+				Name:           "my-op",
+				Channels:       []mirrorv1alpha1.IncludeChannel{{Name: "stable"}},
+				DefaultChannel: "fast",
+			},
+			wantDefaultChannel: "stable",
+		},
+		{
+			name:           "nonexistent override with catalog default filtered out repoints to surviving channel",
+			catalogDefault: "stable",
+			include: mirrorv1alpha1.IncludePackage{
+				Name:           "my-op",
+				Channels:       []mirrorv1alpha1.IncludeChannel{{Name: "fast"}, {Name: "candidate"}},
+				DefaultChannel: "nonexistent",
+			},
+			wantDefaultChannel: "candidate",
+		},
+		{
+			name:           "pinned bundles applies override when bundle is in that channel",
+			catalogDefault: "stable",
+			include: mirrorv1alpha1.IncludePackage{
+				Name:           "my-op",
+				Bundles:        []mirrorv1alpha1.SelectedBundle{{Name: "my-op.v2.0.0"}},
+				DefaultChannel: "fast",
+			},
+			wantDefaultChannel: "fast",
+		},
+		{
+			name:               "sets default channel when upstream package has none",
+			catalogDefault:     "",
+			include:            mirrorv1alpha1.IncludePackage{Name: "my-op", DefaultChannel: "fast"},
+			wantDefaultChannel: "fast",
+		},
+	}
+
+	resolver := &CatalogResolver{}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			filtered, err := resolver.FilterFBC(context.Background(), newCatalog(tc.catalogDefault), []mirrorv1alpha1.IncludePackage{tc.include})
+			if err != nil {
+				t.Fatalf("FilterFBC: %v", err)
+			}
+			if len(filtered.Packages) != 1 {
+				t.Fatalf("expected 1 package, got %d", len(filtered.Packages))
+			}
+			if filtered.Packages[0].DefaultChannel != tc.wantDefaultChannel {
+				t.Errorf("DefaultChannel = %q, want %q", filtered.Packages[0].DefaultChannel, tc.wantDefaultChannel)
+			}
+		})
+	}
+}
