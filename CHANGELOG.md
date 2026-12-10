@@ -7,6 +7,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `MirrorComplete` condition, per MirrorTarget and for the ImageSet as a whole:
+  True once the current generation is resolved, every image is mirrored, and the
+  requested catalogs and graph image are published (#327). With
+  `platform.graph`, each target entry also reports `GraphReady`. `Ready` keeps
+  its meaning.
+- `update-service.yaml`: an OpenShift Update Service `UpdateService` manifest,
+  generated per MirrorTarget and in MirrorExports with `platform.graph` (#322).
+  It is never applied automatically; when the release repository is missing or
+  ambiguous it is left out and the reason is reported.
+- `blockedImages[].matchMode: Regex` excludes images by an RE2 expression on the
+  full source reference, in ImageSets and MirrorExports (#323). An invalid
+  expression reports `Ready=False`/`InvalidBlockedImages` and keeps the last
+  saved plan. `Literal` stays the default.
+- `operators[].catalogSource` sets the polling interval and the gRPC pod
+  security mode of the generated OLM Classic `CatalogSource` (#330).
+- Console, MirrorTarget: publish the RHACS scanner database from **Settings**
+  (#355); **Detach from target** removes an ImageSet from one target without
+  deleting it (#324).
+- Console, ImageSet: health per target (#343), architecture selection and Helm
+  image paths (#354), and the target-wide and catalog resources (#358). The
+  ImageSet list also shows ImageSets that no target lists and the ones awaiting
+  their first reconcile (#333). The release editor keeps the signature and
+  KubeVirt settings (#325).
+- **Pending & Failed Images** separates queued, retry-scheduled and permanently
+  failed images, with filters, paging and shareable URLs (#361).
+- REST API endpoints `GET /api/v1/imagesets`, `GET /api/v1/image-queue`,
+  `GET /api/v1/targets/{mt}/update-service.yaml`,
+  `GET /api/v1/imagesets/{namespace}/{name}/health` and
+  `PATCH /api/v1/targets/{namespace}/{name}/imagesets/{imageSet}/detach`.
+
+### Changed
+- The controller ServiceMonitor verifies the metrics certificate (#328).
+  OpenShift provisions it; on other clusters the scrape fails until you do, see
+  [Upgrading](docs/upgrades.md#unreleased--verified-controller-metrics-tls).
+- Release images are signed with cosign v3, as OCI referrers instead of `.sig`
+  and `.att` tags; verifying them needs cosign v3 or later (#359), see
+  [Upgrading](docs/upgrades.md#unreleased--release-signatures-require-cosign-v3).
+- A failed graph image build is retried on its own with a backoff; it no longer
+  makes the whole ImageSet resolve again on every tick (#360).
+- Empty optional objects (`platform`, `helm`, `manager`, `worker`, `resources`)
+  are left out when the operator or a Go client writes a resource (#334).
+- Dependencies: regclient 0.12.0, Helm 4.3.3 (#318, #356), console plugin
+  build dependencies (#314, #319, #357), refreshed Go base image (#320).
+
+### Removed
+- The unused installation-level worker ServiceAccount, Role and RoleBinding
+  (#332). `kubectl apply -k` installations delete the leftovers once, see
+  [Upgrading](docs/upgrades.md#unreleased--legacy-worker-rbac).
+
+### Security
+- Worker and catalog-builder pods no longer mount a Kubernetes API token (#332).
+- Release workflows pin external actions to full commit SHAs, checked in CI
+  (#321).
+
 ### Fixed
 - Changing `MirrorTarget.spec.registry` re-resolves the target's ImageSets and
   queues every image at the new destinations, also with polling disabled and

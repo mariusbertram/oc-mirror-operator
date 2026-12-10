@@ -212,22 +212,101 @@ func splitImageRef(img string) (path, tag, digest string) {
 }
 
 // CollectReleases resolves all OCP/OKD release payloads referenced via
-// spec.Mirror.Platform.Channels and returns each payload + its ~190 extracted
-// component images, plus optional KubeVirt container-disk images.
+// spec.Mirror.Platform.Channels (including any intermediate bridge releases
+// required for explicit cross-major upgrades such as 4.x to 5.x) and returns
+// each payload + its ~190 extracted component images, plus optional KubeVirt
+// container-disk images.
 //
 // All emitted TargetImages carry no Origin (caller-set; manager tags them
 // OriginRelease before persisting to imagestate).
 func (c *Collector) CollectReleases(ctx context.Context, spec *mirrorv1alpha1.ImageSetSpec, target *mirrorv1alpha1.MirrorTarget, meta *state.Metadata) ([]TargetImage, error) {
+	results, _, err := c.CollectReleasesWithWarnings(ctx, spec, target, meta)
+	return results, err
+}
+
+// CollectReleasesWithWarnings resolves all configured release channels per
+// architecture, appends any missing intermediate cross-major bridge releases
+// once per architecture, and returns both the collected TargetImages and any
+// cross-major NoUpgradePath warnings.
+func (c *Collector) CollectReleasesWithWarnings(ctx context.Context, spec *mirrorv1alpha1.ImageSetSpec, target *mirrorv1alpha1.MirrorTarget, _ *state.Metadata) ([]TargetImage, []release.CrossMajorWarning, error) {
+	arches := ReleaseArchitectures(spec)
+	resolutionsByArch := make(map[string][]release.ChannelResolution, len(arches))
+	seenVersionArch := make(map[string]bool)
+	seenKubeVirtVersion := make(map[string]bool)
+
 	var results []TargetImage
 	for _, rel := range spec.Mirror.Platform.Channels {
-		images, err := c.CollectReleasesForChannel(ctx, spec, target, rel, nil)
-		if err != nil {
-			oclog.Printf("Warning: collect channel %s: %v\n", rel.Name, err)
+		nodesByArch := make(map[string][]release.Node, len(arches))
+		graphsByArch := make(map[string]*release.Graph, len(arches))
+		var resolveErr error
+		for _, arch := range arches {
+			nodes, g, err := c.ResolveReleasePayloadNodesWithGraph(ctx, rel, arch)
+			if err != nil {
+				resolveErr = fmt.Errorf("resolve release %s (%s): %w", rel.Name, arch, err)
+				break
+			}
+			nodesByArch[arch] = nodes
+			graphsByArch[arch] = g
+		}
+		if resolveErr != nil {
+			oclog.Printf("Warning: collect channel %s: %v\n", rel.Name, resolveErr)
 			continue
 		}
-		results = append(results, images...)
+		for _, arch := range arches {
+			resolutionsByArch[arch] = append(resolutionsByArch[arch], release.ChannelResolution{
+				Channel: ReleaseChannelSpec(rel),
+				Nodes:   nodesByArch[arch],
+				Graph:   graphsByArch[arch],
+			})
+		}
+		results = append(results, c.collectReleasesForNodesDedup(ctx, spec, target, nodesByArch, seenVersionArch, seenKubeVirtVersion)...)
 	}
-	return results, nil
+
+	var warnings []release.CrossMajorWarning
+	if len(spec.Mirror.Platform.Channels) > 1 {
+		bridgeNodesByArch := make(map[string][]release.Node, len(arches))
+		for _, arch := range arches {
+			plan := release.ResolveCrossMajorForArch(arch, resolutionsByArch[arch])
+			if plan == nil {
+				continue
+			}
+			if plan.Warning != nil {
+				oclog.Printf("Warning: %s\n", plan.Warning.Message)
+				warnings = append(warnings, *plan.Warning)
+			}
+			if len(plan.BridgeNodes) > 0 {
+				bridgeNodesByArch[arch] = plan.BridgeNodes
+			}
+		}
+		if len(bridgeNodesByArch) > 0 {
+			results = append(results, c.collectReleasesForNodesDedup(ctx, spec, target, bridgeNodesByArch, seenVersionArch, seenKubeVirtVersion)...)
+		}
+	}
+
+	return results, warnings, nil
+}
+
+// ReleaseChannelSpec converts an API ReleaseChannel to the release package's
+// ChannelSpec used by cross-major bridge resolution.
+func ReleaseChannelSpec(rel mirrorv1alpha1.ReleaseChannel) release.ChannelSpec {
+	return release.ChannelSpec{
+		Name:         rel.Name,
+		MinVersion:   rel.MinVersion,
+		MaxVersion:   rel.MaxVersion,
+		Full:         rel.Full,
+		ShortestPath: rel.ShortestPath,
+		PlatformType: string(rel.Type),
+	}
+}
+
+// ResolveReleasePayloadNodesWithGraph resolves the Cincinnati graph of the
+// given channel for a single architecture and returns both the matched nodes
+// and the raw fetched graph so callers can reuse it for cross-major resolution.
+func (c *Collector) ResolveReleasePayloadNodesWithGraph(ctx context.Context, rel mirrorv1alpha1.ReleaseChannel, arch string) ([]release.Node, *release.Graph, error) {
+	if arch == "" {
+		arch = "amd64"
+	}
+	return c.releaseResolver.ResolveReleaseNodesWithGraph(ctx, rel.Name, rel.MinVersion, rel.MaxVersion, []string{arch}, rel.Full, rel.ShortestPath, string(rel.Type))
 }
 
 // ResolveReleasePayloadNodes resolves the Cincinnati graph of the given
@@ -236,10 +315,8 @@ func (c *Collector) CollectReleases(ctx context.Context, spec *mirrorv1alpha1.Im
 // caller can use the returned Node.Version for per-version destination
 // tagging and NodeImages() for signature computation.
 func (c *Collector) ResolveReleasePayloadNodes(ctx context.Context, rel mirrorv1alpha1.ReleaseChannel, arch string) ([]release.Node, error) {
-	if arch == "" {
-		arch = "amd64"
-	}
-	return c.releaseResolver.ResolveReleaseNodes(ctx, rel.Name, rel.MinVersion, rel.MaxVersion, []string{arch}, rel.Full, rel.ShortestPath, string(rel.Type))
+	nodes, _, err := c.ResolveReleasePayloadNodesWithGraph(ctx, rel, arch)
+	return nodes, err
 }
 
 // ReleaseArchitectures returns spec's release architectures, defaulting to
@@ -249,6 +326,50 @@ func ReleaseArchitectures(spec *mirrorv1alpha1.ImageSetSpec) []string {
 		return []string{"amd64"}
 	}
 	return spec.Mirror.Platform.Architectures
+}
+
+// CollectReleasesForNodes emits the payload, component, and optional KubeVirt
+// images for pre-resolved release nodes keyed by architecture. Each
+// (version, arch) pair is emitted at most once, and KubeVirt container disks
+// are extracted once per unique release version across architectures.
+func (c *Collector) CollectReleasesForNodes(
+	ctx context.Context,
+	spec *mirrorv1alpha1.ImageSetSpec,
+	target *mirrorv1alpha1.MirrorTarget,
+	nodesByArch map[string][]release.Node,
+) []TargetImage {
+	return c.collectReleasesForNodesDedup(ctx, spec, target, nodesByArch, make(map[string]bool), make(map[string]bool))
+}
+
+func (c *Collector) collectReleasesForNodesDedup(
+	ctx context.Context,
+	spec *mirrorv1alpha1.ImageSetSpec,
+	target *mirrorv1alpha1.MirrorTarget,
+	nodesByArch map[string][]release.Node,
+	seenVersionArch map[string]bool,
+	seenKubeVirtVersion map[string]bool,
+) []TargetImage {
+	var results []TargetImage
+	for _, arch := range ReleaseArchitectures(spec) {
+		nodes := nodesByArch[arch]
+		if len(nodes) == 0 {
+			continue
+		}
+		for _, node := range nodes {
+			key := arch + ":" + node.Version + ":" + node.Image
+			if seenVersionArch[key] {
+				continue
+			}
+			seenVersionArch[key] = true
+			withKubeVirt := false
+			if spec.Mirror.Platform.KubeVirtContainer && !seenKubeVirtVersion[node.Version] {
+				seenKubeVirtVersion[node.Version] = true
+				withKubeVirt = true
+			}
+			results = append(results, c.collectReleasesForArch(ctx, spec, target, arch, withKubeVirt, []release.Node{node})...)
+		}
+	}
+	return results
 }
 
 // CollectReleasesForChannel resolves a single release channel for every

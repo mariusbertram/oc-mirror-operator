@@ -20,12 +20,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -56,14 +58,14 @@ type MirrorExportReconciler struct {
 	ExportBuildMgr *exportbuilder.ExportBuildManager
 }
 
-// +kubebuilder:rbac:groups=mirror.openshift.io,resources=mirrorexports,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=mirror.openshift.io,resources=mirrorexports/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=mirror.openshift.io,resources=mirrorexports/finalizers,verbs=update
-// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;list;watch;create;update;patch
-// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles,verbs=get;list;watch;create;update;patch
-// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=rolebindings,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups=mirror.openshift.io,resources=mirrorexports,verbs=get;list;watch;create;update;patch;delete,namespace=system
+// +kubebuilder:rbac:groups=mirror.openshift.io,resources=mirrorexports/status,verbs=get;update;patch,namespace=system
+// +kubebuilder:rbac:groups=mirror.openshift.io,resources=mirrorexports/finalizers,verbs=update,namespace=system
+// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;update;patch;delete,namespace=system
+// +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete,namespace=system
+// +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;list;watch;create;update;patch,namespace=system
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles,verbs=get;list;watch;create;update;patch,namespace=system
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=rolebindings,verbs=get;list;watch;create;update;patch,namespace=system
 
 // ArtifactsConfigMapName returns the deterministic name of the ConfigMap a
 // MirrorExport's rendered artifacts are published to.
@@ -180,24 +182,40 @@ func (r *MirrorExportReconciler) recordSuccess(ctx context.Context, me *mirrorv1
 	}
 
 	total := 0
+	var warnings []string
 	if raw, ok := cm.Data["manifest.json"]; ok {
 		var manifest export.Manifest
 		if err := json.Unmarshal([]byte(raw), &manifest); err == nil {
 			total = len(manifest.Images)
+			warnings = manifest.Warnings
 		}
 	}
 
-	msg := "content resolved and artifacts published"
-	if diag := cm.Annotations[resources.UpdateServiceDiagnosticAnnotation]; diag != "" {
-		msg = fmt.Sprintf("%s; %s", msg, diag)
-	}
+	diag := cm.Annotations[resources.UpdateServiceDiagnosticAnnotation]
 
 	me.Status.ObservedGeneration = me.Generation
 	me.Status.ArtifactsConfigMap = cmName
 	me.Status.LastRenderedSignature = sig
 	me.Status.TotalImages = total
-	setCondition(&me.Status.Conditions, conditionTypeReady, metav1.ConditionTrue,
-		"Rendered", msg, me.Generation)
+	if len(warnings) > 0 {
+		warnMsg := strings.Join(warnings, "; ")
+		setCondition(&me.Status.Conditions, conditionTypeUpgradePathReady, metav1.ConditionFalse,
+			"NoUpgradePath", warnMsg, me.Generation)
+		readyMsg := fmt.Sprintf("content resolved and artifacts published with warnings: %s", warnMsg)
+		if diag != "" {
+			readyMsg = fmt.Sprintf("%s; %s", readyMsg, diag)
+		}
+		setCondition(&me.Status.Conditions, conditionTypeReady, metav1.ConditionTrue,
+			"RenderedWithWarnings", readyMsg, me.Generation)
+	} else {
+		apimeta.RemoveStatusCondition(&me.Status.Conditions, conditionTypeUpgradePathReady)
+		msg := "content resolved and artifacts published"
+		if diag != "" {
+			msg = fmt.Sprintf("%s; %s", msg, diag)
+		}
+		setCondition(&me.Status.Conditions, conditionTypeReady, metav1.ConditionTrue,
+			"Rendered", msg, me.Generation)
+	}
 	return r.Status().Update(ctx, me)
 }
 

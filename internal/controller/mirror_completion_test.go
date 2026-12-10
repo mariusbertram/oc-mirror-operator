@@ -23,6 +23,7 @@ func TestMirrorCompletion(t *testing.T) {
 		catalog, graph  bool
 		catalogReady    bool
 		graphReady      bool
+		upgradePath     metav1.ConditionStatus
 		wantStatus      metav1.ConditionStatus
 		wantReason      string
 	}{
@@ -152,6 +153,26 @@ func TestMirrorCompletion(t *testing.T) {
 			wantStatus:   metav1.ConditionTrue,
 			wantReason:   "MirroringComplete",
 		},
+		{
+			name:        "cross-major selection without upgrade path",
+			gen:         2,
+			readyStatus: metav1.ConditionTrue,
+			readyReason: "CollectedWithWarnings",
+			mirrored:    2,
+			upgradePath: metav1.ConditionFalse,
+			wantStatus:  metav1.ConditionFalse,
+			wantReason:  "NoUpgradePath",
+		},
+		{
+			name:        "cross-major selection with resolved upgrade path",
+			gen:         2,
+			readyStatus: metav1.ConditionTrue,
+			readyReason: "Collected",
+			mirrored:    2,
+			upgradePath: metav1.ConditionTrue,
+			wantStatus:  metav1.ConditionTrue,
+			wantReason:  "MirroringComplete",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			is := &mirrorv1alpha1.ImageSet{}
@@ -176,6 +197,12 @@ func TestMirrorCompletion(t *testing.T) {
 			}
 			if tc.graphReady {
 				setCondition(&ts.Conditions, mirrorv1alpha1.ConditionTypeGraphReady, metav1.ConditionTrue, "GraphPublished", "published", tc.gen)
+			}
+			switch tc.upgradePath {
+			case metav1.ConditionFalse:
+				setCondition(&ts.Conditions, conditionTypeUpgradePathReady, metav1.ConditionFalse, "NoUpgradePath", "no path", tc.gen)
+			case metav1.ConditionTrue:
+				setCondition(&ts.Conditions, conditionTypeUpgradePathReady, metav1.ConditionTrue, "UpgradePathResolved", "resolved", tc.gen)
 			}
 
 			gotStatus, gotReason, _ := mirrorCompletion(is, ts)

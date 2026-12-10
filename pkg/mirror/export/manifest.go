@@ -56,6 +56,10 @@ type ManifestEntry struct {
 // further version/channel resolution is needed to act on it.
 type Manifest struct {
 	Images []ManifestEntry `json:"images"`
+	// Warnings records non-fatal resolution diagnostics such as a missing
+	// unconditional cross-major upgrade path (NoUpgradePath), so consumers
+	// are alerted rather than assuming the exported mirror is upgrade-ready.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // BuildManifest resolves spec's releases, operator bundle images (the
@@ -76,12 +80,16 @@ func BuildManifest(ctx context.Context, c *mirror.Collector, spec *mirrorv1alpha
 	}
 
 	var entries []ManifestEntry
+	var warnings []string
 
-	releases, err := c.CollectReleases(ctx, spec, target, nil)
+	releases, releaseWarnings, err := c.CollectReleasesWithWarnings(ctx, spec, target, nil)
 	if err != nil {
 		return Manifest{}, fmt.Errorf("resolve releases: %w", err)
 	}
 	entries = append(entries, tagOrigin(releases, imagestate.OriginRelease)...)
+	for _, w := range releaseWarnings {
+		warnings = append(warnings, w.Message)
+	}
 
 	operators, err := c.CollectOperators(ctx, spec, target, nil)
 	if err != nil {
@@ -103,7 +111,7 @@ func BuildManifest(ctx context.Context, c *mirror.Collector, spec *mirrorv1alpha
 
 	entries = blockEntries(entries, matches)
 
-	return Manifest{Images: entries}, nil
+	return Manifest{Images: entries, Warnings: warnings}, nil
 }
 
 func tagOrigin(images []mirror.TargetImage, origin imagestate.ImageOrigin) []ManifestEntry {
