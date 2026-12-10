@@ -160,6 +160,9 @@ type ReleaseChannel struct {
 
 // Operator defines the configuration for operator catalog mirroring.
 type Operator struct {
+	// CatalogSource configures the OLM Classic consumer manifest for this catalog.
+	// +optional
+	CatalogSource *CatalogSourceOptions `json:"catalogSource,omitempty"`
 	// IncludeConfig defines specific operator packages to include.
 	// +optional
 	IncludeConfig `json:",inline"`
@@ -187,6 +190,18 @@ type Operator struct {
 	// pre-existing behavior.
 	// +optional
 	SignatureVerification *CosignVerification `json:"signatureVerification,omitempty"`
+}
+
+// CatalogSourceOptions controls how OLM Classic serves the mirrored catalog.
+type CatalogSourceOptions struct {
+	// PollIntervalMinutes is the positive polling interval in minutes. Defaults to 10.
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	PollIntervalMinutes *int32 `json:"pollIntervalMinutes,omitempty"`
+	// SecurityContextConfig selects the security mode for the OLM catalog pod.
+	// +kubebuilder:validation:Enum=legacy;restricted
+	// +optional
+	SecurityContextConfig string `json:"securityContextConfig,omitempty"`
 }
 
 // CosignVerification defines cosign/sigstore public-key signature

@@ -65,6 +65,7 @@ func RenderResources(name, namespace string, spec *mirrorv1alpha1.ImageSetSpec, 
 		}
 		slug := resources.CatalogSlug(op.Catalog)
 		cat := resources.CatalogInfo{
+			Options:       op.CatalogSource,
 			SourceCatalog: op.Catalog,
 			TargetImage:   resources.CatalogTargetImage(destRegistry, op),
 			DisplayName:   op.Catalog,

@@ -1600,6 +1600,7 @@ type operatorEntry struct {
 	Full                            bool   `json:"full,omitempty"`
 	SkipDependencies                bool   `json:"skipDependencies,omitempty"`
 	PackagesConfigured              bool   `json:"packagesConfigured,omitempty"`
+	CatalogSourceConfigured         bool   `json:"catalogSourceConfigured,omitempty"`
 	SignatureVerificationConfigured bool   `json:"signatureVerificationConfigured,omitempty"`
 }
 
@@ -1633,6 +1634,7 @@ func (s *Server) handleGetOperators(w http.ResponseWriter, r *http.Request) {
 			Full:                            op.Full,
 			SkipDependencies:                op.SkipDependencies,
 			PackagesConfigured:              len(op.Packages) > 0,
+			CatalogSourceConfigured:         op.CatalogSource != nil,
 			SignatureVerificationConfigured: op.SignatureVerification != nil,
 		})
 	}
@@ -1685,6 +1687,7 @@ func (s *Server) handlePatchOperators(w http.ResponseWriter, r *http.Request) {
 			if prev, ok := existing[po.Catalog]; ok {
 				op.IncludeConfig = prev.IncludeConfig
 				op.SignatureVerification = prev.SignatureVerification
+				op.CatalogSource = prev.CatalogSource
 			}
 			operators = append(operators, op)
 		}

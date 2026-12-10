@@ -239,6 +239,24 @@ spec:
                         catalog:
                           description: Catalog image to mirror.
                           type: string
+                        catalogSource:
+                          description: CatalogSource configures the OLM Classic consumer
+                            manifest for this catalog.
+                          properties:
+                            pollIntervalMinutes:
+                              description: PollIntervalMinutes is the positive polling
+                                interval in minutes. Defaults to 10.
+                              format: int32
+                              minimum: 1
+                              type: integer
+                            securityContextConfig:
+                              description: SecurityContextConfig selects the security
+                                mode for the OLM catalog pod.
+                              enum:
+                              - legacy
+                              - restricted
+                              type: string
+                          type: object
                         full:
                           description: Full defines whether all packages within the
                             catalog will be mirrored.

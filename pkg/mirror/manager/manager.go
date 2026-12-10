@@ -2158,6 +2158,7 @@ func (m *MirrorManager) saveGlobalResources(ctx context.Context, mt *mirrorv1alp
 			op = mirrorv1alpha1.Operator{Catalog: catSource}
 		}
 		catalogs[slug] = resources.CatalogInfo{
+			Options:       op.CatalogSource,
 			SourceCatalog: catSource,
 			TargetImage:   resources.CatalogTargetImage(mt.Spec.Registry, op),
 			DisplayName:   slug,

@@ -641,6 +641,7 @@ export const ImageSetDetail: React.FC = () => {
                             {op.packagesConfigured && (
                               <Label isCompact color="blue" style={{ marginTop: 4 }}>packages configured</Label>
                             )}
+                            {op.catalogSourceConfigured && <Label isCompact>CatalogSource options configured</Label>}
                             {op.signatureVerificationConfigured && (
                               <Label isCompact color="purple" style={{ marginTop: 4, marginLeft: 4 }}>signature-verified</Label>
                             )}

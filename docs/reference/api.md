@@ -177,6 +177,8 @@ What to mirror. Bound to a target only through `MirrorTarget.spec.imageSets`. Se
 | `skipDependencies` | bool | Do not follow `olm.package.required` / `olm.gvk.required` / companion packages. |
 | `targetCatalog` | string | Path under the target registry for the filtered catalog image (default: the full source reference). |
 | `targetTag` | string | Tag of the filtered catalog image (default: the source tag). |
+| `catalogSource.pollIntervalMinutes` | integer ≥ 1 | OLM Classic registry poll interval in minutes. Defaults to 10. |
+| `catalogSource.securityContextConfig` | `legacy` or `restricted` | Security context mode of the generated CatalogSource's gRPC pod. Omit to use OLM's default. |
 | `signatureVerification.publicKeySecretRef` | `{name, key}` | Secret key holding a PEM cosign public key; the catalog must verify against it before every resolution. |
 
 #### IncludePackage
