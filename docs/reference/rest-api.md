@@ -27,8 +27,8 @@ All paths are relative to the base URL, e.g.
 | GET | `/api/v1/targets/{mt}/catalogs/{slug}/upstream-packages.json` | Packages, channels and channel heads of the **upstream** catalog; per channel all `versions` and, where a bundle is not named `<package>.v<version>`, its name in `bundleNames` (for bundle pinning) |
 | GET | `/api/v1/targets/{mt}/signatures.yaml` | ConfigMaps with the verified GPG signatures of all mirrored release payloads (OpenShift signature-store format) |
 | GET | `/api/v1/targets/{namespace}/{name}/spec` | Editable subset of the MirrorTarget spec |
-| GET | `/api/v1/imagesets/{namespace}/{name}/operators` | Catalog entries (`catalog`, `targetCatalog`, `targetTag`, `full`, `skipDependencies`) |
-| GET | `/api/v1/imagesets/{namespace}/{name}/catalogs/{slug}/packages` | Package filters of one catalog entry |
+| GET | `/api/v1/imagesets/{namespace}/{name}/operators` | Catalog entries (`catalog`, `targetCatalog`, `targetTag`, `full`, `skipDependencies`, `signatureVerification.publicKeySecretRef` name/key reference only — never Secret contents) |
+| GET | `/api/v1/imagesets/{namespace}/{name}/catalogs/{slug}/packages` | Package filters of one catalog entry (`channels`, `minVersion`, `maxVersion`, `defaultChannel`, `previousVersions`, `bundles`) |
 | GET | `/api/v1/imagesets/{namespace}/{name}/releases` | `platform` section |
 | GET | `/api/v1/imagesets/{namespace}/{name}/helm` | Helm repositories and charts, including each chart’s additional Kubernetes JSONPath expressions |
 | GET | `/api/v1/imagesets/{namespace}/{name}/additional-images` | `additionalImages` |
@@ -50,8 +50,8 @@ resource. Bodies are JSON; a successful call returns `204 No Content`.
 | Method | Path | Body |
 |---|---|---|
 | PATCH | `/api/v1/targets/{namespace}/{name}/spec` | `{registry, insecure, authSecret, concurrency, batchSize, pollInterval, checkExistInterval}` — JSON merge patch (RFC 7396): absent fields stay unchanged, `null` resets a field to its default, other values replace it; `registry`, if present, must not be empty |
-| PATCH | `/api/v1/imagesets/{namespace}/{name}/operators` | List of catalog entries; package filters and `signatureVerification` of kept entries are preserved |
-| PATCH | `/api/v1/imagesets/{namespace}/{name}/catalogs/{slug}/packages` | `{packages: [{name, minVersion, maxVersion, channels: [{name, minVersion, maxVersion}], bundles: [name]}], exclude: […]}` — a package without `bundles` and without version constraints keeps its current bundle selection |
+| PATCH | `/api/v1/imagesets/{namespace}/{name}/operators` | List of catalog entries including optional `signatureVerification: {publicKeySecretRef: {name, key}}` (`null` clears it; omitting it preserves existing config). Package filters and `catalogSource` options of kept entries are preserved; Secret contents are never read |
+| PATCH | `/api/v1/imagesets/{namespace}/{name}/catalogs/{slug}/packages` | `{packages: [{name, minVersion, maxVersion, channels: [{name, minVersion, maxVersion}], defaultChannel, previousVersions, bundles: [name]}], exclude: […]}` — omitted optional fields preserve existing values; empty/zero/`null` resets them; rejects incompatible combinations (`bundles` with `channels`/`minVersion`/`maxVersion`/`previousVersions`, negative `previousVersions`, or `previousVersions > 0` outside heads-only mode) with `400` |
 | PATCH | `/api/v1/imagesets/{namespace}/{name}/releases` | `{graph, architectures, channels: [{name, type, minVersion, maxVersion, shortestPath, full}]}` |
 | PATCH | `/api/v1/imagesets/{namespace}/{name}/helm` | Helm repositories and charts, including each chart’s additional Kubernetes JSONPath expressions; newly added or modified `imagePaths` must be brace-enclosed, valid JSONPath (unchanged existing paths from YAML are preserved) |
 | PATCH | `/api/v1/imagesets/{namespace}/{name}/additional-images` | `additionalImages` list |

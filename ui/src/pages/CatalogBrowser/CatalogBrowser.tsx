@@ -2,8 +2,18 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   Button,
+  Checkbox,
+  Flex,
+  FlexItem,
+  FormGroup,
+  FormHelperText,
+  FormSelect,
+  FormSelectOption,
+  HelperText,
+  HelperTextItem,
   SearchInput,
   Spinner,
+  TextInput,
   Title,
 } from '@patternfly/react-core';
 import { Link, useParams } from '@router';
@@ -14,7 +24,7 @@ import {
   getUpstreamPackages,
   patchCatalogPackages,
 } from '../../api/client';
-import type { CatalogPackage, CatalogSummary } from '../../api/types';
+import type { CatalogPackage, CatalogSummary, PackageConstraint } from '../../api/types';
 import '../../components/plugin-styles.css';
 import { PageSection } from '../../components/ThemePageSection';
 
@@ -26,6 +36,13 @@ type CatalogBrowserParams = {
 };
 
 type VersionConstraint = { minVersion: string; maxVersion: string };
+
+function parsePreviousVersions(raw: string | undefined): { valid: boolean; value: number } {
+  const trimmed = (raw ?? '').trim();
+  if (trimmed === '') return { valid: true, value: 0 };
+  if (!/^\d+$/.test(trimmed)) return { valid: false, value: 0 };
+  return { valid: true, value: Number(trimmed) };
+}
 
 const versionSelectStyle: React.CSSProperties = {
   maxWidth: 90,
@@ -162,8 +179,19 @@ export const CatalogBrowser: React.FC = () => {
   const [versionMap, setVersionMap] = useState<Record<string, Record<string, VersionConstraint>>>({});
   // pinnedBundles[pkgName] = bundle names pinned for the package
   // (spec packages[].bundles). Present = the package is in pinning mode,
-  // which replaces channel and version filters.
+  // which replaces channel, version, and previousVersions filters.
   const [pinnedBundles, setPinnedBundles] = useState<Record<string, Set<string>>>({});
+  // defaultChannels[pkgName] = explicit spec packages[].defaultChannel override.
+  const [defaultChannels, setDefaultChannels] = useState<Record<string, string>>({});
+  // previousVersions[pkgName] = string input for spec packages[].previousVersions.
+  const [previousVersions, setPreviousVersions] = useState<Record<string, string>>({});
+  const [previousVersionsTouched, setPreviousVersionsTouched] = useState<Set<string>>(new Set());
+  // packageBounds[pkgName] = package-level minVersion/maxVersion loaded from spec.
+  const [packageBounds, setPackageBounds] = useState<Record<string, VersionConstraint>>({});
+  const [clearedPackageBounds, setClearedPackageBounds] = useState<Set<string>>(new Set());
+  // Packages present in ImageSet spec constraints but absent from the upstream catalog listing.
+  const [unknownConstraintNames, setUnknownConstraintNames] = useState<string[]>([]);
+  const [reloadCounter, setReloadCounter] = useState(0);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -183,17 +211,38 @@ export const CatalogBrowser: React.FC = () => {
     Promise.all([
       getUpstreamPackages(targetName, slug),
       getFilteredPackages(targetName, slug),
-      getPackageConstraints(namespace, imageSetName, slug).catch(() => [] as never[]),
+      getPackageConstraints(namespace, imageSetName, slug).catch(() => [] as PackageConstraint[]),
     ])
       .then(([upResp, fpResp, constraints]) => {
         setUpstream(upResp.packages);
+        const upstreamNames = new Set(upResp.packages.map((p) => p.name));
         setImported(new Set(fpResp.packages.map((p) => p.name)));
         const vm: Record<string, Record<string, VersionConstraint>> = {};
         const ic: Record<string, Set<string>> = {};
         const pb: Record<string, Set<string>> = {};
+        const dc: Record<string, string> = {};
+        const pv: Record<string, string> = {};
+        const bounds: Record<string, VersionConstraint> = {};
+        const unknown: string[] = [];
         for (const pkg of constraints) {
+          if (!upstreamNames.has(pkg.name)) {
+            unknown.push(pkg.name);
+            continue;
+          }
           if (pkg.bundles && pkg.bundles.length > 0) {
             pb[pkg.name] = new Set(pkg.bundles);
+          }
+          if (pkg.defaultChannel) {
+            dc[pkg.name] = pkg.defaultChannel;
+          }
+          if (pkg.previousVersions !== undefined && pkg.previousVersions !== null && pkg.previousVersions > 0) {
+            pv[pkg.name] = String(pkg.previousVersions);
+          }
+          if (pkg.minVersion || pkg.maxVersion) {
+            bounds[pkg.name] = {
+              minVersion: pkg.minVersion || '',
+              maxVersion: pkg.maxVersion || '',
+            };
           }
           // If the package has an explicit channel list, those are the only
           // channels selected (not all channels).
@@ -213,10 +262,17 @@ export const CatalogBrowser: React.FC = () => {
         setVersionMap(vm);
         setImportedChannels(ic);
         setPinnedBundles(pb);
+        setDefaultChannels(dc);
+        setPreviousVersions(pv);
+        setPreviousVersionsTouched(new Set());
+        setPackageBounds(bounds);
+        setClearedPackageBounds(new Set());
+        setUnknownConstraintNames(unknown);
+        setDirty(false);
       })
       .catch((e: Error) => setError(e.message))
       .finally(() => setLoading(false));
-  }, [targetName, slug, namespace, imageSetName]);
+  }, [targetName, slug, namespace, imageSetName, reloadCounter]);
 
   const visibleUpstream = useMemo(
     () =>
@@ -241,11 +297,37 @@ export const CatalogBrowser: React.FC = () => {
     if (name in pinnedBundles) {
       dropPin(name);
     } else {
-      // Pinning replaces channel and version filters for the package.
+      // Pinning replaces channel, version, and previousVersions filters for the package.
       setPinnedBundles((prev) => ({ ...prev, [name]: new Set() }));
       setImportedChannels((prev) => { const n = { ...prev }; delete n[name]; return n; });
       setVersionMap((prev) => { const n = { ...prev }; delete n[name]; return n; });
+      setPackageBounds((prev) => { const n = { ...prev }; delete n[name]; return n; });
+      setClearedPackageBounds((prev) => new Set([...prev, name]));
+      setPreviousVersions((prev) => { const n = { ...prev }; delete n[name]; return n; });
+      setPreviousVersionsTouched((prev) => new Set([...prev, name]));
     }
+    setDirty(true);
+  };
+
+  const setPackageDefaultChannel = (pkgName: string, channelName: string) => {
+    setDefaultChannels((prev) => {
+      const next = { ...prev };
+      if (!channelName) delete next[pkgName];
+      else next[pkgName] = channelName;
+      return next;
+    });
+    setDirty(true);
+  };
+
+  const setPackagePreviousVersions = (pkgName: string, value: string) => {
+    setPreviousVersions((prev) => ({ ...prev, [pkgName]: value }));
+    setPreviousVersionsTouched((prev) => new Set([...prev, pkgName]));
+    setDirty(true);
+  };
+
+  const clearPackageVersionBounds = (pkgName: string) => {
+    setPackageBounds((prev) => { const n = { ...prev }; delete n[pkgName]; return n; });
+    setClearedPackageBounds((prev) => new Set([...prev, pkgName]));
     setDirty(true);
   };
 
@@ -269,6 +351,13 @@ export const CatalogBrowser: React.FC = () => {
   const importChannel = (pkgName: string, channelName: string) => {
     setImported((prev) => new Set([...prev, pkgName]));
     dropPin(pkgName);
+    setPreviousVersions((prev) => {
+      if (!prev[pkgName] || prev[pkgName] === '0') return prev;
+      const n = { ...prev };
+      delete n[pkgName];
+      return n;
+    });
+    setPreviousVersionsTouched((prev) => new Set([...prev, pkgName]));
     setImportedChannels((prev) => {
       const existing = prev[pkgName];
       if (existing === undefined) {
@@ -288,6 +377,9 @@ export const CatalogBrowser: React.FC = () => {
       return next;
     });
     setImportedChannels((prev) => { const n = { ...prev }; delete n[name]; return n; });
+    setDefaultChannels((prev) => { const n = { ...prev }; delete n[name]; return n; });
+    setPreviousVersions((prev) => { const n = { ...prev }; delete n[name]; return n; });
+    setPackageBounds((prev) => { const n = { ...prev }; delete n[name]; return n; });
     dropPin(name);
     if (selectedFiltered === name) setSelectedFiltered(null);
     setDirty(true);
@@ -328,6 +420,9 @@ export const CatalogBrowser: React.FC = () => {
     setImported(new Set());
     setImportedChannels({});
     setPinnedBundles({});
+    setDefaultChannels({});
+    setPreviousVersions({});
+    setPackageBounds({});
     setSelectedFiltered(null);
     setDirty(true);
   };
@@ -343,7 +438,26 @@ export const CatalogBrowser: React.FC = () => {
       const ch = pkg[channelName] || { minVersion: '', maxVersion: '' };
       return { ...prev, [pkgName]: { ...pkg, [channelName]: { ...ch, [field]: value } } };
     });
+    if (value) {
+      setPreviousVersions((prev) => {
+        if (!prev[pkgName] || prev[pkgName] === '0') return prev;
+        const n = { ...prev };
+        delete n[pkgName];
+        return n;
+      });
+      setPreviousVersionsTouched((prev) => new Set([...prev, pkgName]));
+    }
     setDirty(true);
+  };
+
+  const isPackageHeadsOnly = (pkgName: string): boolean => {
+    if (pkgName in pinnedBundles) return false;
+    if ((importedChannels[pkgName]?.size ?? 0) > 0) return false;
+    const chConstraints = versionMap[pkgName] || {};
+    if (Object.values(chConstraints).some((v) => Boolean(v.minVersion || v.maxVersion))) return false;
+    const bounds = packageBounds[pkgName];
+    if (bounds && (bounds.minVersion || bounds.maxVersion)) return false;
+    return true;
   };
 
   const handleSave = async () => {
@@ -353,13 +467,29 @@ export const CatalogBrowser: React.FC = () => {
       setError(`Select at least one bundle to pin for: ${emptyPins.join(', ')} (or turn pinning off).`);
       return;
     }
+    const invalidRetention = importedPackages
+      .filter((p) => isPackageHeadsOnly(p.name) && !parsePreviousVersions(previousVersions[p.name]).valid)
+      .map((p) => p.name);
+    if (invalidRetention.length > 0) {
+      setError(`Previous versions must be a whole number (0 or greater) for: ${invalidRetention.join(', ')}.`);
+      return;
+    }
     setSaving(true);
     setError(null);
     setSuccessMsg(null);
-    const packages = importedPackages.map((p) => {
+    const packages: PackageConstraint[] = importedPackages.map((p) => {
+      const defaultChannel = defaultChannels[p.name] ?? '';
       const pins = pinnedBundles[p.name];
       if (pins && pins.size > 0) {
-        return { name: p.name, bundles: [...pins].sort() };
+        return {
+          name: p.name,
+          bundles: [...pins].sort(),
+          channels: [],
+          minVersion: '',
+          maxVersion: '',
+          previousVersions: 0,
+          defaultChannel,
+        };
       }
       const pkgConstraints = versionMap[p.name] || {};
       const selectedChans = importedChannels[p.name];
@@ -381,13 +511,35 @@ export const CatalogBrowser: React.FC = () => {
             maxVersion: pkgConstraints[c.name]?.maxVersion || undefined,
           }));
       }
-      // An explicit empty list clears a pin the package may have had.
-      return { name: p.name, channels, bundles: [] as string[] };
+      const entry: PackageConstraint = {
+        name: p.name,
+        channels,
+        defaultChannel,
+        // An explicit empty list clears a pin the package may have had.
+        bundles: [],
+      };
+      if (clearedPackageBounds.has(p.name)) {
+        entry.minVersion = '';
+        entry.maxVersion = '';
+      }
+      const parsedPV = parsePreviousVersions(previousVersions[p.name]);
+      if (isPackageHeadsOnly(p.name)) {
+        entry.previousVersions = parsedPV.value;
+      } else if (previousVersionsTouched.has(p.name) || parsedPV.value === 0) {
+        entry.previousVersions = 0;
+      }
+      return entry;
     });
+    // Preserve packages defined in the spec that are not present in the upstream listing.
+    for (const name of unknownConstraintNames) {
+      packages.push({ name });
+    }
     const exclude = upstream.filter((p) => !imported.has(p.name)).map((p) => p.name);
     try {
       await patchCatalogPackages(namespace, imageSetName, slug, { packages, exclude });
       setDirty(false);
+      setPreviousVersionsTouched(new Set());
+      setClearedPackageBounds(new Set());
       setSuccessMsg(`Saved — ${packages.length} packages included, ${exclude.length} excluded.`);
     } catch (e) {
       setError((e as Error).message);
@@ -718,6 +870,22 @@ export const CatalogBrowser: React.FC = () => {
               )}
               {importedPackages.map((p) => {
                 const expanded = expandedFiltered.has(p.name);
+                const isPinned = p.name in pinnedBundles;
+                const headsOnly = isPackageHeadsOnly(p.name);
+                const dcOverride = defaultChannels[p.name] ?? '';
+                const pvRaw = previousVersions[p.name] ?? '';
+                const pvParsed = parsePreviousVersions(pvRaw);
+                const bounds = packageBounds[p.name];
+                const hasBounds = Boolean(bounds && (bounds.minVersion || bounds.maxVersion));
+                const activeChannels = isPinned ? p.channels : getImportedChannels(p);
+                const activeChannelNames = activeChannels.map((c) => c.name);
+                const dcMissingFromSelection = Boolean(
+                  dcOverride && !isPinned && activeChannelNames.length > 0 && !activeChannelNames.includes(dcOverride),
+                );
+                const dcSelectOptions = dcOverride && !activeChannelNames.includes(dcOverride)
+                  ? [dcOverride, ...activeChannelNames]
+                  : activeChannelNames;
+
                 return (
                   <React.Fragment key={p.name}>
                     <div
@@ -747,9 +915,25 @@ export const CatalogBrowser: React.FC = () => {
                       <div>
                         <div className="mirror-dual-row__name">{p.name}</div>
                         <div className="mirror-dual-row__meta">
-                          {pinnedBundles[p.name]
-                            ? `${pinnedBundles[p.name].size} bundle(s) pinned`
-                            : <>{p.channels.length} channels · default: <code style={{ fontSize: 10 }}>{p.defaultChannel}</code></>}
+                          {isPinned ? (
+                            <>
+                              {pinnedBundles[p.name].size} bundle(s) pinned
+                              {dcOverride && <> · default: <code style={{ fontSize: 10 }}>{dcOverride}</code></>}
+                            </>
+                          ) : (
+                            <>
+                              {activeChannels.length === p.channels.length
+                                ? `${p.channels.length} channels`
+                                : `${activeChannels.length}/${p.channels.length} channels`}
+                              {headsOnly && pvParsed.valid && pvParsed.value > 0 && ` · head + ${pvParsed.value} prev`}
+                              {' · '}
+                              {dcOverride ? (
+                                <>default override: <code style={{ fontSize: 10 }}>{dcOverride}</code></>
+                              ) : (
+                                <>default: <code style={{ fontSize: 10 }}>{p.defaultChannel}</code></>
+                              )}
+                            </>
+                          )}
                         </div>
                       </div>
                       <button
@@ -769,19 +953,137 @@ export const CatalogBrowser: React.FC = () => {
                       </button>
                     </div>
                     {expanded && (
-                      <div className="mirror-dual-channel" style={{ gridTemplateColumns: '20px 1fr' }}>
+                      <div
+                        className="mirror-dual-channel"
+                        style={{ gridTemplateColumns: '20px 1fr', alignItems: 'start' }}
+                        onClick={(e) => e.stopPropagation()}
+                      >
                         <span />
-                        <label style={{ display: 'flex', gap: 6, alignItems: 'center', cursor: 'pointer' }}>
-                          <input
-                            type="checkbox"
-                            checked={p.name in pinnedBundles}
+                        <div style={{ display: 'grid', gap: 10 }}>
+                          <Checkbox
+                            id={`pkg-pin-${p.name}`}
+                            label="Pin specific bundles"
+                            description="Selects exact bundles by name. Replaces channel filters, version ranges, and previous versions."
+                            isChecked={isPinned}
                             onChange={() => togglePinning(p.name)}
                           />
-                          Pin specific bundles
-                          <span style={{ color: 'var(--pf-v6-global--Color--200)', fontSize: 10 }}>
-                            (replaces channel and version filters)
-                          </span>
-                        </label>
+
+                          <Flex gap={{ default: 'gapMd' }} flexWrap={{ default: 'wrap' }} alignItems={{ default: 'alignItemsFlexStart' }}>
+                            <FlexItem style={{ minWidth: 180, flex: '1 1 180px' }}>
+                              <FormGroup label="Default channel" fieldId={`pkg-default-channel-${p.name}`}>
+                                <Flex gap={{ default: 'gapXs' }} alignItems={{ default: 'alignItemsCenter' }}>
+                                  <FlexItem grow={{ default: 'grow' }}>
+                                    <FormSelect
+                                      id={`pkg-default-channel-${p.name}`}
+                                      aria-label={`Default channel for ${p.name}`}
+                                      value={dcOverride}
+                                      onChange={(_e, v) => setPackageDefaultChannel(p.name, v)}
+                                    >
+                                      <FormSelectOption
+                                        value=""
+                                        label={`Catalog default (${p.defaultChannel || 'none'})`}
+                                      />
+                                      {dcSelectOptions.map((chName) => (
+                                        <FormSelectOption key={chName} value={chName} label={chName} />
+                                      ))}
+                                    </FormSelect>
+                                  </FlexItem>
+                                  {dcOverride && (
+                                    <FlexItem>
+                                      <Button
+                                        variant="link"
+                                        size="sm"
+                                        isInline
+                                        onClick={() => setPackageDefaultChannel(p.name, '')}
+                                      >
+                                        Reset
+                                      </Button>
+                                    </FlexItem>
+                                  )}
+                                </Flex>
+                                {dcMissingFromSelection && (
+                                  <FormHelperText>
+                                    <HelperText>
+                                      <HelperTextItem variant="warning">
+                                        Channel &ldquo;{dcOverride}&rdquo; is not among the selected channels; the catalog builder will repoint it if filtered out.
+                                      </HelperTextItem>
+                                    </HelperText>
+                                  </FormHelperText>
+                                )}
+                              </FormGroup>
+                            </FlexItem>
+
+                            <FlexItem style={{ minWidth: 170, flex: '1 1 170px' }}>
+                              <FormGroup label="Previous versions" fieldId={`pkg-prev-versions-${p.name}`}>
+                                <Flex gap={{ default: 'gapXs' }} alignItems={{ default: 'alignItemsCenter' }}>
+                                  <FlexItem grow={{ default: 'grow' }}>
+                                    <TextInput
+                                      id={`pkg-prev-versions-${p.name}`}
+                                      aria-label={`Previous versions for ${p.name}`}
+                                      type="number"
+                                      min={0}
+                                      step={1}
+                                      placeholder="0 (head only)"
+                                      value={pvRaw}
+                                      isDisabled={!headsOnly}
+                                      validated={headsOnly && !pvParsed.valid ? 'error' : 'default'}
+                                      onChange={(_e, v) => setPackagePreviousVersions(p.name, v)}
+                                    />
+                                  </FlexItem>
+                                  {pvRaw !== '' && pvRaw !== '0' && (
+                                    <FlexItem>
+                                      <Button
+                                        variant="link"
+                                        size="sm"
+                                        isInline
+                                        onClick={() => setPackagePreviousVersions(p.name, '0')}
+                                      >
+                                        Reset
+                                      </Button>
+                                    </FlexItem>
+                                  )}
+                                </Flex>
+                                <FormHelperText>
+                                  <HelperText>
+                                    {headsOnly ? (
+                                      <HelperTextItem variant={!pvParsed.valid ? 'error' : 'default'}>
+                                        {!pvParsed.valid
+                                          ? 'Must be a whole number (0 or greater).'
+                                          : 'Older versions before each channel head to retain (0 = head only).'}
+                                      </HelperTextItem>
+                                    ) : (
+                                      <HelperTextItem variant={pvParsed.value > 0 ? 'warning' : 'default'}>
+                                        {isPinned
+                                          ? 'Cannot be combined with pinned bundles.'
+                                          : 'Applies only in heads-only mode (all channels, no version ranges).'}
+                                      </HelperTextItem>
+                                    )}
+                                  </HelperText>
+                                </FormHelperText>
+                              </FormGroup>
+                            </FlexItem>
+                          </Flex>
+
+                          {hasBounds && (
+                            <Flex gap={{ default: 'gapSm' }} alignItems={{ default: 'alignItemsCenter' }}>
+                              <FlexItem>
+                                <span style={{ fontSize: 11, color: 'var(--pf-v6-global--Color--200)' }}>
+                                  Package version range from spec: {bounds?.minVersion || 'any'} – {bounds?.maxVersion || 'any'}
+                                </span>
+                              </FlexItem>
+                              <FlexItem>
+                                <Button
+                                  variant="link"
+                                  size="sm"
+                                  isInline
+                                  onClick={() => clearPackageVersionBounds(p.name)}
+                                >
+                                  Clear range
+                                </Button>
+                              </FlexItem>
+                            </Flex>
+                          )}
+                        </div>
                       </div>
                     )}
                     {expanded && pinnedBundles[p.name] && (() => {
@@ -798,22 +1100,25 @@ export const CatalogBrowser: React.FC = () => {
                           onClick={(e) => e.stopPropagation()}
                         >
                           <span />
-                          <div style={{ maxHeight: 220, overflowY: 'auto', display: 'grid', gap: 2 }}>
+                          <div style={{ maxHeight: 220, overflowY: 'auto', display: 'grid', gap: 4 }}>
                             {all.length === 0 && (
                               <span style={{ color: 'var(--pf-v6-global--Color--200)' }}>No bundle versions available for this package.</span>
                             )}
                             {all.map((b) => (
-                              <label key={b.name} style={{ display: 'flex', gap: 6, alignItems: 'center', cursor: 'pointer' }}>
-                                <input
-                                  type="checkbox"
-                                  checked={pins.has(b.name)}
-                                  onChange={() => toggleBundle(p.name, b.name)}
-                                />
-                                <span>{b.version || b.name}</span>
-                                {b.version && b.name !== `${p.name}.v${b.version}` && (
-                                  <code style={{ fontSize: 10, color: 'var(--pf-v6-global--Color--200)' }}>{b.name}</code>
-                                )}
-                              </label>
+                              <Checkbox
+                                key={b.name}
+                                id={`pkg-bundle-${p.name}-${b.name}`}
+                                isChecked={pins.has(b.name)}
+                                onChange={() => toggleBundle(p.name, b.name)}
+                                label={
+                                  <>
+                                    <span>{b.version || b.name}</span>
+                                    {b.version && b.name !== `${p.name}.v${b.version}` && (
+                                      <code style={{ fontSize: 10, marginLeft: 6, color: 'var(--pf-v6-global--Color--200)' }}>{b.name}</code>
+                                    )}
+                                  </>
+                                }
+                              />
                             ))}
                           </div>
                         </div>
@@ -887,8 +1192,24 @@ export const CatalogBrowser: React.FC = () => {
               <div className="mirror-dual-pane__footer">
                 <strong>{selectedFiltPkg.name}</strong>
                 <dl className="mirror-kv" style={{ marginTop: 6, fontSize: 12 }}>
-                  <dt>Default channel</dt><dd><code style={{ fontSize: 11 }}>{selectedFiltPkg.defaultChannel}</code></dd>
-                  <dt>Channels</dt><dd>{selectedFiltPkg.channels.length}</dd>
+                  <dt>Default channel</dt>
+                  <dd>
+                    <code style={{ fontSize: 11 }}>
+                      {defaultChannels[selectedFiltPkg.name] || selectedFiltPkg.defaultChannel}
+                    </code>
+                    {defaultChannels[selectedFiltPkg.name] && (
+                      <span style={{ marginLeft: 6, color: 'var(--pf-v6-global--Color--200)' }}>
+                        (overrides {selectedFiltPkg.defaultChannel})
+                      </span>
+                    )}
+                  </dd>
+                  {isPackageHeadsOnly(selectedFiltPkg.name) && parsePreviousVersions(previousVersions[selectedFiltPkg.name]).value > 0 && (
+                    <>
+                      <dt>Retention</dt>
+                      <dd>head + {parsePreviousVersions(previousVersions[selectedFiltPkg.name]).value} previous</dd>
+                    </>
+                  )}
+                  <dt>Channels</dt><dd>{getImportedChannels(selectedFiltPkg).length}</dd>
                 </dl>
               </div>
             )}
@@ -897,7 +1218,7 @@ export const CatalogBrowser: React.FC = () => {
 
         {dirty && (
           <div style={{ marginTop: 16, display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-            <Button variant="tertiary" onClick={() => { setDirty(false); }}>Cancel</Button>
+            <Button variant="tertiary" onClick={() => { setError(null); setReloadCounter((c) => c + 1); }}>Cancel</Button>
             <Button variant="primary" onClick={handleSave} isDisabled={saving} isLoading={saving}>
               Save changes
             </Button>

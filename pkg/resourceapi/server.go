@@ -1,6 +1,7 @@
 package resourceapi
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"embed"
@@ -1550,6 +1551,33 @@ func (s *Server) handlePatchMirrorTargetSpec(w http.ResponseWriter, r *http.Requ
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// optionalField distinguishes between a JSON field being omitted, explicitly
+// set to null (reset/clear), or set to a value.
+type optionalField[T any] struct {
+	Set   bool
+	Value *T
+}
+
+func (o *optionalField[T]) UnmarshalJSON(data []byte) error {
+	o.Set = true
+	if string(bytes.TrimSpace(data)) == "null" {
+		o.Value = nil
+		return nil
+	}
+	var v T
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	o.Value = &v
+	return nil
+}
+
+type requestValidationError struct {
+	msg string
+}
+
+func (e *requestValidationError) Error() string { return e.msg }
+
 type packageChannelConstraint struct {
 	Name       string `json:"name"`
 	MinVersion string `json:"minVersion,omitempty"`
@@ -1557,24 +1585,155 @@ type packageChannelConstraint struct {
 }
 
 type packageConstraint struct {
-	Name       string                     `json:"name"`
-	MinVersion string                     `json:"minVersion,omitempty"`
-	MaxVersion string                     `json:"maxVersion,omitempty"`
-	Channels   []packageChannelConstraint `json:"channels,omitempty"`
+	Name             string                     `json:"name"`
+	MinVersion       string                     `json:"minVersion,omitempty"`
+	MaxVersion       string                     `json:"maxVersion,omitempty"`
+	Channels         []packageChannelConstraint `json:"channels,omitempty"`
+	DefaultChannel   *string                    `json:"defaultChannel,omitempty"`
+	PreviousVersions *int                       `json:"previousVersions,omitempty"`
 	// Bundles selects individual bundles by name (IncludePackage.Bundles).
 	// In a PATCH, an absent field keeps the package's current selection as
-	// long as the package sets no channel/version constraints, so clients
-	// that do not know about bundle selection don't clear it; an explicit
-	// list (also empty) replaces it.
+	// long as the package sets no channel/version/previousVersions constraints,
+	// so clients that do not know about bundle selection don't clear it; an
+	// explicit list (also empty) replaces it.
 	Bundles *[]string `json:"bundles,omitempty"`
 }
 
+type packagePatchItem struct {
+	Name             string                                    `json:"name"`
+	MinVersion       optionalField[string]                     `json:"minVersion"`
+	MaxVersion       optionalField[string]                     `json:"maxVersion"`
+	Channels         optionalField[[]packageChannelConstraint] `json:"channels"`
+	DefaultChannel   optionalField[string]                     `json:"defaultChannel"`
+	PreviousVersions optionalField[int]                        `json:"previousVersions"`
+	Bundles          optionalField[[]string]                   `json:"bundles"`
+}
+
 type packagePatchBody struct {
-	// Packages carries per-package version constraints (new format).
-	Packages []packageConstraint `json:"packages,omitempty"`
+	// Packages carries per-package constraints (new format).
+	Packages []packagePatchItem `json:"packages,omitempty"`
 	// Include is the legacy simple-name list (no version constraints).
 	Include []string `json:"include,omitempty"`
 	Exclude []string `json:"exclude"`
+}
+
+func resolveOptionalString(opt optionalField[string], prev string, hasPrev bool) string {
+	if opt.Set {
+		if opt.Value == nil {
+			return ""
+		}
+		return strings.TrimSpace(*opt.Value)
+	}
+	if hasPrev {
+		return prev
+	}
+	return ""
+}
+
+func resolvePatchedChannels(pkgName string, opt optionalField[[]packageChannelConstraint], prev []mirrorv1alpha1.IncludeChannel, hasPrev bool) ([]mirrorv1alpha1.IncludeChannel, error) {
+	if !opt.Set {
+		if hasPrev {
+			return prev, nil
+		}
+		return nil, nil
+	}
+	if opt.Value == nil {
+		return nil, nil
+	}
+	out := make([]mirrorv1alpha1.IncludeChannel, 0, len(*opt.Value))
+	for _, ch := range *opt.Value {
+		chName := strings.TrimSpace(ch.Name)
+		if chName == "" {
+			return nil, &requestValidationError{
+				msg: fmt.Sprintf("package %q: channel name must not be empty", pkgName),
+			}
+		}
+		out = append(out, mirrorv1alpha1.IncludeChannel{
+			Name: chName,
+			IncludeBundle: mirrorv1alpha1.IncludeBundle{
+				MinVersion: strings.TrimSpace(ch.MinVersion),
+				MaxVersion: strings.TrimSpace(ch.MaxVersion),
+			},
+		})
+	}
+	return out, nil
+}
+
+func resolvePatchedBundles(pkgName string, opt optionalField[[]string], prev []mirrorv1alpha1.SelectedBundle, keepExisting bool) ([]mirrorv1alpha1.SelectedBundle, error) {
+	if !opt.Set {
+		if keepExisting {
+			return prev, nil
+		}
+		return nil, nil
+	}
+	if opt.Value == nil {
+		return nil, nil
+	}
+	out := make([]mirrorv1alpha1.SelectedBundle, 0, len(*opt.Value))
+	for _, b := range *opt.Value {
+		bName := strings.TrimSpace(b)
+		if bName == "" {
+			return nil, &requestValidationError{
+				msg: fmt.Sprintf("package %q: bundle name must not be empty", pkgName),
+			}
+		}
+		out = append(out, mirrorv1alpha1.SelectedBundle{Name: bName})
+	}
+	return out, nil
+}
+
+func buildPatchedIncludePackage(pc packagePatchItem, prev mirrorv1alpha1.IncludePackage, hasPrev bool) (mirrorv1alpha1.IncludePackage, error) {
+	name := strings.TrimSpace(pc.Name)
+	if name == "" {
+		return mirrorv1alpha1.IncludePackage{}, &requestValidationError{msg: "package name must not be empty"}
+	}
+	p := mirrorv1alpha1.IncludePackage{
+		Name:           name,
+		DefaultChannel: resolveOptionalString(pc.DefaultChannel, prev.DefaultChannel, hasPrev),
+		IncludeBundle: mirrorv1alpha1.IncludeBundle{
+			MinVersion: resolveOptionalString(pc.MinVersion, prev.MinVersion, hasPrev),
+			MaxVersion: resolveOptionalString(pc.MaxVersion, prev.MaxVersion, hasPrev),
+		},
+	}
+
+	channels, err := resolvePatchedChannels(name, pc.Channels, prev.Channels, hasPrev)
+	if err != nil {
+		return mirrorv1alpha1.IncludePackage{}, err
+	}
+	p.Channels = channels
+
+	if pc.PreviousVersions.Set {
+		if pc.PreviousVersions.Value != nil {
+			if *pc.PreviousVersions.Value < 0 {
+				return mirrorv1alpha1.IncludePackage{}, &requestValidationError{
+					msg: fmt.Sprintf("package %q: previousVersions must be 0 or greater", name),
+				}
+			}
+			p.PreviousVersions = *pc.PreviousVersions.Value
+		}
+	} else if hasPrev {
+		p.PreviousVersions = prev.PreviousVersions
+	}
+
+	hasChannelOrVersionFilter := len(p.Channels) > 0 || p.MinVersion != "" || p.MaxVersion != ""
+	bundles, err := resolvePatchedBundles(name, pc.Bundles, prev.Bundles, hasPrev && !hasChannelOrVersionFilter && p.PreviousVersions == 0)
+	if err != nil {
+		return mirrorv1alpha1.IncludePackage{}, err
+	}
+	p.Bundles = bundles
+
+	if len(p.Bundles) > 0 && (hasChannelOrVersionFilter || p.PreviousVersions > 0) {
+		return mirrorv1alpha1.IncludePackage{}, &requestValidationError{
+			msg: fmt.Sprintf("package %q: bundles cannot be combined with channels, minVersion, maxVersion or previousVersions", name),
+		}
+	}
+	if pc.PreviousVersions.Set && p.PreviousVersions > 0 && hasChannelOrVersionFilter {
+		return mirrorv1alpha1.IncludePackage{}, &requestValidationError{
+			msg: fmt.Sprintf("package %q: previousVersions only applies in heads-only mode and cannot be combined with channels, minVersion or maxVersion", name),
+		}
+	}
+
+	return p, nil
 }
 
 type releaseChannelConstraint struct {
@@ -1652,46 +1811,31 @@ func (s *Server) handlePatchCatalogPackages(w http.ResponseWriter, r *http.Reque
 			}
 			found = true
 			// Rebuild the package list. Prefer the extended `packages` format
-			// (which carries per-channel version constraints) over the legacy
-			// `include` string array.
-			existingBundles := make(map[string][]mirrorv1alpha1.SelectedBundle, len(op.Packages))
+			// (which carries per-channel version constraints, retention, default
+			// channel, and pinned bundles) over the legacy `include` string array.
+			existingPkgs := make(map[string]mirrorv1alpha1.IncludePackage, len(op.Packages))
 			for _, p := range op.Packages {
-				if len(p.Bundles) > 0 {
-					existingBundles[p.Name] = p.Bundles
-				}
+				existingPkgs[p.Name] = p
 			}
 			var packages []mirrorv1alpha1.IncludePackage
 			if len(patch.Packages) > 0 {
 				for _, pc := range patch.Packages {
-					p := mirrorv1alpha1.IncludePackage{
-						Name: pc.Name,
-						IncludeBundle: mirrorv1alpha1.IncludeBundle{
-							MinVersion: pc.MinVersion,
-							MaxVersion: pc.MaxVersion,
-						},
-					}
-					for _, ch := range pc.Channels {
-						p.Channels = append(p.Channels, mirrorv1alpha1.IncludeChannel{
-							Name: ch.Name,
-							IncludeBundle: mirrorv1alpha1.IncludeBundle{
-								MinVersion: ch.MinVersion,
-								MaxVersion: ch.MaxVersion,
-							},
-						})
-					}
-					switch {
-					case pc.Bundles != nil:
-						for _, b := range *pc.Bundles {
-							p.Bundles = append(p.Bundles, mirrorv1alpha1.SelectedBundle{Name: b})
-						}
-					case len(p.Channels) == 0 && p.MinVersion == "" && p.MaxVersion == "":
-						p.Bundles = existingBundles[p.Name]
+					prev, hasPrev := existingPkgs[strings.TrimSpace(pc.Name)]
+					p, err := buildPatchedIncludePackage(pc, prev, hasPrev)
+					if err != nil {
+						return err
 					}
 					packages = append(packages, p)
 				}
 			} else {
 				for _, inc := range patch.Include {
-					packages = append(packages, mirrorv1alpha1.IncludePackage{Name: inc, Bundles: existingBundles[inc]})
+					prev := existingPkgs[inc]
+					packages = append(packages, mirrorv1alpha1.IncludePackage{
+						Name:             inc,
+						DefaultChannel:   prev.DefaultChannel,
+						PreviousVersions: prev.PreviousVersions,
+						Bundles:          prev.Bundles,
+					})
 				}
 			}
 			is.Spec.Mirror.Operators[i].Packages = packages
@@ -1703,9 +1847,14 @@ func (s *Server) handlePatchCatalogPackages(w http.ResponseWriter, r *http.Reque
 	})
 
 	if err != nil {
+		var valErr *requestValidationError
 		switch {
+		case errors.As(err, &valErr):
+			http.Error(w, valErr.Error(), http.StatusBadRequest)
 		case errors.Is(err, errCatalogSlugNotFound):
 			http.Error(w, fmt.Sprintf("catalog slug %q not found in ImageSet", slug), http.StatusNotFound)
+		case apierrors.IsInvalid(err):
+			http.Error(w, fmt.Sprintf("invalid ImageSet spec: %v", err), http.StatusBadRequest)
 		case apierrors.IsNotFound(err):
 			http.Error(w, "ImageSet not found", http.StatusNotFound)
 		case apierrors.IsForbidden(err):
@@ -1747,6 +1896,14 @@ func (s *Server) handleGetPackageConstraints(w http.ResponseWriter, r *http.Requ
 				MinVersion: pkg.MinVersion,
 				MaxVersion: pkg.MaxVersion,
 			}
+			if pkg.DefaultChannel != "" {
+				dc := pkg.DefaultChannel
+				pc.DefaultChannel = &dc
+			}
+			if pkg.PreviousVersions > 0 {
+				pv := pkg.PreviousVersions
+				pc.PreviousVersions = &pv
+			}
 			for _, ch := range pkg.Channels {
 				pc.Channels = append(pc.Channels, packageChannelConstraint{
 					Name:       ch.Name,
@@ -1772,25 +1929,55 @@ func (s *Server) handleGetPackageConstraints(w http.ResponseWriter, r *http.Requ
 	_ = json.NewEncoder(w).Encode(result)
 }
 
-// operatorEntry is the JSON wire format for a single spec.mirror.operators
-// entry. Package filters are edited separately via
-// /catalogs/{slug}/packages, keyed by CatalogSlug(catalog); PackagesConfigured
-// and SignatureVerificationConfigured are read-only hints so the UI can
-// surface that state without exposing the full nested shape here.
-type operatorEntry struct {
-	Catalog                         string `json:"catalog"`
-	TargetCatalog                   string `json:"targetCatalog,omitempty"`
-	TargetTag                       string `json:"targetTag,omitempty"`
-	Full                            bool   `json:"full,omitempty"`
-	SkipDependencies                bool   `json:"skipDependencies,omitempty"`
-	PackagesConfigured              bool   `json:"packagesConfigured,omitempty"`
-	CatalogSourceConfigured         bool   `json:"catalogSourceConfigured,omitempty"`
-	SignatureVerificationConfigured bool   `json:"signatureVerificationConfigured,omitempty"`
+// secretKeyRefWire identifies a single key in a Secret in the ImageSet's
+// namespace. Only the reference (name and key) is ever read or written — the
+// Resource API never retrieves or exposes Secret contents.
+type secretKeyRefWire struct {
+	Name string `json:"name"`
+	Key  string `json:"key"`
 }
 
-// operatorsSpec is the JSON wire format for GET/PATCH spec.mirror.operators.
+// catalogSignatureVerificationWire is the JSON wire format for
+// Operator.SignatureVerification.
+type catalogSignatureVerificationWire struct {
+	PublicKeySecretRef secretKeyRefWire `json:"publicKeySecretRef"`
+}
+
+// operatorEntry is the JSON wire format for a single spec.mirror.operators
+// entry. Package filters are edited separately via /catalogs/{slug}/packages,
+// keyed by CatalogSlug(catalog). PackagesConfigured, CatalogSourceConfigured
+// and SignatureVerificationConfigured remain as compatibility hints.
+type operatorEntry struct {
+	Catalog                         string                            `json:"catalog"`
+	TargetCatalog                   string                            `json:"targetCatalog,omitempty"`
+	TargetTag                       string                            `json:"targetTag,omitempty"`
+	Full                            bool                              `json:"full,omitempty"`
+	SkipDependencies                bool                              `json:"skipDependencies,omitempty"`
+	PackagesConfigured              bool                              `json:"packagesConfigured,omitempty"`
+	CatalogSourceConfigured         bool                              `json:"catalogSourceConfigured,omitempty"`
+	SignatureVerificationConfigured bool                              `json:"signatureVerificationConfigured,omitempty"`
+	SignatureVerification           *catalogSignatureVerificationWire `json:"signatureVerification,omitempty"`
+}
+
+// operatorsSpec is the JSON wire format for GET spec.mirror.operators.
 type operatorsSpec struct {
 	Operators []operatorEntry `json:"operators"`
+}
+
+// operatorPatchEntry is the JSON wire format for PATCH spec.mirror.operators.
+// SignatureVerification uses optionalField so omitted fields preserve existing
+// config while an explicit null clears it.
+type operatorPatchEntry struct {
+	Catalog               string                                          `json:"catalog"`
+	TargetCatalog         string                                          `json:"targetCatalog,omitempty"`
+	TargetTag             string                                          `json:"targetTag,omitempty"`
+	Full                  bool                                            `json:"full,omitempty"`
+	SkipDependencies      bool                                            `json:"skipDependencies,omitempty"`
+	SignatureVerification optionalField[catalogSignatureVerificationWire] `json:"signatureVerification"`
+}
+
+type operatorsPatchSpec struct {
+	Operators []operatorPatchEntry `json:"operators"`
 }
 
 // handleGetOperators returns the current spec.mirror.operators list.
@@ -1811,7 +1998,7 @@ func (s *Server) handleGetOperators(w http.ResponseWriter, r *http.Request) {
 
 	resp := operatorsSpec{Operators: []operatorEntry{}}
 	for _, op := range is.Spec.Mirror.Operators {
-		resp.Operators = append(resp.Operators, operatorEntry{
+		entry := operatorEntry{
 			Catalog:                         op.Catalog,
 			TargetCatalog:                   op.TargetCatalog,
 			TargetTag:                       op.TargetTag,
@@ -1820,7 +2007,16 @@ func (s *Server) handleGetOperators(w http.ResponseWriter, r *http.Request) {
 			PackagesConfigured:              len(op.Packages) > 0,
 			CatalogSourceConfigured:         op.CatalogSource != nil,
 			SignatureVerificationConfigured: op.SignatureVerification != nil,
-		})
+		}
+		if op.SignatureVerification != nil {
+			entry.SignatureVerification = &catalogSignatureVerificationWire{
+				PublicKeySecretRef: secretKeyRefWire{
+					Name: op.SignatureVerification.PublicKeySecretRef.Name,
+					Key:  op.SignatureVerification.PublicKeySecretRef.Key,
+				},
+			}
+		}
+		resp.Operators = append(resp.Operators, entry)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -1829,10 +2025,11 @@ func (s *Server) handleGetOperators(w http.ResponseWriter, r *http.Request) {
 
 // handlePatchOperators replaces spec.mirror.operators. Entries whose catalog
 // reference matches an existing entry keep their existing package filters
-// (spec.mirror.operators[].packages, edited via .../catalogs/{slug}/packages)
-// and cosign signature verification config — those aren't part of this
-// wire format, and a naive replace would otherwise silently wipe them out
-// whenever the operator list is saved from the UI.
+// (spec.mirror.operators[].packages, edited via .../catalogs/{slug}/packages),
+// CatalogSource options, and — when signatureVerification is omitted — their
+// existing cosign signature verification config. Sending signatureVerification
+// as null explicitly clears it; sending an object validates and updates the
+// Secret reference (name and key only; Secret contents are never fetched).
 func (s *Server) handlePatchOperators(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	namespace, name := vars["namespace"], vars["name"]
@@ -1843,7 +2040,7 @@ func (s *Server) handlePatchOperators(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to read body", http.StatusBadRequest)
 		return
 	}
-	var patch operatorsSpec
+	var patch operatorsPatchSpec
 	if err := json.Unmarshal(body, &patch); err != nil {
 		http.Error(w, "invalid JSON body", http.StatusBadRequest)
 		return
@@ -1868,10 +2065,40 @@ func (s *Server) handlePatchOperators(w http.ResponseWriter, r *http.Request) {
 				Full:             po.Full,
 				SkipDependencies: po.SkipDependencies,
 			}
-			if prev, ok := existing[po.Catalog]; ok {
+			prev, hasPrev := existing[po.Catalog]
+			if hasPrev {
 				op.IncludeConfig = prev.IncludeConfig
-				op.SignatureVerification = prev.SignatureVerification
 				op.CatalogSource = prev.CatalogSource
+			}
+			if po.SignatureVerification.Set {
+				if po.SignatureVerification.Value != nil {
+					ref := po.SignatureVerification.Value.PublicKeySecretRef
+					secretName := strings.TrimSpace(ref.Name)
+					secretKey := strings.TrimSpace(ref.Key)
+					if secretName == "" {
+						return &requestValidationError{
+							msg: fmt.Sprintf("catalog %q: signatureVerification.publicKeySecretRef.name must not be empty", po.Catalog),
+						}
+					}
+					if secretKey == "" {
+						return &requestValidationError{
+							msg: fmt.Sprintf("catalog %q: signatureVerification.publicKeySecretRef.key must not be empty", po.Catalog),
+						}
+					}
+					var optional *bool
+					if hasPrev && prev.SignatureVerification != nil {
+						optional = prev.SignatureVerification.PublicKeySecretRef.Optional
+					}
+					op.SignatureVerification = &mirrorv1alpha1.CosignVerification{
+						PublicKeySecretRef: corev1.SecretKeySelector{
+							LocalObjectReference: corev1.LocalObjectReference{Name: secretName},
+							Key:                  secretKey,
+							Optional:             optional,
+						},
+					}
+				}
+			} else if hasPrev {
+				op.SignatureVerification = prev.SignatureVerification
 			}
 			operators = append(operators, op)
 		}
@@ -1879,11 +2106,17 @@ func (s *Server) handlePatchOperators(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		if apierrors.IsNotFound(err) {
+		var valErr *requestValidationError
+		switch {
+		case errors.As(err, &valErr):
+			http.Error(w, valErr.Error(), http.StatusBadRequest)
+		case apierrors.IsInvalid(err):
+			http.Error(w, fmt.Sprintf("invalid ImageSet spec: %v", err), http.StatusBadRequest)
+		case apierrors.IsNotFound(err):
 			http.Error(w, "ImageSet not found", http.StatusNotFound)
-		} else if apierrors.IsForbidden(err) {
+		case apierrors.IsForbidden(err):
 			http.Error(w, "forbidden: insufficient permissions", http.StatusForbidden)
-		} else {
+		default:
 			http.Error(w, fmt.Sprintf("update ImageSet: %v", err), http.StatusInternalServerError)
 		}
 		return

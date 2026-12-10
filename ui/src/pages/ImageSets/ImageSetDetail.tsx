@@ -15,6 +15,9 @@ import {
   Flex,
   FlexItem,
   FormGroup,
+  FormHelperText,
+  HelperText,
+  HelperTextItem,
   Label,
   Spinner,
   Switch,
@@ -386,12 +389,80 @@ export const ImageSetDetail: React.FC = () => {
     setOperatorsDirty(true);
   };
 
+  const toggleOperatorSignatureVerification = (idx: number, enabled: boolean) => {
+    setOperators((prev) =>
+      prev.map((op, i) =>
+        i === idx
+          ? {
+              ...op,
+              signatureVerification: enabled
+                ? { publicKeySecretRef: { name: '', key: '' } }
+                : null,
+            }
+          : op,
+      ),
+    );
+    setOperatorsDirty(true);
+    setOperatorsError(null);
+  };
+
+  const updateOperatorSignatureRef = (idx: number, field: 'name' | 'key', value: string) => {
+    setOperators((prev) =>
+      prev.map((op, i) =>
+        i === idx
+          ? {
+              ...op,
+              signatureVerification: {
+                publicKeySecretRef: {
+                  name: op.signatureVerification?.publicKeySecretRef.name ?? '',
+                  key: op.signatureVerification?.publicKeySecretRef.key ?? '',
+                  [field]: value,
+                },
+              },
+            }
+          : op,
+      ),
+    );
+    setOperatorsDirty(true);
+    setOperatorsError(null);
+  };
+
+  const operatorHasInvalidSignatureRef = (op: OperatorEntry): boolean => {
+    if (!op.catalog.trim() || !op.signatureVerification) return false;
+    return (
+      !op.signatureVerification.publicKeySecretRef.name.trim() ||
+      !op.signatureVerification.publicKeySecretRef.key.trim()
+    );
+  };
+
+  const operatorsHaveValidationErrors = operators.some(operatorHasInvalidSignatureRef);
+
   const saveOperators = async () => {
     if (!target?.namespace || !imageSetName) return;
+    if (operatorsHaveValidationErrors) {
+      setOperatorsError('Catalog signature verification requires both a Secret name and key (or turn verification off).');
+      return;
+    }
     setOperatorsSaving(true);
     setOperatorsError(null);
     try {
-      const cleaned = operators.filter((op) => op.catalog.trim() !== '');
+      const cleaned: OperatorEntry[] = operators
+        .filter((op) => op.catalog.trim() !== '')
+        .map((op) => ({
+          catalog: op.catalog.trim(),
+          targetCatalog: op.targetCatalog?.trim() || undefined,
+          targetTag: op.targetTag?.trim() || undefined,
+          full: op.full,
+          skipDependencies: op.skipDependencies,
+          signatureVerification: op.signatureVerification
+            ? {
+                publicKeySecretRef: {
+                  name: op.signatureVerification.publicKeySecretRef.name.trim(),
+                  key: op.signatureVerification.publicKeySecretRef.key.trim(),
+                },
+              }
+            : null,
+        }));
       await patchOperators(target.namespace, imageSetName, cleaned);
       const spec = await getOperators(target.namespace, imageSetName);
       setOperators(spec.operators ?? []);
@@ -823,6 +894,12 @@ export const ImageSetDetail: React.FC = () => {
                           {settingsError}
                         </Alert>
                       )}
+                      <p style={{ marginTop: 8 }}>
+                        ImageSet-wide presence check: requires every mirrored image to carry a well-formed cosign
+                        signature at the destination, without pinning a specific signer key. To cryptographically verify
+                        an operator catalog index against a trusted public key before mirroring, configure{' '}
+                        <strong>Verify catalog signature</strong> on that catalog in the <strong>Operators</strong> tab.
+                      </p>
                     </DescriptionListDescription>
                   </DescriptionListGroup>
                 </DescriptionList>
@@ -875,11 +952,17 @@ export const ImageSetDetail: React.FC = () => {
           <Card>
             <CardTitle>Operator catalogs (spec)</CardTitle>
             <CardBody>
-              <p>
-                Catalogs to mirror. Package filters for an already-resolved catalog
-                are edited from the <strong>Catalogs</strong> tab once it appears there;
-                adding a catalog here starts with no filters (mirrors everything) until
-                one is configured. Cosign signature verification is kubectl-only.
+              <p style={{ marginBottom: 16 }}>
+                Catalogs to mirror. Package filters (channels, version bounds,{' '}
+                <code className="mirror-mono">previousVersions</code>,{' '}
+                <code className="mirror-mono">defaultChannel</code>, and pinned bundles) for an already-resolved
+                catalog are edited from the <strong>Catalogs</strong> tab once it appears there; adding a catalog here
+                starts with no filters (mirrors everything) until configured. Per-catalog{' '}
+                <strong>Signature verification</strong> verifies the catalog index image against a pinned cosign public
+                key Secret in namespace <code className="mirror-mono">{target.namespace}</code> before resolution —
+                unlike ImageSet-wide <strong>Require signed images</strong> (Overview tab), which only checks signature
+                presence across all mirrored images without pinning a key. Only the Secret name and key reference are
+                stored; Secret contents are never retrieved or displayed.
               </p>
               {operatorsError && (
                 <Alert variant="danger" title="Failed to load or save operators" isInline style={{ marginBottom: 16 }}>
@@ -890,77 +973,168 @@ export const ImageSetDetail: React.FC = () => {
                 <Spinner size="md" />
               ) : (
                 <>
-                  <Table aria-label="Operators" variant="compact">
-                    <Thead>
-                      <Tr>
-                        <Th>Catalog</Th>
-                        <Th>Target catalog</Th>
-                        <Th>Target tag</Th>
-                        <Th>Full</Th>
-                        <Th>Skip deps</Th>
-                        <Th screenReaderText="Actions" />
-                      </Tr>
-                    </Thead>
-                    <Tbody>
-                      {operators.map((op, idx) => (
-                        <Tr key={idx}>
-                          <Td dataLabel="Catalog">
-                            <TextInput
-                              aria-label="Catalog"
-                              placeholder="e.g. registry.redhat.io/redhat/redhat-operator-index:v4.21"
-                              value={op.catalog}
-                              onChange={(_e, v) => updateOperator(idx, 'catalog', v)}
-                            />
+                  {operators.map((op, idx) => {
+                    const sigRef = op.signatureVerification?.publicKeySecretRef;
+                    const sigEnabled = op.signatureVerification != null;
+                    const nameMissing = sigEnabled && !sigRef?.name.trim();
+                    const keyMissing = sigEnabled && !sigRef?.key.trim();
+                    return (
+                      <Card key={idx} isCompact style={{ marginBottom: 16 }}>
+                        <CardBody>
+                          <Flex gap={{ default: 'gapMd' }} alignItems={{ default: 'alignItemsFlexEnd' }} flexWrap={{ default: 'wrap' }}>
+                            <FlexItem grow={{ default: 'grow' }} style={{ minWidth: 260 }}>
+                              <FormGroup label="Catalog" isRequired fieldId={`operator-catalog-${idx}`}>
+                                <TextInput
+                                  id={`operator-catalog-${idx}`}
+                                  aria-label="Catalog"
+                                  placeholder="e.g. registry.redhat.io/redhat/redhat-operator-index:v4.21"
+                                  value={op.catalog}
+                                  onChange={(_e, v) => updateOperator(idx, 'catalog', v)}
+                                />
+                              </FormGroup>
+                            </FlexItem>
+                            <FlexItem style={{ minWidth: 180 }}>
+                              <FormGroup label="Target catalog" fieldId={`operator-target-catalog-${idx}`}>
+                                <TextInput
+                                  id={`operator-target-catalog-${idx}`}
+                                  aria-label="Target catalog"
+                                  placeholder="(default)"
+                                  value={op.targetCatalog ?? ''}
+                                  onChange={(_e, v) => updateOperator(idx, 'targetCatalog', v)}
+                                />
+                              </FormGroup>
+                            </FlexItem>
+                            <FlexItem style={{ minWidth: 140 }}>
+                              <FormGroup label="Target tag" fieldId={`operator-target-tag-${idx}`}>
+                                <TextInput
+                                  id={`operator-target-tag-${idx}`}
+                                  aria-label="Target tag"
+                                  placeholder="(default)"
+                                  value={op.targetTag ?? ''}
+                                  onChange={(_e, v) => updateOperator(idx, 'targetTag', v)}
+                                />
+                              </FormGroup>
+                            </FlexItem>
+                            <FlexItem>
+                              <Button
+                                variant="plain"
+                                size="sm"
+                                onClick={() => removeOperator(idx)}
+                                aria-label={`Remove catalog ${op.catalog}`}
+                              >
+                                ×
+                              </Button>
+                            </FlexItem>
+                          </Flex>
+
+                          <Flex gap={{ default: 'gapSm' }} style={{ marginTop: 10 }} alignItems={{ default: 'alignItemsCenter' }} flexWrap={{ default: 'wrap' }}>
                             {op.packagesConfigured && (
-                              <Label isCompact color="blue" style={{ marginTop: 4 }}>packages configured</Label>
+                              <FlexItem><Label isCompact color="blue">packages configured</Label></FlexItem>
                             )}
-                            {op.catalogSourceConfigured && <Label isCompact>CatalogSource options configured</Label>}
-                            {op.signatureVerificationConfigured && (
-                              <Label isCompact color="purple" style={{ marginTop: 4, marginLeft: 4 }}>signature-verified</Label>
+                            {op.catalogSourceConfigured && (
+                              <FlexItem><Label isCompact>CatalogSource options configured</Label></FlexItem>
                             )}
-                          </Td>
-                          <Td dataLabel="Target catalog">
-                            <TextInput
-                              aria-label="Target catalog"
-                              placeholder="(default)"
-                              value={op.targetCatalog ?? ''}
-                              onChange={(_e, v) => updateOperator(idx, 'targetCatalog', v)}
-                            />
-                          </Td>
-                          <Td dataLabel="Target tag">
-                            <TextInput
-                              aria-label="Target tag"
-                              placeholder="(default)"
-                              value={op.targetTag ?? ''}
-                              onChange={(_e, v) => updateOperator(idx, 'targetTag', v)}
-                            />
-                          </Td>
-                          <Td dataLabel="Full">
-                            <Switch
-                              aria-label="Mirror full catalog"
-                              isChecked={!!op.full}
-                              onChange={(_e, checked) => toggleOperatorFlag(idx, 'full', checked)}
-                            />
-                          </Td>
-                          <Td dataLabel="Skip deps">
-                            <Switch
-                              aria-label="Skip dependencies"
-                              isChecked={!!op.skipDependencies}
-                              onChange={(_e, checked) => toggleOperatorFlag(idx, 'skipDependencies', checked)}
-                            />
-                          </Td>
-                          <Td dataLabel="Actions">
-                            <Button variant="plain" size="sm" onClick={() => removeOperator(idx)} aria-label={`Remove catalog ${op.catalog}`}>
-                              ×
-                            </Button>
-                          </Td>
-                        </Tr>
-                      ))}
-                      {operators.length === 0 && (
-                        <Tr><Td colSpan={6}>No operator catalogs configured.</Td></Tr>
-                      )}
-                    </Tbody>
-                  </Table>
+                            {sigEnabled && sigRef?.name.trim() && sigRef?.key.trim() && (
+                              <FlexItem>
+                                <Label isCompact color="purple">
+                                  signature-verified: {sigRef.name.trim()}/{sigRef.key.trim()}
+                                </Label>
+                              </FlexItem>
+                            )}
+                          </Flex>
+
+                          <Flex gap={{ default: 'gapLg' }} style={{ marginTop: 12 }} alignItems={{ default: 'alignItemsCenter' }} flexWrap={{ default: 'wrap' }}>
+                            <FlexItem>
+                              <Switch
+                                id={`operator-full-${idx}`}
+                                label="Mirror full catalog"
+                                isChecked={!!op.full}
+                                onChange={(_e, checked) => toggleOperatorFlag(idx, 'full', checked)}
+                              />
+                            </FlexItem>
+                            <FlexItem>
+                              <Switch
+                                id={`operator-skip-deps-${idx}`}
+                                label="Skip dependencies"
+                                isChecked={!!op.skipDependencies}
+                                onChange={(_e, checked) => toggleOperatorFlag(idx, 'skipDependencies', checked)}
+                              />
+                            </FlexItem>
+                            <FlexItem>
+                              <Checkbox
+                                id={`operator-sig-verify-${idx}`}
+                                label="Verify catalog signature (cosign public key Secret)"
+                                isChecked={sigEnabled}
+                                onChange={(_e, checked) => toggleOperatorSignatureVerification(idx, checked)}
+                              />
+                            </FlexItem>
+                          </Flex>
+
+                          {sigEnabled && (
+                            <div style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--pf-v6-global--BorderColor--100)' }}>
+                              <Flex gap={{ default: 'gapMd' }} alignItems={{ default: 'alignItemsFlexStart' }} flexWrap={{ default: 'wrap' }}>
+                                <FlexItem style={{ minWidth: 220, flex: '1 1 220px' }}>
+                                  <FormGroup label="Public key Secret name" isRequired fieldId={`operator-sig-secret-${idx}`}>
+                                    <TextInput
+                                      id={`operator-sig-secret-${idx}`}
+                                      aria-label={`Public key Secret name for ${op.catalog || 'catalog'}`}
+                                      placeholder="e.g. acme-catalog-key"
+                                      value={sigRef?.name ?? ''}
+                                      validated={nameMissing ? 'error' : 'default'}
+                                      onChange={(_e, v) => updateOperatorSignatureRef(idx, 'name', v)}
+                                    />
+                                    <FormHelperText>
+                                      <HelperText>
+                                        <HelperTextItem variant={nameMissing ? 'error' : 'default'}>
+                                          {nameMissing
+                                            ? 'Secret name is required when signature verification is enabled.'
+                                            : `Secret in namespace ${target.namespace}. Reference only; contents are never fetched.`}
+                                        </HelperTextItem>
+                                      </HelperText>
+                                    </FormHelperText>
+                                  </FormGroup>
+                                </FlexItem>
+                                <FlexItem style={{ minWidth: 180, flex: '1 1 180px' }}>
+                                  <FormGroup label="Secret key" isRequired fieldId={`operator-sig-key-${idx}`}>
+                                    <TextInput
+                                      id={`operator-sig-key-${idx}`}
+                                      aria-label={`Secret key for ${op.catalog || 'catalog'}`}
+                                      placeholder="e.g. cosign.pub"
+                                      value={sigRef?.key ?? ''}
+                                      validated={keyMissing ? 'error' : 'default'}
+                                      onChange={(_e, v) => updateOperatorSignatureRef(idx, 'key', v)}
+                                    />
+                                    <FormHelperText>
+                                      <HelperText>
+                                        <HelperTextItem variant={keyMissing ? 'error' : 'default'}>
+                                          {keyMissing
+                                            ? 'Secret key is required when signature verification is enabled.'
+                                            : 'Data key holding the PEM-encoded cosign public key.'}
+                                        </HelperTextItem>
+                                      </HelperText>
+                                    </FormHelperText>
+                                  </FormGroup>
+                                </FlexItem>
+                                <FlexItem style={{ paddingTop: 28 }}>
+                                  <Button
+                                    variant="link"
+                                    size="sm"
+                                    isInline
+                                    onClick={() => toggleOperatorSignatureVerification(idx, false)}
+                                  >
+                                    Clear verification
+                                  </Button>
+                                </FlexItem>
+                              </Flex>
+                            </div>
+                          )}
+                        </CardBody>
+                      </Card>
+                    );
+                  })}
+                  {operators.length === 0 && (
+                    <p>No operator catalogs configured.</p>
+                  )}
 
                   <Flex style={{ marginTop: 16 }}>
                     <FlexItem>
@@ -972,7 +1146,7 @@ export const ImageSetDetail: React.FC = () => {
                       <Button
                         variant="primary"
                         onClick={saveOperators}
-                        isDisabled={!operatorsDirty || operatorsSaving}
+                        isDisabled={!operatorsDirty || operatorsSaving || operatorsHaveValidationErrors}
                         isLoading={operatorsSaving}
                       >
                         Save

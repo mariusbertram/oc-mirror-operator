@@ -317,10 +317,12 @@ const PACKAGE_CONSTRAINTS = [
     minVersion: '7.11.0',
     maxVersion: '7.11.3',
     channels: [{ name: 'eus-2.6.x' }],
+    defaultChannel: 'eus-2.6.x',
   },
   {
     name: 'cluster-logging',
-    channels: [{ name: 'stable-6.0', minVersion: '6.0.0' }],
+    defaultChannel: 'stable-6.0',
+    previousVersions: 2,
   },
 ];
 
@@ -363,6 +365,13 @@ const IMAGESET_DATA = {
           full: false,
           skipDependencies: false,
           packagesConfigured: true,
+          signatureVerificationConfigured: true,
+          signatureVerification: {
+            publicKeySecretRef: {
+              name: 'redhat-catalog-key',
+              key: 'cosign.pub',
+            },
+          },
         },
       ],
     },
