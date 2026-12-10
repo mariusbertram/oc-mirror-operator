@@ -14,12 +14,20 @@ import {
   DescriptionListTerm,
   Flex,
   FlexItem,
+  Form,
+  FormGroup,
+  FormHelperText,
+  FormSelect,
+  FormSelectOption,
+  HelperText,
+  HelperTextItem,
   Label,
   Spinner,
   Switch,
   Tab,
   Tabs,
   TabTitleText,
+  TextArea,
   TextInput,
   Title,
 } from '@patternfly/react-core';
@@ -537,6 +545,8 @@ const SettingsTab: React.FC<{ target: TargetDetail }> = ({ target }) => {
   const invalid = scannerMode === 'v4' && (effective.length === 0 || versions.length > 10 ||
     versions.length !== new Set(versions).size || effective.some((v) => v.length > 128 ||
       !/^[0-9]+\.[0-9]+(\.[0-9]+)?(-[A-Za-z0-9_.-]+)?$/.test(v)));
+  const registryPrefix = spec.registry.trim().replace(/\/+$/, '');
+  const previewTags = scannerMode === 'legacy' ? ['latest'] : scannerMode === 'v4' && !invalid ? effective : [];
   const save = async () => {
     setSaving(true);
     setError(null);
@@ -545,6 +555,7 @@ const SettingsTab: React.FC<{ target: TargetDetail }> = ({ target }) => {
         ...(primary && { version: primary }), ...(versions.length > 0 && { versions }),
       };
       await patchMirrorTargetSpec(target.namespace, target.name, { ...spec, acsScannerDB: scanner });
+      setSpec((s) => ({ ...s, acsScannerDB: scanner }));
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -649,23 +660,65 @@ const SettingsTab: React.FC<{ target: TargetDetail }> = ({ target }) => {
           <DescriptionListGroup>
             <DescriptionListTerm>RHACS Scanner database</DescriptionListTerm>
             <DescriptionListDescription>
-              <select aria-label="RHACS Scanner database" value={scannerMode} onChange={(e) => setScannerMode(e.target.value)}>
-                <option value="disabled">Disabled</option><option value="legacy">Legacy StackRox Scanner</option>
-                <option value="v4">Scanner V4</option>
-              </select>
-              {scannerMode === 'v4' && <div>
-                <label>Primary version <TextInput aria-label="Primary scanner version" placeholder="4.11.0"
-                  value={scannerVersion} onChange={(_e, v) => setScannerVersion(v)} /></label>
-                <label>Additional versions (one per line, up to 10)
-                  <textarea aria-label="Additional scanner versions" value={scannerVersions} onChange={(e) => setScannerVersions(e.target.value)} />
-                </label>
-                {invalid && <p role="alert">Enter a supported version, such as 4.11.0. Use distinct entries in the additional list.</p>}
-              </div>}
-              {scannerMode !== 'disabled' && <ul>{(scannerMode === 'legacy' ? ['latest'] : effective).map((tag) =>
-                <li key={tag}><code>{spec.registry}/rhacs/scanner-db:{tag}</code></li>)}</ul>}
-              {spec.acsScannerDB && <p>Refresh outcomes are in the publisher pod logs.
-                {' '}<a href={`/k8s/ns/${encodeURIComponent(target.namespace)}/deployments/${encodeURIComponent(target.name)}-acs-scanner-db`}>Open publisher deployment</a>
-              </p>}
+              <FormSelect
+                aria-label="RHACS Scanner database"
+                value={scannerMode}
+                onChange={(_e, v) => setScannerMode(v)}
+              >
+                <FormSelectOption value="disabled" label="Disabled" />
+                <FormSelectOption value="legacy" label="Legacy StackRox Scanner" />
+                <FormSelectOption value="v4" label="Scanner V4" />
+              </FormSelect>
+              {scannerMode === 'v4' && (
+                <Form onSubmit={(e) => e.preventDefault()} style={{ marginTop: 12 }}>
+                  <FormGroup label="Primary version" fieldId="scanner-primary-version">
+                    <TextInput
+                      id="scanner-primary-version"
+                      aria-label="Primary scanner version"
+                      placeholder="4.11.0"
+                      value={scannerVersion}
+                      onChange={(_e, v) => setScannerVersion(v)}
+                      validated={invalid ? 'error' : 'default'}
+                    />
+                  </FormGroup>
+                  <FormGroup label="Additional versions (one per line, up to 10)" fieldId="scanner-additional-versions">
+                    <TextArea
+                      id="scanner-additional-versions"
+                      aria-label="Additional scanner versions"
+                      value={scannerVersions}
+                      onChange={(_e, v) => setScannerVersions(v)}
+                      resizeOrientation="vertical"
+                      validated={invalid ? 'error' : 'default'}
+                    />
+                    {invalid && (
+                      <FormHelperText>
+                        <HelperText isLiveRegion>
+                          <HelperTextItem variant="error">
+                            Enter a supported version, such as 4.11.0. Use distinct entries in the additional list.
+                          </HelperTextItem>
+                        </HelperText>
+                      </FormHelperText>
+                    )}
+                  </FormGroup>
+                </Form>
+              )}
+              {previewTags.length > 0 && registryPrefix && (
+                <ul style={{ marginTop: 8 }}>
+                  {previewTags.map((tag) => (
+                    <li key={tag}>
+                      <code className="mirror-mono">{registryPrefix}/rhacs/scanner-db:{tag}</code>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {spec.acsScannerDB && scannerMode !== 'disabled' && (
+                <p style={{ marginTop: 8 }}>
+                  Refresh outcomes are in the publisher pod logs.{' '}
+                  <a href={`/k8s/ns/${encodeURIComponent(target.namespace)}/deployments/${encodeURIComponent(target.name)}-acs-scanner-db`}>
+                    Open publisher deployment
+                  </a>
+                </p>
+              )}
             </DescriptionListDescription>
           </DescriptionListGroup>
         </DescriptionList>
