@@ -15,6 +15,7 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -67,12 +68,16 @@ func VerifyImageSignature(ctx context.Context, client *mirrorclient.MirrorClient
 	if err != nil {
 		return fmt.Errorf("parse cosign public key: %w", err)
 	}
-	verifier, err := loadVerifierForPublicKey(pubKey)
+	bundleVerifier, err := loadBundleVerifier(pubKey)
+	if err != nil {
+		return fmt.Errorf("load verifier for public key: %w", err)
+	}
+	legacyVerifier, err := loadLegacyVerifier(pubKey)
 	if err != nil {
 		return fmt.Errorf("load verifier for public key: %w", err)
 	}
 
-	return verifySignature(ctx, client, imageRef, imageDigest, verifier)
+	return verifySignature(ctx, client, imageRef, imageDigest, bundleVerifier, legacyVerifier)
 }
 
 // HasValidSignature checks that a well-formed cosign signature exists for
@@ -97,21 +102,21 @@ func VerifyImageSignature(ctx context.Context, client *mirrorclient.MirrorClient
 // self-issued certificate. Returns nil if at least one valid signature is
 // found; otherwise an error describing why none could be confirmed.
 func HasValidSignature(ctx context.Context, client *mirrorclient.MirrorClient, imageRef, imageDigest string) error {
-	return verifySignature(ctx, client, imageRef, imageDigest, nil)
+	return verifySignature(ctx, client, imageRef, imageDigest, nil, nil)
 }
 
-func verifySignature(ctx context.Context, client *mirrorclient.MirrorClient, imageRef, imageDigest string, verifier signature.Verifier) error {
+func verifySignature(ctx context.Context, client *mirrorclient.MirrorClient, imageRef, imageDigest string, bundleVerifier, legacyVerifier signature.Verifier) error {
 	subjRef, sigRef, err := parseImageRefs(imageRef, imageDigest)
 	if err != nil {
 		return fmt.Errorf("build signature reference: %w", err)
 	}
 
-	attempted, refErr := verifyReferrerBundles(ctx, client, subjRef, imageDigest, verifier)
+	attempted, refErr := verifyReferrerBundles(ctx, client, subjRef, imageDigest, bundleVerifier)
 	if attempted > 0 && refErr == nil {
 		return nil
 	}
 
-	legacyErr := verifyLegacySignature(ctx, client, sigRef, imageDigest, verifier)
+	legacyErr := verifyLegacySignature(ctx, client, sigRef, imageDigest, legacyVerifier)
 	if legacyErr == nil {
 		return nil
 	}
@@ -200,7 +205,7 @@ func verifyLegacyLayer(ctx context.Context, client *mirrorclient.MirrorClient, s
 	if err != nil || len(cert) == 0 {
 		return fmt.Errorf("parse embedded certificate: %w", err)
 	}
-	embeddedVerifier, err := loadVerifierForPublicKey(cert[0].PublicKey)
+	embeddedVerifier, err := loadLegacyVerifier(cert[0].PublicKey)
 	if err != nil {
 		return fmt.Errorf("load verifier for embedded certificate key: %w", err)
 	}
@@ -210,9 +215,22 @@ func verifyLegacyLayer(ctx context.Context, client *mirrorclient.MirrorClient, s
 	return nil
 }
 
-func loadVerifierForPublicKey(pubKey crypto.PublicKey) (signature.Verifier, error) {
+// loadBundleVerifier loads a verifier using the key's default hash algorithm
+// (e.g. SHA-256 for P-256/RSA, SHA-384 for P-384, SHA-512 for P-521, pure
+// Ed25519 for Ed25519), matching cosign v3 Sigstore bundle signing.
+func loadBundleVerifier(pubKey crypto.PublicKey) (signature.Verifier, error) {
 	if v, err := signature.LoadDefaultVerifier(pubKey); err == nil {
 		return v, nil
+	}
+	return signature.LoadVerifier(pubKey, crypto.SHA256)
+}
+
+// loadLegacyVerifier loads a verifier for legacy cosign v2 .sig layers, which
+// sign with SHA-256 for ECDSA (including P-384/P-521) and RSA keys, and pure
+// Ed25519 for Ed25519 keys.
+func loadLegacyVerifier(pubKey crypto.PublicKey) (signature.Verifier, error) {
+	if _, ok := pubKey.(ed25519.PublicKey); ok {
+		return signature.LoadDefaultVerifier(pubKey)
 	}
 	return signature.LoadVerifier(pubKey, crypto.SHA256)
 }

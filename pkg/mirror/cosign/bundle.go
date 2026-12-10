@@ -356,7 +356,7 @@ func resolveBundleVerifier(material *bundlepb.VerificationMaterial, verifier sig
 	if err != nil {
 		return nil, fmt.Errorf("parse embedded certificate: %w", err)
 	}
-	v, err := loadVerifierForPublicKey(cert.PublicKey)
+	v, err := loadBundleVerifier(cert.PublicKey)
 	if err != nil {
 		return nil, fmt.Errorf("load verifier for embedded certificate key: %w", err)
 	}
