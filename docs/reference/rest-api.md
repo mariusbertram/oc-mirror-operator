@@ -15,9 +15,10 @@ All paths are relative to the base URL, e.g.
 | Method | Path | Returns |
 |---|---|---|
 | GET | `/api/v1/targets` | All MirrorTargets in the namespace with counters and ImageSets |
-| GET | `/api/v1/targets/{mt}` | One MirrorTarget: counters, conditions, ImageSets with resource links, catalogs with slugs |
+| GET | `/api/v1/targets/{mt}` | One MirrorTarget: counters, conditions, ImageSets with resource links, `resourceDiagnostics` (if any optional resource was omitted), catalogs with slugs |
 | GET | `/api/v1/image-queue` | Caller-scoped queue with `rows`, matching `total`, per-state `counts` (`queued`, `retry`, `permanent`, scoped by `target`, `imageSet` and `q`), and `unavailable` target/ImageSet partitions. Filter by `target`, `imageSet`, `state` (queued, retry or permanent) and `q`. Page with `offset` and `limit` (1–100, default 50). |
 | GET | `/api/v1/targets/{mt}/image-failures` | Failed and pending images across the target's ImageSets, with error, retry count, owning ImageSet and, for images waiting on their backoff, `nextRetryAt` |
+| GET | `/api/v1/targets/{mt}/update-service.yaml` | OpenShift `UpdateService` (`updateservice.operator.openshift.io/v1`) YAML when `platform.graph` is enabled, the graph image is built, and the release repository is unambiguous (`404` with a diagnostic message if omitted). Never auto-applied |
 | GET | `/api/v1/targets/{mt}/imagesets/{is}/idms.yaml` | `ImageDigestMirrorSet` for the target (the `{is}` segment is kept for compatibility; the document covers the whole target) |
 | GET | `/api/v1/targets/{mt}/imagesets/{is}/itms.yaml` | `ImageTagMirrorSet` for the target |
 | GET | `/api/v1/targets/{mt}/imagesets/{is}/catalogs/{slug}/catalogsource.yaml` | OLM v0 `CatalogSource` for the filtered catalog |

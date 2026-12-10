@@ -56,10 +56,38 @@ func buildTestArchive(t *testing.T, files map[string]string) []byte {
 }
 
 func TestTargetImage(t *testing.T) {
-	got := TargetImage("registry.example.com/mirror")
-	want := "registry.example.com/mirror/openshift/graph-image:latest"
-	if got != want {
-		t.Errorf("expected %s, got %s", want, got)
+	tests := []struct {
+		name     string
+		registry string
+		want     string
+	}{
+		{
+			name:     "registry with prefix",
+			registry: "registry.example.com/mirror",
+			want:     "registry.example.com/mirror/openshift/graph-image:latest",
+		},
+		{
+			name:     "registry with port and nested prefix",
+			registry: "registry.example.com:5000/corp/airgap",
+			want:     "registry.example.com:5000/corp/airgap/openshift/graph-image:latest",
+		},
+		{
+			name:     "trailing slash stripped",
+			registry: "registry.example.com:5000/mirror/",
+			want:     "registry.example.com:5000/mirror/openshift/graph-image:latest",
+		},
+		{
+			name:     "empty registry",
+			registry: "   ",
+			want:     "",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := TargetImage(tt.registry); got != tt.want {
+				t.Errorf("TargetImage(%q) = %q, want %q", tt.registry, got, tt.want)
+			}
+		})
 	}
 }
 

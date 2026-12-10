@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	godigest "github.com/opencontainers/go-digest"
@@ -74,9 +75,14 @@ func New(client *mirrorclient.MirrorClient) *Builder {
 
 // TargetImage returns the destination reference the graph image is pushed to
 // for the given target registry (e.g. "registry.example.com/mirror" →
-// "registry.example.com/mirror/openshift/graph-image:latest").
+// "registry.example.com/mirror/openshift/graph-image:latest"). Returns "" when
+// registry is empty.
 func TargetImage(registry string) string {
-	return fmt.Sprintf("%s/%s:latest", registry, graphImageRepo)
+	reg := strings.TrimRight(strings.TrimSpace(registry), "/")
+	if reg == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s/%s:latest", reg, graphImageRepo)
 }
 
 // BuildAndPush downloads the current Cincinnati graph-data archive, appends
