@@ -3,12 +3,15 @@ import type {
   AdditionalImagesSpec,
   BlockedImagesSpec,
   CatalogPackagesResponse,
+  CreateMirrorExportRequest,
   HelmRepository,
   ImageFailuresResponse,
   ImageSetHealth,
   ImageQueuePage,
   ImageSetSettings,
   ImageSetInventoryRow,
+  MirrorExportDetail,
+  MirrorExportSummary,
   MirrorTargetSpecWire,
   OcpChannelEntry,
   OperatorEntry,
@@ -17,6 +20,7 @@ import type {
   ReleaseSpec,
   TargetDetail,
   TargetSummary,
+  UpdateMirrorExportRequest,
 } from './types';
 
 // In the dashboard, fetch goes directly to /api (same origin via oauth-proxy).
@@ -41,42 +45,56 @@ export function getApiUrl(path: string): string {
   return _baseUrl + path;
 }
 
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
 async function get<T>(path: string): Promise<T> {
   console.log('API GET:', _baseUrl + path);
   const resp = await _fetch(_baseUrl + path);
   if (!resp.ok) {
-    console.error('API GET failed:', _baseUrl + path, resp.status, resp.statusText);
-    throw new Error(`${resp.status} ${resp.statusText}: ${path}`);
+    const body = (await resp.text().catch(() => '')).trim();
+    console.error('API GET failed:', _baseUrl + path, resp.status, resp.statusText, body);
+    throw new ApiError(resp.status, body ? `${resp.status} ${resp.statusText}: ${body}` : `${resp.status} ${resp.statusText}: ${path}`);
   }
   const text = await resp.text();
   if (!text) return {} as T;
   return JSON.parse(text) as T;
 }
 
-async function patch<T>(path: string, body: unknown): Promise<T> {
-  console.log('API PATCH:', _baseUrl + path);
+async function mutate<T>(method: 'POST' | 'PUT' | 'PATCH', path: string, body: unknown): Promise<T> {
+  console.log(`API ${method}:`, _baseUrl + path);
   const resp = await _fetch(_baseUrl + path, {
-    method: 'PATCH',
+    method,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
   if (!resp.ok) {
-    const text = await resp.text();
-    console.error('API PATCH failed:', _baseUrl + path, resp.status, resp.statusText, text);
-    throw new Error(`${resp.status} ${resp.statusText}: ${text}`);
+    const text = (await resp.text().catch(() => '')).trim();
+    console.error(`API ${method} failed:`, _baseUrl + path, resp.status, resp.statusText, text);
+    throw new ApiError(resp.status, text ? `${resp.status} ${resp.statusText}: ${text}` : `${resp.status} ${resp.statusText}`);
   }
   const text = await resp.text();
   if (!text) return {} as T;
   return JSON.parse(text) as T;
 }
+
+const patch = <T,>(path: string, body: unknown) => mutate<T>('PATCH', path, body);
+const post = <T,>(path: string, body: unknown) => mutate<T>('POST', path, body);
+const put = <T,>(path: string, body: unknown) => mutate<T>('PUT', path, body);
 
 async function del(path: string): Promise<void> {
   console.log('API DELETE:', _baseUrl + path);
   const resp = await _fetch(_baseUrl + path, { method: 'DELETE' });
   if (!resp.ok) {
-    const text = await resp.text();
+    const text = (await resp.text().catch(() => '')).trim();
     console.error('API DELETE failed:', _baseUrl + path, resp.status, resp.statusText, text);
-    throw new Error(`${resp.status} ${resp.statusText}: ${text}`);
+    throw new ApiError(resp.status, text ? `${resp.status} ${resp.statusText}: ${text}` : `${resp.status} ${resp.statusText}`);
   }
   // Consume the body even for DELETE to avoid potential fetch issues
   await resp.text();
@@ -213,3 +231,32 @@ export const getImageSetHealth = (namespace: string, name: string) =>
   get<ImageSetHealth>(`/api/v1/imagesets/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/health`);
 
 export const getImageQueue = (query: URLSearchParams) => get<ImageQueuePage>(`/api/v1/image-queue?${query}`);
+
+// --- MirrorExport API ---
+
+function normalizeMirrorExportDetail(d: MirrorExportDetail): MirrorExportDetail {
+  return {
+    ...d,
+    conditions: d.conditions ?? [],
+    artifacts: d.artifacts ?? [],
+    spec: {
+      mirror: d.spec?.mirror ?? {},
+      source: d.spec?.source,
+      destination: d.spec?.destination ?? { registry: '' },
+    },
+  };
+}
+
+export const listMirrorExports = () => get<MirrorExportSummary[]>('/api/v1/exports');
+
+export const getMirrorExport = (name: string) =>
+  get<MirrorExportDetail>(`/api/v1/exports/${encodeURIComponent(name)}`).then(normalizeMirrorExportDetail);
+
+export const createMirrorExport = (body: CreateMirrorExportRequest) =>
+  post<MirrorExportDetail>('/api/v1/exports', body).then(normalizeMirrorExportDetail);
+
+export const updateMirrorExport = (name: string, body: UpdateMirrorExportRequest) =>
+  put<MirrorExportDetail>(`/api/v1/exports/${encodeURIComponent(name)}`, body).then(normalizeMirrorExportDetail);
+
+export const deleteMirrorExport = (name: string) =>
+  del(`/api/v1/exports/${encodeURIComponent(name)}`);

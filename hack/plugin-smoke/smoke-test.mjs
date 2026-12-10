@@ -32,6 +32,9 @@ function reseed() {
   execFileSync('kubectl', [...args, 'patch', 'mirrortarget', 'demo-target', '-n', 'oc-mirror-demo',
     '--subresource=status', '--type=merge', '-p', fixture(['--status']).toString().trim()],
   { stdio: 'inherit' });
+  execFileSync('kubectl', [...args, 'patch', 'mirrorexport', 'demo-export', '-n', 'oc-mirror-demo',
+    '--subresource=status', '--type=merge', '-p', fixture(['--export-status']).toString().trim()],
+  { stdio: 'inherit' });
 }
 
 async function themeState(page, theme) {
@@ -329,6 +332,17 @@ const PAGES = [
     },
   },
   { path: '/oc-mirror/failed', title: 'Pending & Failed Images', body: 'Smoke fixture registry unavailable', toolbar: true },
+  { path: '/oc-mirror/exports', title: 'Mirror Exports', body: 'demo-export', toolbar: true },
+  {
+    path: '/oc-mirror/exports/demo-export', title: 'demo-export', body: 'registry.airgap.example.com/mirror',
+    interact: async (page) => {
+      await tabs(page, [
+        [/^Artifacts/, 'manifest.json'],
+        [/^Configuration$/, 'Destination registry'],
+        [/^Overview$/, 'Render status'],
+      ]);
+    },
+  },
   { path: `${PREFIX}/failures`, title: 'Pending & Failed Images — demo-target', body: 'Smoke fixture registry unavailable', toolbar: true },
   {
     path: PREFIX, title: 'demo-target', body: 'registry.example.com/mirror',

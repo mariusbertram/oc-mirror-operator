@@ -192,6 +192,7 @@ func (r *MirrorExportReconciler) recordSuccess(ctx context.Context, me *mirrorv1
 		msg = fmt.Sprintf("%s; %s", msg, diag)
 	}
 
+	me.Status.ObservedGeneration = me.Generation
 	me.Status.ArtifactsConfigMap = cmName
 	me.Status.LastRenderedSignature = sig
 	me.Status.TotalImages = total

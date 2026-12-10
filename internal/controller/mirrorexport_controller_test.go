@@ -152,7 +152,7 @@ var _ = Describe("MirrorExport Controller", func() {
 				if err := k8sClient.Get(ctx, namespacedName, me); err != nil {
 					return false
 				}
-				if me.Status.TotalImages != 1 || me.Status.ArtifactsConfigMap != ArtifactsConfigMapName(exportName) {
+				if me.Status.TotalImages != 1 || me.Status.ArtifactsConfigMap != ArtifactsConfigMapName(exportName) || me.Status.ObservedGeneration != me.Generation {
 					return false
 				}
 				for _, c := range me.Status.Conditions {
