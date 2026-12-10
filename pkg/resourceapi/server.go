@@ -2009,6 +2009,52 @@ func (s *Server) handleGetHelm(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
+type helmValidationError struct {
+	msg string
+}
+
+func (e *helmValidationError) Error() string { return e.msg }
+
+// validateChangedHelmImagePaths validates only newly added or modified
+// imagePaths entries so existing unchanged paths authored in YAML do not block
+// unrelated edits (such as bumping a chart version).
+func validateChangedHelmImagePaths(existing, next []mirrorv1alpha1.Repository) error {
+	type chartKey struct {
+		repo  string
+		chart string
+	}
+	existingPaths := make(map[chartKey]map[string]struct{})
+	for _, repo := range existing {
+		for _, chart := range repo.Charts {
+			key := chartKey{repo: repo.Name, chart: chart.Name}
+			if existingPaths[key] == nil {
+				existingPaths[key] = make(map[string]struct{}, len(chart.ImagePaths))
+			}
+			for _, p := range chart.ImagePaths {
+				existingPaths[key][p] = struct{}{}
+			}
+		}
+	}
+
+	for _, repo := range next {
+		for _, chart := range repo.Charts {
+			prev := existingPaths[chartKey{repo: repo.Name, chart: chart.Name}]
+			for _, path := range chart.ImagePaths {
+				if _, unchanged := prev[path]; unchanged {
+					continue
+				}
+				if !strings.HasPrefix(path, "{") || !strings.HasSuffix(path, "}") {
+					return &helmValidationError{msg: fmt.Sprintf("chart %s: enclose JSONPath in braces: %q", chart.Name, path)}
+				}
+				if err := jsonpath.New("imagePath").Parse(path); err != nil {
+					return &helmValidationError{msg: fmt.Sprintf("chart %s: invalid JSONPath %q: %v", chart.Name, path, err)}
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // handlePatchHelm replaces spec.mirror.helm.repositories.
 func (s *Server) handlePatchHelm(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
@@ -2026,28 +2072,19 @@ func (s *Server) handlePatchHelm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	for _, repo := range patch.Repositories {
-		for _, chart := range repo.Charts {
-			for _, path := range chart.ImagePaths {
-				if !strings.HasPrefix(path, "{") || !strings.HasSuffix(path, "}") {
-					http.Error(w, fmt.Sprintf("chart %s: enclose JSONPath in braces: %q", chart.Name, path), http.StatusBadRequest)
-					return
-				}
-				if err := jsonpath.New("imagePath").Parse(path); err != nil {
-					http.Error(w, fmt.Sprintf("chart %s: invalid JSONPath %q: %v", chart.Name, path, err), http.StatusBadRequest)
-					return
-				}
-			}
-		}
-	}
-
 	c := s.clientForRequest(r)
 	err = updateImageSetWithRetry(r.Context(), c, namespace, name, func(is *mirrorv1alpha1.ImageSet) error {
+		if err := validateChangedHelmImagePaths(is.Spec.Mirror.Helm.Repositories, patch.Repositories); err != nil {
+			return err
+		}
 		is.Spec.Mirror.Helm.Repositories = patch.Repositories
 		return nil
 	})
 	if err != nil {
-		if apierrors.IsNotFound(err) {
+		var valErr *helmValidationError
+		if errors.As(err, &valErr) {
+			http.Error(w, valErr.Error(), http.StatusBadRequest)
+		} else if apierrors.IsNotFound(err) {
 			http.Error(w, "ImageSet not found", http.StatusNotFound)
 		} else if apierrors.IsForbidden(err) {
 			http.Error(w, "forbidden: insufficient permissions", http.StatusForbidden)

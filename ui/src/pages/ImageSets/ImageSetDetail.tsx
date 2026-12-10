@@ -7,18 +7,21 @@ import {
   Card,
   CardBody,
   CardTitle,
+  Checkbox,
   DescriptionList,
   DescriptionListDescription,
   DescriptionListGroup,
   DescriptionListTerm,
   Flex,
   FlexItem,
+  FormGroup,
   Label,
   Spinner,
   Switch,
   Tab,
   Tabs,
   TabTitleText,
+  TextArea,
   TextInput,
   Title,
 } from '@patternfly/react-core';
@@ -51,6 +54,7 @@ import type {
 import { StatusPill, computeStatus } from '../../components/StatusPill';
 import { ProgressBar } from '../../components/ProgressBar';
 import { ResourcesView } from '../../components/ResourcesView';
+import { OCI_ARCHITECTURES } from '../../constants/architectures';
 import '../../components/plugin-styles.css';
 import { PageSection } from '../../components/ThemePageSection';
 
@@ -108,7 +112,11 @@ export const ImageSetDetail: React.FC = () => {
   const [operatorsError, setOperatorsError] = useState<string | null>(null);
 
   const [architectures, setArchitectures] = useState<string[]>([]);
+  const [savedArchitectures, setSavedArchitectures] = useState<string[]>([]);
   const [skipMissing, setSkipMissing] = useState(false);
+  const [savedSkipMissing, setSavedSkipMissing] = useState(false);
+  const [archSaving, setArchSaving] = useState(false);
+  const [archError, setArchError] = useState<string | null>(null);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [requireSignedImages, setRequireSignedImages] = useState(false);
   const [settingsLoading, setSettingsLoading] = useState(true);
@@ -378,31 +386,65 @@ export const ImageSetDetail: React.FC = () => {
     let active = true;
     setSettingsLoaded(false);
     setSettingsLoading(true);
+    setArchError(null);
+    setSettingsError(null);
     getImageSetSettings(target.namespace, imageSetName)
       .then((s) => {
         if (!active) return;
+        const loadedArchs = s.architectures ?? [];
+        const loadedSkip = s.skipMissingArchitectures ?? false;
         setRequireSignedImages(s.requireSignedImages);
-        setArchitectures(s.architectures ?? []);
-        setSkipMissing(s.skipMissingArchitectures ?? false);
+        setArchitectures(loadedArchs);
+        setSavedArchitectures(loadedArchs);
+        setSkipMissing(loadedSkip);
+        setSavedSkipMissing(loadedSkip);
         setSettingsLoaded(true);
       })
-      .catch((e: Error) => setSettingsError(e.message))
+      .catch((e: Error) => { if (active) setSettingsError(e.message); })
       .finally(() => { if (active) setSettingsLoading(false); });
     return () => { active = false; };
   }, [target?.namespace, imageSetName]);
 
-  const saveArchitectures = async (selection: string[], skip: boolean) => {
+  const archDirty =
+    skipMissing !== savedSkipMissing ||
+    architectures.length !== savedArchitectures.length ||
+    architectures.some((a) => !savedArchitectures.includes(a));
+
+  const ociArchitectureOptions = [
+    ...OCI_ARCHITECTURES,
+    ...architectures.filter((a) => !(OCI_ARCHITECTURES as readonly string[]).includes(a)),
+  ];
+
+  const toggleArchitecture = (arch: string, checked: boolean) => {
+    setArchitectures((prev) =>
+      checked
+        ? (prev.includes(arch) ? prev : [...prev, arch])
+        : prev.filter((a) => a !== arch),
+    );
+    setArchError(null);
+  };
+
+  const resetArchitectures = () => {
+    setArchitectures(savedArchitectures);
+    setSkipMissing(savedSkipMissing);
+    setArchError(null);
+  };
+
+  const saveArchitectures = async () => {
     if (!target?.namespace || !imageSetName || !settingsLoaded) return;
-    setSettingsSaving(true);
-    setSettingsError(null);
+    setArchSaving(true);
+    setArchError(null);
     try {
-      await patchImageSetSettings(target.namespace, imageSetName, { architectures: selection, skipMissingArchitectures: skip });
-      setArchitectures(selection);
-      setSkipMissing(skip);
+      await patchImageSetSettings(target.namespace, imageSetName, {
+        architectures,
+        skipMissingArchitectures: skipMissing,
+      });
+      setSavedArchitectures(architectures);
+      setSavedSkipMissing(skipMissing);
     } catch (e: unknown) {
-      setSettingsError(e instanceof Error ? e.message : String(e));
+      setArchError(e instanceof Error ? e.message : String(e));
     } finally {
-      setSettingsSaving(false);
+      setArchSaving(false);
     }
   };
 
@@ -581,20 +623,79 @@ export const ImageSetDetail: React.FC = () => {
                   <DescriptionListGroup>
                     <DescriptionListTerm>OCI image architectures</DescriptionListTerm>
                     <DescriptionListDescription>
-                      <fieldset disabled={settingsSaving || !settingsLoaded}>
-                        <legend>{architectures.length ? 'Selected manifest-list children' : 'All architectures (default)'}</legend>
-                        {['amd64', 'arm64', 'ppc64le', 's390x', 'arm', '386', 'riscv64'].map((arch) => (
-                          <label key={arch} style={{ marginRight: 12 }}>
-                            <input type="checkbox" checked={architectures.includes(arch)}
-                              onChange={(e) => saveArchitectures(e.target.checked ? [...architectures, arch] : architectures.filter((a) => a !== arch), skipMissing)} /> {arch}
-                          </label>
-                        ))}
-                        <p><label><input type="checkbox" checked={skipMissing}
-                          onChange={(e) => saveArchitectures(architectures, e.target.checked)} /> Skip missing upstream architectures</label></p>
-                      </fieldset>
-                      An empty selection copies all architectures. The manifest digest stays unchanged.
-                      Pulls for omitted architectures can fail. The Delete cleanup policy removes deselected children.
-                      These settings apply to live copies only. Select release payload architectures in the release editor.
+                      {settingsLoading ? (
+                        <Spinner size="sm" />
+                      ) : (
+                        <>
+                          <FormGroup
+                            role="group"
+                            fieldId="oci-image-architectures"
+                            hasNoPaddingTop
+                            label={architectures.length ? 'Selected manifest-list children' : 'All architectures (default)'}
+                          >
+                            <Flex gap={{ default: 'gapMd' }} flexWrap={{ default: 'wrap' }}>
+                              {ociArchitectureOptions.map((arch) => (
+                                <FlexItem key={arch}>
+                                  <Checkbox
+                                    id={`oci-arch-${arch}`}
+                                    label={arch}
+                                    isChecked={architectures.includes(arch)}
+                                    isDisabled={archSaving || !settingsLoaded}
+                                    onChange={(_e, checked) => toggleArchitecture(arch, checked)}
+                                  />
+                                </FlexItem>
+                              ))}
+                            </Flex>
+                          </FormGroup>
+                          <div style={{ marginTop: 8 }}>
+                            <Checkbox
+                              id="oci-skip-missing-architectures"
+                              label="Skip missing upstream architectures"
+                              isChecked={skipMissing}
+                              isDisabled={archSaving || !settingsLoaded}
+                              onChange={(_e, checked) => {
+                                setSkipMissing(checked);
+                                setArchError(null);
+                              }}
+                            />
+                          </div>
+                          <Flex gap={{ default: 'gapSm' }} style={{ marginTop: 8 }}>
+                            <FlexItem>
+                              <Button
+                                variant="primary"
+                                size="sm"
+                                onClick={saveArchitectures}
+                                isDisabled={!archDirty || archSaving || !settingsLoaded}
+                                isLoading={archSaving}
+                              >
+                                Save
+                              </Button>
+                            </FlexItem>
+                            {archDirty && (
+                              <FlexItem>
+                                <Button
+                                  variant="link"
+                                  size="sm"
+                                  onClick={resetArchitectures}
+                                  isDisabled={archSaving}
+                                >
+                                  Reset
+                                </Button>
+                              </FlexItem>
+                            )}
+                          </Flex>
+                          {archError && (
+                            <Alert variant="danger" title="Failed to save" isInline isPlain style={{ marginTop: 8 }}>
+                              {archError}
+                            </Alert>
+                          )}
+                        </>
+                      )}
+                      <p style={{ marginTop: 8 }}>
+                        An empty selection copies all architectures. The manifest digest stays unchanged.
+                        Pulls for omitted architectures can fail. The Delete cleanup policy removes deselected children.
+                        These settings apply to live copies only. Select release payload architectures in the release editor.
+                      </p>
                     </DescriptionListDescription>
                   </DescriptionListGroup>
                   <DescriptionListGroup>
@@ -837,12 +938,14 @@ export const ImageSetDetail: React.FC = () => {
                                   />
                                 </Td>
                                 <Td dataLabel="Additional image paths">
-                                  <textarea
+                                  <TextArea
                                     aria-label={`Additional image paths for ${chart.name || 'chart'}`}
                                     placeholder="{.spec.workers[*].image}"
+                                    rows={2}
+                                    resizeOrientation="vertical"
                                     value={(chart.imagePaths ?? []).join('\n')}
-                                    onChange={(e) => updateHelmChart(repoIdx, chartIdx, {
-                                      imagePaths: e.target.value ? e.target.value.split('\n') : undefined,
+                                    onChange={(_e, value) => updateHelmChart(repoIdx, chartIdx, {
+                                      imagePaths: value ? value.split('\n') : undefined,
                                     })}
                                   />
                                 </Td>

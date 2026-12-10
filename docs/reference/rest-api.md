@@ -50,7 +50,7 @@ resource. Bodies are JSON; a successful call returns `204 No Content`.
 | PATCH | `/api/v1/imagesets/{namespace}/{name}/operators` | List of catalog entries; package filters and `signatureVerification` of kept entries are preserved |
 | PATCH | `/api/v1/imagesets/{namespace}/{name}/catalogs/{slug}/packages` | `{packages: [{name, minVersion, maxVersion, channels: [{name, minVersion, maxVersion}], bundles: [name]}], exclude: […]}` — a package without `bundles` and without version constraints keeps its current bundle selection |
 | PATCH | `/api/v1/imagesets/{namespace}/{name}/releases` | `{graph, architectures, channels: [{name, type, minVersion, maxVersion, shortestPath, full}]}` |
-| PATCH | `/api/v1/imagesets/{namespace}/{name}/helm` | Helm repositories and charts, including each chart’s additional Kubernetes JSONPath expressions |
+| PATCH | `/api/v1/imagesets/{namespace}/{name}/helm` | Helm repositories and charts, including each chart’s additional Kubernetes JSONPath expressions; newly added or modified `imagePaths` must be brace-enclosed, valid JSONPath (unchanged existing paths from YAML are preserved) |
 | PATCH | `/api/v1/imagesets/{namespace}/{name}/additional-images` | `additionalImages` list |
 | PATCH | `/api/v1/imagesets/{namespace}/{name}/blocked-images` | `blockedImages` list |
 | PATCH | `/api/v1/imagesets/{namespace}/{name}/settings` | Partial update of `architectures`, `skipMissingArchitectures` or `requireSignedImages`. An empty architecture list restores all. |
