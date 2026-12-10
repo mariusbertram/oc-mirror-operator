@@ -100,7 +100,8 @@ spec:
 
 - **Bridge discovery per architecture**: For each architecture independently, the resolver
   searches the target channel's Cincinnati graph first, then the merged target and source
-  graphs (and any configured channels tied on the same start or target version). Any
+  graphs (and any configured channels tied on the same start or target version). With
+  three or more OCP channels, the graphs of all of them are merged as a last step. Any
   required intermediate patch releases missing from the individual channel selections (for
   example `4.22.7` on `amd64` or `4.22.8` on `arm64`) are added once along with their
   component images.
@@ -119,7 +120,8 @@ spec:
   mirror is upgrade-ready:
   - **Live mirroring (`ImageSet`)**: Sets `UpgradePathReady=False` (`reason: NoUpgradePath`)
     and `Ready` reason `CollectedWithWarnings` with the warning message (also logged by the
-    manager).
+    manager). `MirrorComplete` stays False until a path is found or the channel selection
+    changes. If a channel cannot be fetched, the previous result is kept.
   - **Offline export (`MirrorExport`)**: Records the warning in `manifest.json` under
     `warnings`, logs it in the export Job, and sets `UpgradePathReady=False`
     (`reason: NoUpgradePath`) and `Ready` reason `RenderedWithWarnings` on the

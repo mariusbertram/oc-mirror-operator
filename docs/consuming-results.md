@@ -208,7 +208,7 @@ and writes the ConfigMap `<name>-artifacts`:
 
 | Key | Content |
 |---|---|
-| `manifest.json` | `{"images": [{"source", "destination", "origin", "bundleRef"}]}` — every image to copy, with its destination under `destination.registry` |
+| `manifest.json` | `{"images": [{"source", "destination", "origin", "bundleRef"}], "warnings": [...]}` — every image to copy, with its destination under `destination.registry`; `warnings` only appears when the selected major versions have [no supported upgrade path](configuration/imagesets.md#cross-major-upgrades-4x-to-5x) |
 | `buildspec.json` | Catalogs to build (`sourceCatalog`, `targetRef`, `packages`/`full`) and whether a graph-data image is wanted — content that must be **built**, not copied |
 | `idms.yaml`, `itms.yaml` | Mirror rules for the destination |
 | `update-service.yaml` | `UpdateService` manifest for the destination when `platform.graph: true` and the export plan resolves a single unambiguous release payload repository (omitted with a diagnostic otherwise; never auto-applied) |
