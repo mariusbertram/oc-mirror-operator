@@ -106,7 +106,7 @@ type ImageEntry struct {
 	// backoff by RetryCount, see the manager's retryBackoff). Nil means
 	// "retry right away"; cleared whenever the entry leaves the Failed state.
 	NextRetryAt *metav1.Time `json:"nextRetryAt,omitempty"`
-	// SignatureVerified is set once the manager's drift check has confirmed a
+	// SignatureVerified is set once the manager has confirmed a
 	// cosign signature exists for this entry's destination, for ImageSets
 	// with Mirror.RequireSignedImages set. Not implied by State == Mirrored:
 	// an entry can be Mirrored before the requirement existed or before the

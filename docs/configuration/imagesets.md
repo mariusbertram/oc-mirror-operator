@@ -463,11 +463,14 @@ spec:
     requireSignedImages: true
 ```
 
-During the drift check, every mirrored image of the `ImageSet` must carry a well-formed
+Right after an image is copied, the manager checks that it carries a well-formed
 cosign signature at its destination — either a cosign v3 Sigstore bundle attached as an
 OCI referrer or a legacy `sha256-<digest>.sig` tag (digest-bound; self-consistent with
 an embedded certificate when present; attestation-only bundles such as SBOMs or OpenVEX
-do not satisfy the check). Images without one are marked `Failed` with a descriptive
+do not satisfy the check). Images referenced by tag are checked at the digest the tag
+points to in the target registry. Until the check has passed an image counts as pending,
+so `MirrorComplete` stays `False`. Release payload tags and the Helm chart archives
+themselves are exempt. Images without a signature are marked `Failed` with a descriptive
 error and go through the normal retry cycle. This is a **presence check**, not trust
 verification — use `operators[].signatureVerification` to pin a specific key, and note
 that release component images are trusted through the GPG-verified payload rather than
