@@ -40,10 +40,17 @@ func TestImageQueue(t *testing.T) {
 	for _, tc := range []struct {
 		q           string
 		total       int
+		counts      imageQueueCounts
 		first       string
 		unavailable int
 	}{
-		{"?limit=1&offset=1", 3, "retry", 1}, {"?imageSet=ok&state=permanent", 1, "permanent", 0}, {"?imageSet=ok&state=queued", 1, "queued", 0}, {"?target=other", 0, "", 0}, {"?imageSet=bad", 0, "", 1},
+		{"?limit=1&offset=1", 3, imageQueueCounts{Queued: 1, Retry: 1, Permanent: 1}, "retry", 1},
+		{"?imageSet=ok&state=permanent", 1, imageQueueCounts{Queued: 1, Retry: 1, Permanent: 1}, "permanent", 0},
+		{"?imageSet=ok&state=queued", 1, imageQueueCounts{Queued: 1, Retry: 1, Permanent: 1}, "queued", 0},
+		{"?imageSet=ok&state=retry", 1, imageQueueCounts{Queued: 1, Retry: 1, Permanent: 1}, "retry", 0},
+		{"?imageSet=ok&q=b", 1, imageQueueCounts{Retry: 1}, "retry", 0},
+		{"?target=other", 0, imageQueueCounts{}, "", 0},
+		{"?imageSet=bad", 0, imageQueueCounts{}, "", 1},
 	} {
 		t.Run(tc.q, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/api/v1/image-queue"+tc.q, nil)
@@ -51,11 +58,41 @@ func TestImageQueue(t *testing.T) {
 			rr := httptest.NewRecorder()
 			router.ServeHTTP(rr, req)
 			var got imageQueuePage
-			if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &got) != nil || got.Total != tc.total || len(got.Unavailable) != tc.unavailable {
-				t.Fatalf("response: %d %s", rr.Code, rr.Body.String())
+			if rr.Code != http.StatusOK || json.Unmarshal(rr.Body.Bytes(), &got) != nil || got.Total != tc.total || got.Counts != tc.counts || len(got.Unavailable) != tc.unavailable {
+				t.Fatalf("response: %d %s (got=%+v wantTotal=%d wantCounts=%+v wantUnavailable=%d)", rr.Code, rr.Body.String(), got, tc.total, tc.counts, tc.unavailable)
 			}
 			if tc.first != "" && (len(got.Rows) != 1 || got.Rows[0].QueueState != tc.first) {
 				t.Fatalf("rows: %+v", got.Rows)
+			}
+		})
+	}
+
+	t.Run("missing caller token returns 401", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/image-queue", nil)
+		rr := httptest.NewRecorder()
+		router.ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401, got %d: %s", rr.Code, rr.Body.String())
+		}
+	})
+
+	for _, q := range []string{
+		"?limit=0",
+		"?limit=101",
+		"?limit=abc",
+		"?limit=",
+		"?offset=-1",
+		"?offset=abc",
+		"?offset=",
+		"?state=unknown",
+	} {
+		t.Run("invalid query "+q, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/image-queue"+q, nil)
+			req.Header.Set("Authorization", "Bearer viewer")
+			rr := httptest.NewRecorder()
+			router.ServeHTTP(rr, req)
+			if rr.Code != http.StatusBadRequest {
+				t.Fatalf("expected 400 for %s, got %d: %s", q, rr.Code, rr.Body.String())
 			}
 		})
 	}

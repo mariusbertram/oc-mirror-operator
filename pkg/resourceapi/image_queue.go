@@ -14,6 +14,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
+const (
+	queueStateQueued    = "queued"
+	queueStateRetry     = "retry"
+	queueStatePermanent = "permanent"
+)
+
 type queueRow struct {
 	FailedImageDetail
 	Target     string `json:"target"`
@@ -21,10 +27,17 @@ type queueRow struct {
 	QueueState string `json:"queueState"`
 }
 
+type imageQueueCounts struct {
+	Queued    int `json:"queued"`
+	Retry     int `json:"retry"`
+	Permanent int `json:"permanent"`
+}
+
 type imageQueuePage struct {
-	Rows        []queueRow `json:"rows"`
-	Total       int        `json:"total"`
-	Unavailable []string   `json:"unavailable"`
+	Rows        []queueRow       `json:"rows"`
+	Total       int              `json:"total"`
+	Counts      imageQueueCounts `json:"counts"`
+	Unavailable []string         `json:"unavailable"`
 }
 
 func queueDetail(destination, imageSet string, entry *imagestate.ImageEntry) FailedImageDetail {
@@ -37,12 +50,12 @@ func queueDetail(destination, imageSet string, entry *imagestate.ImageEntry) Fai
 
 func (d FailedImageDetail) queueState() string {
 	if d.PermanentlyFailed {
-		return "permanent"
+		return queueStatePermanent
 	}
 	if d.NextRetryAt != "" {
-		return "retry"
+		return queueStateRetry
 	}
-	return "queued"
+	return queueStateQueued
 }
 
 func (s *Server) handleImageQueue(w http.ResponseWriter, r *http.Request) {
@@ -64,7 +77,7 @@ func (s *Server) handleImageQueue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch q.Get("state") {
-	case "", "queued", "retry", "permanent":
+	case "", queueStateQueued, queueStateRetry, queueStatePermanent:
 	default:
 		http.Error(w, "invalid state", http.StatusBadRequest)
 		return
@@ -119,10 +132,19 @@ func (p *imageQueuePage) addPartition(namespace, target, imageSet string, state 
 			continue
 		}
 		row := queueDetail(dest, imageSet, entry)
-		if filter != "" && row.queueState() != filter {
+		if search != "" && !strings.Contains(strings.ToLower(dest+" "+row.Source+" "+row.LastError+" "+imageSet), search) {
 			continue
 		}
-		if search != "" && !strings.Contains(strings.ToLower(dest+" "+row.Source+" "+row.LastError+" "+imageSet), search) {
+		qs := row.queueState()
+		switch qs {
+		case queueStatePermanent:
+			p.Counts.Permanent++
+		case queueStateRetry:
+			p.Counts.Retry++
+		default:
+			p.Counts.Queued++
+		}
+		if filter != "" && qs != filter {
 			continue
 		}
 		keys = append(keys, dest)

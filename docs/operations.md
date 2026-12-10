@@ -260,7 +260,8 @@ Planned improvements carry the `enhancement` label.
 ### Inspecting the retry queue
 
 Open **Pending & Failed Images** to see queued copies, scheduled retries and
-permanent failures. The retry time uses your local time zone. The ImageSet link
-opens the affected binding. Filter by target, ImageSet, state, image or error
-and share the resulting URL. Each page contains at most fifty rows. A warning
-names partitions that could not be loaded; their images are excluded from the count.
+permanent failures with separate per-state counts (clickable as quick filters).
+The retry time uses your local time zone. The ImageSet link opens the affected
+binding. Filter by target, ImageSet, state, image or error and share the
+resulting URL. Each page contains at most fifty rows. A warning names partitions
+that could not be loaded; their images are excluded from the counts.
