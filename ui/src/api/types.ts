@@ -148,6 +148,7 @@ export interface HelmSpec {
 }
 
 export interface BlockedImagesSpec {
+  regexPatterns?: string[];
   blockedImages: string[];
 }
 

@@ -349,3 +349,36 @@ func TestAwaitsSaveLocked(t *testing.T) {
 		t.Error("a new generation (e.g. a narrowed ImageSet) resolves again")
 	}
 }
+
+func TestInvalidRegexPreservesLastSavedStateUntilCorrected(t *testing.T) {
+	ctx := context.Background()
+	c, _, scheme := newSaveFailureSetup(t, imgA)
+	m := newSaveFailureManager(c, scheme)
+	mustReconcile(t, m)
+	edit := func(pattern string) {
+		t.Helper()
+		var is mirrorv1alpha1.ImageSet
+		if err := c.Get(ctx, client.ObjectKey{Namespace: "default", Name: "is"}, &is); err != nil {
+			t.Fatal(err)
+		}
+		is.Spec.Mirror.BlockedImages = []mirrorv1alpha1.BlockedImage{{Name: pattern, MatchMode: "Regex"}}
+		is.Generation++
+		if err := c.Update(ctx, &is); err != nil {
+			t.Fatal(err)
+		}
+	}
+	edit("[")
+	for i := 0; i < 2; i++ {
+		mustReconcile(t, m)
+		ts := targetStatus(t, c)
+		ready := apimeta.FindStatusCondition(ts.Conditions, conditionReady)
+		if ready == nil || ready.Reason != reasonInvalidBlockedImages || ready.Status != metav1.ConditionFalse || ready.ObservedGeneration != 2 || ts.ObservedGeneration != 1 || ts.TotalImages != 1 {
+			t.Fatalf("invalid rules status: %+v", ts)
+		}
+	}
+	edit("^other")
+	mustReconcile(t, m)
+	if ts := targetStatus(t, c); ts.ObservedGeneration != 3 || readyReason(ts) == reasonInvalidBlockedImages {
+		t.Fatalf("corrected status: %+v", ts)
+	}
+}
