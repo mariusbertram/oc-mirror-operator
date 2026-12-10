@@ -267,6 +267,96 @@ func TestResolveCrossMajorForArch_TargetPrecedenceAndTiedChannels(t *testing.T) 
 	})
 }
 
+func TestResolveCrossMajorForArch_ThreeOrMoreChannels(t *testing.T) {
+	t.Run("uses intermediate channel graph to connect 4.21 -> 4.22 -> 5.0", func(t *testing.T) {
+		g421 := &Graph{
+			Nodes: []Node{{Version: "4.21.5", Image: "quay.io/ocp/release@sha256:4215"}},
+		}
+		g422 := &Graph{
+			Nodes: []Node{
+				{Version: "4.21.5", Image: "quay.io/ocp/release@sha256:4215"},
+				{Version: "4.22.3", Image: "quay.io/ocp/release@sha256:4223"},
+			},
+			Edges: [][]int{{0, 1}},
+		}
+		g50 := &Graph{
+			Nodes: []Node{
+				{Version: "4.22.3", Image: "quay.io/ocp/release@sha256:4223"},
+				{Version: "5.0.1", Image: "quay.io/ocp/release@sha256:501"},
+			},
+			Edges: [][]int{{0, 1}},
+		}
+
+		plan := ResolveCrossMajorForArch("amd64", []ChannelResolution{
+			{Channel: ChannelSpec{Name: "stable-4.21"}, Nodes: g421.Nodes, Graph: g421},
+			{Channel: ChannelSpec{Name: "stable-4.22"}, Nodes: g422.Nodes[1:], Graph: g422},
+			{Channel: ChannelSpec{Name: "stable-5.0"}, Nodes: g50.Nodes[1:], Graph: g50},
+		})
+		if plan == nil || plan.Warning != nil {
+			t.Fatalf("expected clean resolution via intermediate channel, got %+v", plan)
+		}
+		if len(plan.BridgeNodes) != 0 {
+			t.Fatalf("BridgeNodes = %+v, want none since 4.22.3 is already selected", plan.BridgeNodes)
+		}
+		if len(plan.PathNodes) != 3 || plan.PathNodes[0].Version != "4.21.5" || plan.PathNodes[1].Version != "4.22.3" || plan.PathNodes[2].Version != "5.0.1" {
+			t.Fatalf("PathNodes = %+v, want [4.21.5, 4.22.3, 5.0.1]", plan.PathNodes)
+		}
+	})
+
+	t.Run("adds unselected bridge release supplied by intermediate channel", func(t *testing.T) {
+		g421 := &Graph{
+			Nodes: []Node{{Version: "4.21.5", Image: "quay.io/ocp/release@sha256:4215"}},
+		}
+		g422 := &Graph{
+			Nodes: []Node{
+				{Version: "4.21.5", Image: "quay.io/ocp/release@sha256:4215"},
+				{Version: "4.22.3", Image: "quay.io/ocp/release@sha256:4223"},
+				{Version: testBridge4227, Image: "quay.io/ocp/release@sha256:4227"},
+			},
+			Edges: [][]int{{0, 1}, {1, 2}},
+		}
+		g50 := &Graph{
+			Nodes: []Node{
+				{Version: testBridge4227, Image: "quay.io/ocp/release@sha256:4227"},
+				{Version: "5.0.1", Image: "quay.io/ocp/release@sha256:501"},
+			},
+			Edges: [][]int{{0, 1}},
+		}
+
+		plan := ResolveCrossMajorForArch("amd64", []ChannelResolution{
+			{Channel: ChannelSpec{Name: "stable-4.21"}, Nodes: g421.Nodes, Graph: g421},
+			{Channel: ChannelSpec{Name: "stable-4.22"}, Nodes: []Node{g422.Nodes[1]}, Graph: g422},
+			{Channel: ChannelSpec{Name: "stable-5.0"}, Nodes: g50.Nodes[1:], Graph: g50},
+		})
+		if plan == nil || plan.Warning != nil {
+			t.Fatalf("expected clean resolution with bridge node, got %+v", plan)
+		}
+		if len(plan.BridgeNodes) != 1 || plan.BridgeNodes[0].Version != testBridge4227 {
+			t.Fatalf("BridgeNodes = %+v, want [%s]", plan.BridgeNodes, testBridge4227)
+		}
+	})
+
+	t.Run("lists all searched channels in NoUpgradePath warning when disconnected", func(t *testing.T) {
+		g421 := &Graph{Nodes: []Node{{Version: "4.21.5", Image: "quay.io/ocp/release@sha256:4215"}}}
+		g422 := &Graph{Nodes: []Node{{Version: "4.22.3", Image: "quay.io/ocp/release@sha256:4223"}}}
+		g50 := &Graph{Nodes: []Node{{Version: "5.0.1", Image: "quay.io/ocp/release@sha256:501"}}}
+
+		plan := ResolveCrossMajorForArch("amd64", []ChannelResolution{
+			{Channel: ChannelSpec{Name: "stable-4.21"}, Nodes: g421.Nodes, Graph: g421},
+			{Channel: ChannelSpec{Name: "stable-4.22"}, Nodes: g422.Nodes, Graph: g422},
+			{Channel: ChannelSpec{Name: "stable-5.0"}, Nodes: g50.Nodes, Graph: g50},
+		})
+		if plan == nil || plan.Warning == nil {
+			t.Fatalf("expected NoUpgradePath warning, got %+v", plan)
+		}
+		for _, want := range []string{`"stable-4.21"`, `"stable-4.22"`, `"stable-5.0"`} {
+			if !strings.Contains(plan.Warning.Message, want) {
+				t.Errorf("warning message %q missing searched channel %s", plan.Warning.Message, want)
+			}
+		}
+	})
+}
+
 func TestResolveCrossMajorForArch_ArchSpecificAndWarnings(t *testing.T) {
 	t.Run("resolves architecture-specific bridge releases independently", func(t *testing.T) {
 		amd422 := &Graph{

@@ -138,6 +138,26 @@ func (m *MirrorManager) writeCatalogPackagesCM(ctx context.Context, slug string,
 	return m.Client.Update(ctx, existing)
 }
 
+// releaseResolveResult summarizes the outcome of resolving the release section,
+// including cross-major bridge evaluation state.
+type releaseResolveResult struct {
+	annoChanged        bool
+	hadError           bool
+	hasCrossMajor      bool
+	upgradePathSkipped bool
+	warnings           []string
+}
+
+// imageSetResolveResult summarizes the outcome of resolving an entire ImageSet.
+type imageSetResolveResult struct {
+	state              imagestate.ImageState
+	stateChanged       bool
+	hadError           bool
+	hasCrossMajor      bool
+	upgradePathSkipped bool
+	warnings           []string
+}
+
 // resolveImageSet enumerates the upstream content (releases, operator
 // catalogs, additional images) referenced by an ImageSet, merges the result
 // into the per-ImageSet imagestate ConfigMap, and refreshes the digest cache
@@ -176,21 +196,6 @@ func (m *MirrorManager) writeCatalogPackagesCM(ctx context.Context, slug string,
 // transient upstream hiccup would have its ObservedGeneration/
 // LastSuccessfulPollTime advanced anyway, and the newly-added content would
 // not be picked up again until the next scheduled poll.
-type releaseResolveResult struct {
-	annoChanged   bool
-	hadError      bool
-	hasCrossMajor bool
-	warnings      []string
-}
-
-type imageSetResolveResult struct {
-	state         imagestate.ImageState
-	stateChanged  bool
-	hadError      bool
-	hasCrossMajor bool
-	warnings      []string
-}
-
 func (m *MirrorManager) resolveImageSet(ctx context.Context, is *mirrorv1alpha1.ImageSet, mt *mirrorv1alpha1.MirrorTarget, currentState imagestate.ImageState) (newState imagestate.ImageState, stateChanged bool, hadError bool, err error) {
 	res, err := m.resolveImageSetWithResult(ctx, is, mt, currentState)
 	if err != nil {
@@ -289,11 +294,12 @@ func (m *MirrorManager) resolveImageSetWithResult(ctx context.Context, is *mirro
 
 	stateChanged := !equalState(currentState, newState)
 	return imageSetResolveResult{
-		state:         newState,
-		stateChanged:  stateChanged,
-		hadError:      hadError,
-		hasCrossMajor: relRes.hasCrossMajor,
-		warnings:      relRes.warnings,
+		state:              newState,
+		stateChanged:       stateChanged,
+		hadError:           hadError,
+		hasCrossMajor:      relRes.hasCrossMajor,
+		upgradePathSkipped: relRes.upgradePathSkipped,
+		warnings:           relRes.warnings,
 	}, nil
 }
 
@@ -637,8 +643,10 @@ func (m *MirrorManager) resolveCrossMajorBridge(
 
 	if anyOCPChannelFailed {
 		// Preserve previously mirrored bridge images across a transient probe or
-		// signature error on one of the participating channels.
+		// signature error on one of the participating channels, and signal the
+		// caller to keep the previous UpgradePathReady state intact.
 		carryOverByOriginAndSig(currentState, newState, imagestate.OriginRelease, bridgeSig, bridgeOriginRef)
+		res.upgradePathSkipped = true
 		return
 	}
 

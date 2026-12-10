@@ -25,6 +25,7 @@ import (
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	k8sfake "k8s.io/client-go/kubernetes/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -116,7 +117,7 @@ func newCrossMajorTestManager(t *testing.T, objs ...client.Object) (*MirrorManag
 		WithStatusSubresource(&mirrorv1alpha1.ImageSet{}).
 		WithObjects(objs...).
 		Build()
-	m := NewWithClients(c, nil, "mt", "default", "worker:latest", "", scheme)
+	m := NewWithClients(c, k8sfake.NewClientset(), "mt", "default", "worker:latest", "", scheme)
 	return m, c
 }
 
@@ -629,5 +630,118 @@ func TestCrossMajorBridge_UnavailablePathSurfacesStatusWarning(t *testing.T) {
 	readyCond := apimeta.FindStatusCondition(ts.Conditions, conditionReady)
 	if readyCond == nil || readyCond.Reason != reasonCollectedWithWarnings || !strings.Contains(readyCond.Message, release.ReasonNoUpgradePath) {
 		t.Fatalf("Ready = %+v, want CollectedWithWarnings containing NoUpgradePath", readyCond)
+	}
+}
+
+func TestCrossMajorBridge_TransientProbeErrorPreservesExistingWarning(t *testing.T) {
+	var mu sync.Mutex
+	failTargetChannel := false
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Query().Get("channel") {
+		case testChannel422:
+			_ = json.NewEncoder(w).Encode(release.Graph{
+				Nodes: []release.Node{{Version: "4.22.0", Image: "quay.io/ocp/release@sha256:4220"}},
+			})
+		case testChannel50:
+			mu.Lock()
+			fail := failTargetChannel
+			mu.Unlock()
+			if fail {
+				http.Error(w, "upstream cincinnati timeout", http.StatusInternalServerError)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(release.Graph{
+				Nodes: []release.Node{{Version: "5.0.0", Image: "quay.io/ocp/release@sha256:5000"}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	origURL := release.OcpUpdateURL
+	release.OcpUpdateURL = srv.URL
+	defer func() { release.OcpUpdateURL = origURL }()
+
+	is := &mirrorv1alpha1.ImageSet{
+		ObjectMeta: metav1.ObjectMeta{Name: "transient-probe-is", Namespace: "default", Generation: 1},
+		Spec: mirrorv1alpha1.ImageSetSpec{
+			Mirror: mirrorv1alpha1.Mirror{
+				Platform: mirrorv1alpha1.Platform{
+					Architectures: []string{"amd64"},
+					Channels: []mirrorv1alpha1.ReleaseChannel{
+						{Name: "stable-4.22", MaxVersion: "4.22.0", SkipSignatureVerification: true},
+						{Name: "stable-5.0", MaxVersion: "5.0.0", SkipSignatureVerification: true},
+					},
+				},
+			},
+		},
+	}
+	mt := &mirrorv1alpha1.MirrorTarget{
+		ObjectMeta: metav1.ObjectMeta{Name: "mt", Namespace: "default"},
+		Spec:       mirrorv1alpha1.MirrorTargetSpec{Registry: "reg.io", ImageSets: []string{"transient-probe-is"}},
+	}
+
+	scheme := runtime.NewScheme()
+	_ = corev1.AddToScheme(scheme)
+	_ = mirrorv1alpha1.AddToScheme(scheme)
+	c := fake.NewClientBuilder().WithScheme(scheme).
+		WithStatusSubresource(&mirrorv1alpha1.ImageSet{}, &mirrorv1alpha1.MirrorTarget{}).
+		WithObjects(is, mt).
+		Build()
+	m := NewWithClients(c, k8sfake.NewClientset(), "mt", "default", "worker:latest", "", scheme)
+
+	// First reconcile: both channels probe cleanly, no upgrade path -> warning recorded.
+	if err := m.reconcile(context.Background()); err != nil {
+		t.Fatalf("first reconcile error = %v", err)
+	}
+
+	got := &mirrorv1alpha1.ImageSet{}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(is), got); err != nil {
+		t.Fatalf("get ImageSet after first reconcile: %v", err)
+	}
+	ts := got.Status.TargetStatus(mt.Name)
+	if ts == nil {
+		t.Fatal("missing target status after first reconcile")
+	}
+	upCond := apimeta.FindStatusCondition(ts.Conditions, conditionUpgradePathReady)
+	if upCond == nil || upCond.Status != metav1.ConditionFalse || upCond.Reason != reasonNoUpgradePath {
+		t.Fatalf("first reconcile UpgradePathReady = %+v, want False/NoUpgradePath", upCond)
+	}
+	readyCond := apimeta.FindStatusCondition(ts.Conditions, conditionReady)
+	if readyCond == nil || readyCond.Reason != reasonCollectedWithWarnings {
+		t.Fatalf("first reconcile Ready = %+v, want CollectedWithWarnings", readyCond)
+	}
+
+	// Simulate a transient probe error on stable-5.0 and trigger another resolve.
+	mu.Lock()
+	failTargetChannel = true
+	mu.Unlock()
+	got.Annotations = map[string]string{mirrorv1alpha1.RecollectAnnotation: "retry-1"}
+	if err := c.Update(context.Background(), got); err != nil {
+		t.Fatalf("update ImageSet with recollect annotation: %v", err)
+	}
+
+	if err := m.reconcile(context.Background()); err != nil {
+		t.Fatalf("second reconcile error = %v", err)
+	}
+
+	got2 := &mirrorv1alpha1.ImageSet{}
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(is), got2); err != nil {
+		t.Fatalf("get ImageSet after transient error: %v", err)
+	}
+	ts2 := got2.Status.TargetStatus(mt.Name)
+	if ts2 == nil {
+		t.Fatal("missing target status after transient error")
+	}
+	upCond2 := apimeta.FindStatusCondition(ts2.Conditions, conditionUpgradePathReady)
+	if upCond2 == nil || upCond2.Status != metav1.ConditionFalse || upCond2.Reason != reasonNoUpgradePath {
+		t.Fatalf("transient probe error cleared UpgradePathReady: got %+v, want False/NoUpgradePath", upCond2)
+	}
+	readyCond2 := apimeta.FindStatusCondition(ts2.Conditions, conditionReady)
+	if readyCond2 == nil || readyCond2.Reason != reasonCollectedWithWarnings {
+		t.Fatalf("transient probe error cleared Ready warning: got %+v, want CollectedWithWarnings", readyCond2)
 	}
 }

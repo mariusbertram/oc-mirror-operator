@@ -1492,10 +1492,12 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 				// Merge any worker callbacks that fired during the unlock window.
 				newPerISState = mergeWorkerUpdates(newPerISState, m.imageState)
 				m.setUnpublishedResolveLocked(is.Name, unpublishedResolve{generation: is.Generation, clean: !hadError})
-				m.setUpgradePathStateLocked(is.Name, upgradePathState{
-					hasCrossMajor: resolveRes.hasCrossMajor,
-					warnings:      resolveRes.warnings,
-				})
+				if !resolveRes.upgradePathSkipped {
+					m.setUpgradePathStateLocked(is.Name, upgradePathState{
+						hasCrossMajor: resolveRes.hasCrossMajor,
+						warnings:      resolveRes.warnings,
+					})
+				}
 				// Phase G is the only place that records a resolve
 				// (ObservedGeneration, LastSuccessfulPollTime, the Ready
 				// condition), and it only runs when status is dirty. Without

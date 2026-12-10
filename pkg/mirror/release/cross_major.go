@@ -120,20 +120,8 @@ func MergeGraphs(primary, secondary *Graph) *Graph {
 	return merged
 }
 
-// ResolveCrossMajorForArch determines whether resolutions contain an explicit
-// cross-major OCP selection (for example a 4.x channel and a 5.x channel) for
-// arch and resolves the required intermediate bridge releases using supported
-// unconditional Cincinnati edges.
-//
-// Search order mirrors upstream oc-mirror:
-//  1. Target channel graph alone (must contain the highest selected release).
-//  2. Merged target + source channel graphs (target first so target payloads win).
-//  3. Other configured OCP channels tied on the same start or target version,
-//     in deterministic spec order (target alone, then target merged with source).
-//
-// Pre-release nodes are skipped when both start and target releases are
-// generally available. Returns nil when the selection does not span multiple
-// major OCP versions.
+// parsedChannelRes pairs a channel resolution with its parsed min/max semver
+// bounds.
 type parsedChannelRes struct {
 	res    ChannelResolution
 	minVer semver.Version
@@ -185,7 +173,30 @@ func collectParsedOCPChannels(resolutions []ChannelResolution) ([]parsedChannelR
 	return ocp, selectedVersions, selectedImages
 }
 
-func searchCrossMajorCandidates(sources, targets []ChannelResolution, startRaw, targetRaw string, gaOnly bool, selectedVersions map[string]bool) (path []Node, sourceCh, targetCh string, startFound bool) {
+func mergeChannelGraphs(targets, allChannels []ChannelResolution) *Graph {
+	var merged *Graph
+	seen := make(map[string]bool, len(allChannels))
+	add := func(ch ChannelResolution) {
+		if ch.Graph == nil || seen[ch.Channel.Name] {
+			return
+		}
+		seen[ch.Channel.Name] = true
+		if merged == nil {
+			merged = MergeGraphs(ch.Graph, nil)
+		} else {
+			merged = MergeGraphs(merged, ch.Graph)
+		}
+	}
+	for _, t := range targets {
+		add(t)
+	}
+	for _, ch := range allChannels {
+		add(ch)
+	}
+	return merged
+}
+
+func searchCrossMajorCandidates(sources, targets, allChannels []ChannelResolution, startRaw, targetRaw string, gaOnly bool, selectedVersions map[string]bool) (path []Node, sourceCh, targetCh string, startFound bool) {
 	type searchCandidate struct {
 		target ChannelResolution
 		source *ChannelResolution
@@ -223,9 +234,42 @@ func searchCrossMajorCandidates(sources, targets []ChannelResolution, startRaw, 
 			return foundPath, srcName, cand.target.Channel.Name, true
 		}
 	}
+
+	// Final fallback when 3+ OCP channels are configured: merge all configured
+	// OCP channel graphs (target-first, in deterministic spec order) so
+	// intermediate channels (e.g. stable-4.22 between stable-4.21 and
+	// stable-5.0) supply multi-hop bridge edges and releases.
+	if len(allChannels) > 2 {
+		if merged := mergeChannelGraphs(targets, allChannels); merged != nil {
+			foundPath, foundStart := shortestCrossMajorPath(merged, startRaw, targetRaw, gaOnly, selectedVersions)
+			if foundStart {
+				startFound = true
+			}
+			if len(foundPath) > 0 {
+				return foundPath, sources[0].Channel.Name, targets[0].Channel.Name, true
+			}
+		}
+	}
+
 	return nil, sources[0].Channel.Name, targets[0].Channel.Name, startFound
 }
 
+// ResolveCrossMajorForArch determines whether resolutions contain an explicit
+// cross-major OCP selection (for example a 4.x channel and a 5.x channel) for
+// arch and resolves the required intermediate bridge releases using supported
+// unconditional Cincinnati edges.
+//
+// Search order mirrors upstream oc-mirror:
+//  1. Target channel graph alone (must contain the highest selected release).
+//  2. Merged target + source channel graphs (target first so target payloads win).
+//  3. Other configured OCP channels tied on the same start or target version,
+//     in deterministic spec order (target alone, then target merged with source).
+//  4. All configured OCP channel graphs merged (target first, in deterministic
+//     spec order) so intermediate channels supply multi-hop bridge edges.
+//
+// Pre-release nodes are skipped when both start and target releases are
+// generally available. Returns nil when the selection does not span multiple
+// major OCP versions.
 func ResolveCrossMajorForArch(arch string, resolutions []ChannelResolution) *CrossMajorPlan {
 	if arch == "" {
 		arch = "amd64"
@@ -251,9 +295,11 @@ func ResolveCrossMajorForArch(arch string, resolutions []ChannelResolution) *Cro
 		return nil
 	}
 
+	allChannels := make([]ChannelResolution, 0, len(ocp))
 	var sources []ChannelResolution
 	var targets []ChannelResolution
 	for _, pr := range ocp {
+		allChannels = append(allChannels, pr.res)
 		if pr.minVer.EQ(startSV) {
 			sources = append(sources, pr.res)
 		}
@@ -263,7 +309,7 @@ func ResolveCrossMajorForArch(arch string, resolutions []ChannelResolution) *Cro
 	}
 
 	gaOnly := len(startSV.Pre) == 0 && len(targetSV.Pre) == 0
-	path, sourceChannel, targetChannel, startFound := searchCrossMajorCandidates(sources, targets, startRaw, targetRaw, gaOnly, selectedVersions)
+	path, sourceChannel, targetChannel, startFound := searchCrossMajorCandidates(sources, targets, allChannels, startRaw, targetRaw, gaOnly, selectedVersions)
 
 	plan := &CrossMajorPlan{
 		Arch:          arch,
@@ -278,7 +324,7 @@ func ResolveCrossMajorForArch(arch string, resolutions []ChannelResolution) *Cro
 		return plan
 	}
 
-	detail := noPathDetail(sources, targets, startRaw, startFound, gaOnly)
+	detail := noPathDetail(allChannels, startRaw, startFound, gaOnly)
 	reason := fmt.Sprintf("no qualifying unconditional upgrade path from %s in channel %q to %s in channel %q for architecture %s (conditional edges are not followed): %s",
 		startRaw, sourceChannel, targetRaw, targetChannel, arch, detail)
 	plan.Warning = &CrossMajorWarning{
@@ -377,16 +423,10 @@ func missingBridgeNodes(path []Node, selectedVersions, selectedImages map[string
 	return bridge
 }
 
-func noPathDetail(sources, targets []ChannelResolution, startVer string, startFound, gaOnly bool) string {
-	seen := make(map[string]bool, len(sources)+len(targets))
-	names := make([]string, 0, len(sources)+len(targets))
-	for _, r := range sources {
-		if !seen[r.Channel.Name] {
-			seen[r.Channel.Name] = true
-			names = append(names, strconv.Quote(r.Channel.Name))
-		}
-	}
-	for _, r := range targets {
+func noPathDetail(searched []ChannelResolution, startVer string, startFound, gaOnly bool) string {
+	seen := make(map[string]bool, len(searched))
+	names := make([]string, 0, len(searched))
+	for _, r := range searched {
 		if !seen[r.Channel.Name] {
 			seen[r.Channel.Name] = true
 			names = append(names, strconv.Quote(r.Channel.Name))
