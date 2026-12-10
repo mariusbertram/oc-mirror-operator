@@ -153,6 +153,7 @@ reported per image.
 | Source | Resolver | Cache key | Cached value |
 |---|---|---|---|
 | Release channel | Cincinnati graph → `ResolveReleaseNodes` (full / min / max / shortest path) → GPG verification → payload `image-references` extraction | `ReleaseChannelSignature` (name, type, range, flags, arches, kubevirt) | Hash of the resolved payload list, in annotation `release-digest-<sig>` |
+| Cross-major bridge | Shortest unconditional path between OCP channels of several majors, per architecture → GPG verification → payload extraction | `ReleaseBridgeSignature` (channels, arches, kubevirt) | Hash of the bridge releases and warnings, in annotation `release-digest-<sig>` |
 | Operator entry | `GetCatalogDigest` → pinned pull → FBC parse → `FilterFBC` (heads-only / channels / ranges, BFS dependencies) → bundle + related images | `OperatorEntrySignature` (catalog, target overrides, flags, packages with channels/ranges) | `v5:<catalog digest>` in annotation `catalog-digest-<sig>` |
 | Helm chart | index → download → `helm template` → JSONPath scan | none (re-rendered every resolve) | — |
 | Additional images | pass-through | none | — |
@@ -233,7 +234,7 @@ objects. Design notes:
 | Worker → manager | Bearer token in a Secret, injected via `secretKeyRef`, constant-time comparison. |
 | NetworkPolicies | `<target>-manager-ingress`: 8080 only from that target's workers, 9090 (metrics, probes) open in-cluster; the manager serves nothing on 8081. `<target>-worker-ingress-deny`: no ingress to workers. Egress is not restricted (registry and DNS topologies vary too much); add your own policy on the worker selector if needed. |
 | Credentials | `authSecret` mounted as a volume (`config.json` key only), never in env or logs. |
-| Content trust | Release payloads GPG-verified against embedded Red Hat keys; optional cosign key pinning per catalog; optional signature presence check per ImageSet; cosign signatures and referrers copied along. |
+| Content trust | Release payloads GPG-verified against embedded Red Hat keys; optional cosign key pinning per catalog; optional signature presence check per ImageSet (both accept cosign v3 bundles and `.sig` tags); cosign signatures and referrers copied along. |
 | Supply chain | Pinned base images, VEX statements under `vex/`, `grype` and CodeQL in CI. |
 
 ## Repository layout
