@@ -156,6 +156,8 @@ type imageSetResolveResult struct {
 	hasCrossMajor      bool
 	upgradePathSkipped bool
 	warnings           []string
+	// problems describes the operator catalogs that could not be resolved.
+	problems []string
 }
 
 // resolveImageSet enumerates the upstream content (releases, operator
@@ -245,11 +247,11 @@ func (m *MirrorManager) resolveImageSetWithResult(ctx context.Context, is *mirro
 	}
 	hadError := relRes.hadError
 
-	_, operatorHadError, err := m.resolveOperatorSection(ctx, collector, resolver, is, mt, currentState, newState, newAnnotations, forceCollect)
+	opRes, err := m.resolveOperatorSection(ctx, resolver, is, mt, currentState, newState, newAnnotations, forceCollect)
 	if err != nil {
 		return imageSetResolveResult{}, fmt.Errorf("resolve operators: %w", err)
 	}
-	hadError = hadError || operatorHadError
+	hadError = hadError || len(opRes.problems) > 0
 
 	// Additional images are cheap to enumerate; always re-collected.
 	additional, err := collector.CollectAdditional(ctx, &is.Spec, mt, nil)
@@ -300,6 +302,7 @@ func (m *MirrorManager) resolveImageSetWithResult(ctx context.Context, is *mirro
 		hasCrossMajor:      relRes.hasCrossMajor,
 		upgradePathSkipped: relRes.upgradePathSkipped,
 		warnings:           relRes.warnings,
+		problems:           opRes.problems,
 	}, nil
 }
 
@@ -847,13 +850,31 @@ func extractDigest(imageRef string) string {
 	return imageRef[idx+1:] // "sha256:<hex>"
 }
 
-// The second return value, hadError, reports whether any operator entry
-// failed to probe/resolve (as opposed to a legitimate cache hit) and had to
-// fall back to carrying over its previous state — see resolveImageSet's doc
-// comment for why the caller needs this.
+// operatorResolveResult summarizes the outcome of resolving the operator
+// section. problems holds one description per catalog that could not be probed,
+// verified or resolved and fell back to its previous state.
+type operatorResolveResult struct {
+	annoChanged bool
+	problems    []string
+}
+
+// catalogProblem describes for the ImageSet status why a catalog could not be
+// used.
+func catalogProblem(catalogRef, what string, err error) string {
+	const maxLen = 500
+	msg := fmt.Sprintf("catalog %s: %s: %s", catalogRef, what, strings.Join(strings.Fields(err.Error()), " "))
+	if r := []rune(msg); len(r) > maxLen {
+		msg = string(r[:maxLen]) + "…"
+	}
+	return msg
+}
+
+// resolveOperatorSection resolves the operator catalogs of is into newState. A
+// catalog that fails (as opposed to a legitimate cache hit) falls back to its
+// previous state and is listed in the result's problems — see
+// resolveImageSet's doc comment for why the caller needs this.
 func (m *MirrorManager) resolveOperatorSection( //nolint:unparam
 	ctx context.Context,
-	_ *mirror.Collector,
 	resolver *catalog.CatalogResolver,
 	is *mirrorv1alpha1.ImageSet,
 	mt *mirrorv1alpha1.MirrorTarget,
@@ -861,7 +882,7 @@ func (m *MirrorManager) resolveOperatorSection( //nolint:unparam
 	newState imagestate.ImageState,
 	annotations map[string]string,
 	recollect bool,
-) (annoChanged bool, hadError bool, err error) { //nolint:unparam
+) (res operatorResolveResult, err error) { //nolint:unparam
 	for _, op := range is.Spec.Mirror.Operators {
 		sig := mirrorv1alpha1.OperatorEntrySignature(op)
 		annoKey := mirrorv1alpha1.CatalogDigestAnnotationKey(sig)
@@ -881,7 +902,7 @@ func (m *MirrorManager) resolveOperatorSection( //nolint:unparam
 		if err != nil {
 			oclog.Printf("Warning: probe catalog %s: %v\n", op.Catalog, err)
 			carryOverByOriginAndSig(currentState, newState, imagestate.OriginOperator, sig, originRef)
-			hadError = true
+			res.problems = append(res.problems, catalogProblem(op.Catalog, "cannot be reached", err))
 			continue
 		}
 
@@ -889,7 +910,7 @@ func (m *MirrorManager) resolveOperatorSection( //nolint:unparam
 			if err := m.verifyOperatorCatalogSignature(ctx, mt, op, freshDigest); err != nil {
 				oclog.Printf("Warning: signature verification failed for catalog %s: %v; skipping until signed\n", op.Catalog, err)
 				carryOverByOriginAndSig(currentState, newState, imagestate.OriginOperator, sig, originRef)
-				hadError = true
+				res.problems = append(res.problems, catalogProblem(op.Catalog, "signature verification failed", err))
 				continue
 			}
 		}
@@ -929,7 +950,7 @@ func (m *MirrorManager) resolveOperatorSection( //nolint:unparam
 		if err != nil {
 			oclog.Printf("Warning: collect catalog %s: %v\n", op.Catalog, err)
 			carryOverByOriginAndSig(currentState, newState, imagestate.OriginOperator, sig, originRef)
-			hadError = true
+			res.problems = append(res.problems, catalogProblem(op.Catalog, "cannot be resolved", err))
 			continue
 		}
 
@@ -955,10 +976,10 @@ func (m *MirrorManager) resolveOperatorSection( //nolint:unparam
 
 		if annotations[annoKey] != cacheToken {
 			annotations[annoKey] = cacheToken
-			annoChanged = true
+			res.annoChanged = true
 		}
 	}
-	return annoChanged, hadError, nil
+	return res, nil
 }
 
 // verifyOperatorCatalogSignature verifies op.Catalog's cosign/sigstore

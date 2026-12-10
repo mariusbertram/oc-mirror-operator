@@ -228,7 +228,10 @@ type MirrorManager struct {
 	// state (whether cross-major channels were detected and any NoUpgradePath
 	// warnings) so Phase G publishes an UpgradePathReady condition and visible
 	// Ready warning instead of claiming the mirror is upgrade-ready.
-	upgradePaths map[string]upgradePathState
+	// resolveProblems holds, per ImageSet, the catalogs its latest resolve
+	// could not use and why (see setResolveProblemsLocked).
+	resolveProblems map[string][]string
+	upgradePaths    map[string]upgradePathState
 	// pendingOrphans buffers destinations that lost their last owner until
 	// the pending-orphans ConfigMap has them. The state is not flushed while
 	// they are unsaved, so the owning state ConfigMaps keep listing them and
@@ -1492,6 +1495,7 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 				// Merge any worker callbacks that fired during the unlock window.
 				newPerISState = mergeWorkerUpdates(newPerISState, m.imageState)
 				m.setUnpublishedResolveLocked(is.Name, unpublishedResolve{generation: is.Generation, clean: !hadError})
+				m.setResolveProblemsLocked(is.Name, resolveRes.problems)
 				if !resolveRes.upgradePathSkipped {
 					m.setUpgradePathStateLocked(is.Name, upgradePathState{
 						hasCrossMajor: resolveRes.hasCrossMajor,
@@ -1875,6 +1879,33 @@ type upgradePathState struct {
 	warnings      []string
 }
 
+// setResolveProblemsLocked records why part of isName could not be resolved,
+// for its status; nil clears it. Caller must hold m.mu.
+func (m *MirrorManager) setResolveProblemsLocked(isName string, problems []string) {
+	if len(problems) == 0 {
+		delete(m.resolveProblems, isName)
+		return
+	}
+	if m.resolveProblems == nil {
+		m.resolveProblems = make(map[string][]string)
+	}
+	m.resolveProblems[isName] = problems
+}
+
+// addResolveProblemsLocked adds isName's resolve problems to the reason and
+// message of its Ready condition. Caller must hold m.mu.
+func (m *MirrorManager) addResolveProblemsLocked(isName string, total int, reason, msg string) (string, string) {
+	problems := strings.Join(m.resolveProblems[isName], "; ")
+	switch {
+	case problems == "":
+		return reason, msg
+	case total == 0:
+		return reason, msg + ": " + problems
+	default:
+		return reasonCollectedWithWarnings, msg + "; warning: " + problems
+	}
+}
+
 func (m *MirrorManager) setUpgradePathStateLocked(isName string, st upgradePathState) {
 	if m.upgradePaths == nil {
 		m.upgradePaths = make(map[string]upgradePathState)
@@ -1928,6 +1959,11 @@ func (m *MirrorManager) dropRemovedImageSetsLocked(mt *mirrorv1alpha1.MirrorTarg
 	for isName := range m.saveFailures {
 		if !containsString(mt.Spec.ImageSets, isName) {
 			delete(m.saveFailures, isName)
+		}
+	}
+	for isName := range m.resolveProblems {
+		if !containsString(mt.Spec.ImageSets, isName) {
+			delete(m.resolveProblems, isName)
 		}
 	}
 	for isName := range m.upgradePaths {
@@ -2555,6 +2591,7 @@ func (m *MirrorManager) updateImageSetStatusLocked(ctx context.Context, mt *mirr
 			readyReason = mirrorv1alpha1.ReasonEmpty
 			readyMsg = "no images resolved yet"
 		}
+		readyReason, readyMsg = m.addResolveProblemsLocked(is.Name, total, readyReason, readyMsg)
 		var activeWarnings string
 		if upState, hasUpState := m.upgradePaths[is.Name]; hasUpState {
 			if len(upState.warnings) > 0 {
