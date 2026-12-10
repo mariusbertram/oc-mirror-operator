@@ -1427,12 +1427,11 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 		if !containsString(mt.Spec.ImageSets, is.Name) {
 			continue
 		}
-		if ts := is.Status.TargetStatus(mt.Name); ts != nil {
-			if ready := apimeta.FindStatusCondition(ts.Conditions, conditionReady); ready != nil &&
-				ready.Reason == reasonInvalidBlockedImages && ready.ObservedGeneration == is.Generation {
-				invalidRules[is.Name] = true
-				continue
-			}
+		// Phase A projected this target's conditions into the working view.
+		if ready := apimeta.FindStatusCondition(is.Status.Conditions, conditionReady); ready != nil &&
+			ready.Reason == reasonInvalidBlockedImages && ready.ObservedGeneration == is.Generation {
+			invalidRules[is.Name] = true
+			continue
 		}
 		if _, err := mirror.CompileBlockedImages(is.Spec.Mirror.BlockedImages); err != nil {
 			invalidRules[is.Name] = true
