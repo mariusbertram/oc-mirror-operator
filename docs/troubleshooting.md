@@ -154,7 +154,8 @@ kubectl get imageset $IS -n $NS -o yaml > is.yaml
 kubectl logs deployment/$MT-manager -n $NS --tail=2000 > manager.log
 kubectl logs deployment/oc-mirror-operator-controller-manager -n oc-mirror-operator --tail=2000 > controller.log
 kubectl get events -n $NS --sort-by=.lastTimestamp > events.txt
-kubectl get cm $IS-images -n $NS -o jsonpath='{.binaryData.images\.json\.gz}' | base64 -d | gunzip > state.json
+CM=$(kubectl get cm -n $NS -o name | grep -E "/$MT-$IS-[0-9a-f]{8}-imagestate$")
+kubectl get $CM -n $NS -o jsonpath='{.binaryData.images\.json\.gz}' | base64 -d | gunzip > state.json
 ```
 
 Redact registry hosts and credentials before attaching them to an

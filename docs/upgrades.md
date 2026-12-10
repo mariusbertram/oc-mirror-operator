@@ -143,6 +143,13 @@ the operator's own images, `requireSignedImages` and catalog
 `signatureVerification` do not yet recognise referrer-based signatures
 ([#362](https://github.com/mariusbertram/oc-mirror-operator/issues/362)).
 
+### Unreleased — changing the registry
+
+Changing `MirrorTarget.spec.registry` now queues every image again at the new
+registry. If a target's registry was already changed under an older version, its
+images are copied to the current registry after the upgrade. Images in the old
+registry are not deleted.
+
 ### v0.1.14 — one ImageSet, several MirrorTargets
 
 An ImageSet may now be listed by several MirrorTargets, e.g. to mirror the same content
