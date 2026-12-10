@@ -183,3 +183,12 @@ the operator's scope — `catalog-builder` and `oc-mirror` can do both.
 `MirrorExport` status: `Ready=False/ExportBuildRunning` while the Job runs,
 `Ready=True/Rendered` when the artifacts are written, `Ready=False/ExportBuildFailed`
 with the Job's log holding the reason.
+
+### Finding resources from an ImageSet
+
+Open **ImageSets → ImageSet → Resources**. Mirror sets and release signatures
+apply to the whole selected target, including its other ImageSets. The catalog
+section lists generated OLM manifests for catalogs configured by this ImageSet.
+A configured catalog can be waiting for its manifests; an ImageSet without
+operators has no catalog manifests. Preview, copy and download use the caller's
+permissions. Generated UpdateService support is tracked in [#322](https://github.com/mariusbertram/oc-mirror-operator/issues/322).

@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -258,39 +259,42 @@ type CatalogSummary struct {
 
 // TargetDetail is the JSON response for a single target detail endpoint.
 type TargetDetail struct {
-	Namespace      string                `json:"namespace"`
-	Name           string                `json:"name"`
-	Registry       string                `json:"registry"`
-	TotalImages    int                   `json:"totalImages"`
-	MirroredImages int                   `json:"mirroredImages"`
-	PendingImages  int                   `json:"pendingImages"`
-	FailedImages   int                   `json:"failedImages"`
-	Conditions     []ConditionSummary    `json:"conditions"`
-	ImageSets      []ImageSetSummaryJSON `json:"imageSets"`
-	Resources      []ResourceLink        `json:"resources"`
-	Catalogs       []CatalogSummary      `json:"catalogs"`
-	DeleteOnDetach bool                  `json:"deleteOnDetach"`
+	ResourceLookupIncomplete bool                  `json:"resourceLookupIncomplete,omitempty"`
+	Namespace                string                `json:"namespace"`
+	Name                     string                `json:"name"`
+	Registry                 string                `json:"registry"`
+	TotalImages              int                   `json:"totalImages"`
+	MirroredImages           int                   `json:"mirroredImages"`
+	PendingImages            int                   `json:"pendingImages"`
+	FailedImages             int                   `json:"failedImages"`
+	Conditions               []ConditionSummary    `json:"conditions"`
+	ImageSets                []ImageSetSummaryJSON `json:"imageSets"`
+	Resources                []ResourceLink        `json:"resources"`
+	Catalogs                 []CatalogSummary      `json:"catalogs"`
+	DeleteOnDetach           bool                  `json:"deleteOnDetach"`
 }
 
 // ImageSetSummaryJSON is the per-ImageSet status info returned in JSON.
 type ImageSetSummaryJSON struct {
-	Name              string         `json:"name"`
-	Found             bool           `json:"found"`
-	Total             int            `json:"total"`
-	Mirrored          int            `json:"mirrored"`
-	Pending           int            `json:"pending"`
-	Failed            int            `json:"failed"`
-	Resources         []ResourceLink `json:"resources"`
-	Catalogs          []string       `json:"catalogs"`
-	HasPlatform       bool           `json:"hasPlatform"`
-	AwaitingReconcile bool           `json:"awaitingReconcile,omitempty"`
+	ConfiguredCatalogs []string       `json:"configuredCatalogs,omitempty"`
+	Name               string         `json:"name"`
+	Found              bool           `json:"found"`
+	Total              int            `json:"total"`
+	Mirrored           int            `json:"mirrored"`
+	Pending            int            `json:"pending"`
+	Failed             int            `json:"failed"`
+	Resources          []ResourceLink `json:"resources"`
+	Catalogs           []string       `json:"catalogs"`
+	HasPlatform        bool           `json:"hasPlatform"`
+	AwaitingReconcile  bool           `json:"awaitingReconcile,omitempty"`
 }
 
 // ResourceLink describes a downloadable resource.
 type ResourceLink struct {
-	Name string `json:"name"`
-	URL  string `json:"url"`
-	Type string `json:"type"`
+	CatalogSlug string `json:"catalogSlug,omitempty"`
+	Name        string `json:"name"`
+	URL         string `json:"url"`
+	Type        string `json:"type"`
 }
 
 // FailedImageDetail describes a single failed or pending image with full details.
@@ -605,8 +609,11 @@ func (s *Server) handleTargetDetail(w http.ResponseWriter, r *http.Request) {
 	cmName := fmt.Sprintf("oc-mirror-%s-resources", mtName)
 	cm := &corev1.ConfigMap{}
 	resources := make([]ResourceLink, 0)
+	incomplete := false
 	if err := c.Get(r.Context(), client.ObjectKey{Name: cmName, Namespace: ns}, cm); err == nil {
 		resources = buildResourceLinks(mtName, cm)
+	} else if !apierrors.IsNotFound(err) {
+		incomplete = true
 	}
 
 	// Add signature resource link if the signatures ConfigMap exists and has data.
@@ -617,6 +624,8 @@ func (s *Server) handleTargetDetail(w http.ResponseWriter, r *http.Request) {
 			URL:  fmt.Sprintf("/api/v1/targets/%s/signatures.yaml", mtName),
 			Type: "yaml",
 		})
+	} else if err != nil && !apierrors.IsNotFound(err) {
+		incomplete = true
 	}
 
 	// Build catalog ↔ ImageSet ownership maps.
@@ -624,11 +633,17 @@ func (s *Server) handleTargetDetail(w http.ResponseWriter, r *http.Request) {
 	// catalog reference) so the slugs are always consistent with the stored CM labels,
 	// regardless of any CatalogSlug format changes between operator versions.
 	preCatalogCMs := &corev1.ConfigMapList{}
-	_ = c.List(r.Context(), preCatalogCMs,
+	if err := c.List(r.Context(), preCatalogCMs,
 		client.InNamespace(ns),
 		client.MatchingLabels{"oc-mirror.openshift.io/mirrortarget": mtName},
-	)
-	catalogToISes, iseToCatalogs := buildCatalogOwnershipMaps(r.Context(), c, ns, mt, preCatalogCMs.Items)
+	); err != nil {
+		incomplete = true
+	}
+	var isList mirrorv1alpha1.ImageSetList
+	if err := c.List(r.Context(), &isList, client.InNamespace(ns)); err != nil {
+		incomplete = true
+	}
+	catalogToISes, iseToCatalogs := buildCatalogOwnershipMaps(isList.Items, mt, preCatalogCMs.Items)
 
 	// Discover per-catalog ConfigMaps to build catalog summaries (reuse the already-fetched list).
 	catalogs := make([]CatalogSummary, 0)
@@ -682,17 +697,8 @@ func (s *Server) handleTargetDetail(w http.ResponseWriter, r *http.Request) {
 	}
 
 	hasPlatformMap := make(map[string]bool, len(mt.Spec.ImageSets))
-	var isList mirrorv1alpha1.ImageSetList
-	if err := c.List(r.Context(), &isList, client.InNamespace(mt.Namespace)); err == nil {
-		isMap := make(map[string]*mirrorv1alpha1.ImageSet, len(isList.Items))
-		for i := range isList.Items {
-			isMap[isList.Items[i].Name] = &isList.Items[i]
-		}
-		for _, isName := range mt.Spec.ImageSets {
-			if imgSet, ok := isMap[isName]; ok {
-				hasPlatformMap[isName] = len(imgSet.Spec.Mirror.Platform.Channels) > 0
-			}
-		}
+	for _, is := range isList.Items {
+		hasPlatformMap[is.Name] = len(is.Spec.Mirror.Platform.Channels) > 0
 	}
 
 	// Index which slugs have a backing packages ConfigMap so we can omit
@@ -707,6 +713,8 @@ func (s *Server) handleTargetDetail(w http.ResponseWriter, r *http.Request) {
 	for _, name := range mt.Spec.ImageSets {
 		entry := summaryForImageSet(name, statusByName)
 		entry.HasPlatform = hasPlatformMap[name]
+		entry.ConfiguredCatalogs = iseToCatalogs[name]
+		entry.Resources = catalogLinksForImageSet(resources, entry.ConfiguredCatalogs)
 		// Before the first reconciliation, an observed CR is already editable.
 		if entry.AwaitingReconcile {
 			_, entry.Found = hasPlatformMap[name]
@@ -720,18 +728,19 @@ func (s *Server) handleTargetDetail(w http.ResponseWriter, r *http.Request) {
 	}
 
 	detail := TargetDetail{
-		Namespace:      ns,
-		Name:           mt.Name,
-		Registry:       mt.Spec.Registry,
-		TotalImages:    mt.Status.TotalImages,
-		MirroredImages: mt.Status.MirroredImages,
-		PendingImages:  mt.Status.PendingImages,
-		FailedImages:   mt.Status.FailedImages,
-		Conditions:     conditions,
-		ImageSets:      imageSets,
-		Resources:      resources,
-		Catalogs:       catalogs,
-		DeleteOnDetach: mt.Annotations[mirrorv1alpha1.CleanupPolicyAnnotation] == mirrorv1alpha1.CleanupPolicyDelete,
+		ResourceLookupIncomplete: incomplete,
+		Namespace:                ns,
+		Name:                     mt.Name,
+		Registry:                 mt.Spec.Registry,
+		TotalImages:              mt.Status.TotalImages,
+		MirroredImages:           mt.Status.MirroredImages,
+		PendingImages:            mt.Status.PendingImages,
+		FailedImages:             mt.Status.FailedImages,
+		Conditions:               conditions,
+		ImageSets:                imageSets,
+		Resources:                resources,
+		Catalogs:                 catalogs,
+		DeleteOnDetach:           mt.Annotations[mirrorv1alpha1.CleanupPolicyAnnotation] == mirrorv1alpha1.CleanupPolicyDelete,
 	}
 
 	writeJSON(w, detail)
@@ -740,7 +749,7 @@ func (s *Server) handleTargetDetail(w http.ResponseWriter, r *http.Request) {
 // buildCatalogOwnershipMaps derives the catalog↔ImageSet association from the
 // already-fetched packages ConfigMap list and the ImageSet operator specs.
 // It returns two maps: slug→[]imageSetName and imageSetName→[]slug.
-func buildCatalogOwnershipMaps(ctx context.Context, c client.Client, ns string, mt *mirrorv1alpha1.MirrorTarget, cms []corev1.ConfigMap) (map[string][]string, map[string][]string) {
+func buildCatalogOwnershipMaps(sets []mirrorv1alpha1.ImageSet, mt *mirrorv1alpha1.MirrorTarget, cms []corev1.ConfigMap) (map[string][]string, map[string][]string) {
 	catalogToISes := make(map[string][]string)
 	iseToCatalogs := make(map[string][]string)
 
@@ -758,26 +767,17 @@ func buildCatalogOwnershipMaps(ctx context.Context, c client.Client, ns string, 
 		}
 	}
 
-	var isList mirrorv1alpha1.ImageSetList
-	if err := c.List(ctx, &isList, client.InNamespace(ns)); err == nil {
-		isMap := make(map[string]*mirrorv1alpha1.ImageSet, len(isList.Items))
-		for i := range isList.Items {
-			isMap[isList.Items[i].Name] = &isList.Items[i]
+	for _, is := range sets {
+		if !slices.Contains(mt.Spec.ImageSets, is.Name) {
+			continue
 		}
-		for _, isName := range mt.Spec.ImageSets {
-			is, ok := isMap[isName]
-			if !ok {
-				continue
+		for _, op := range is.Spec.Mirror.Operators {
+			slug := sourceCatalogToSlug[op.Catalog]
+			if slug == "" {
+				slug = mirrorresources.CatalogSlug(op.Catalog)
 			}
-			for _, op := range is.Spec.Mirror.Operators {
-				slug, ok := sourceCatalogToSlug[op.Catalog]
-				if !ok {
-					// Packages CM not yet written — fall back to current CatalogSlug.
-					slug = mirrorresources.CatalogSlug(op.Catalog)
-				}
-				catalogToISes[slug] = append(catalogToISes[slug], isName)
-				iseToCatalogs[isName] = append(iseToCatalogs[isName], slug)
-			}
+			catalogToISes[slug] = append(catalogToISes[slug], is.Name)
+			iseToCatalogs[is.Name] = append(iseToCatalogs[is.Name], slug)
 		}
 	}
 	return catalogToISes, iseToCatalogs
@@ -1095,6 +1095,16 @@ func (s *Server) serveConfigMapResource(w http.ResponseWriter, r *http.Request, 
 
 // --- helpers ---
 
+func catalogLinksForImageSet(resources []ResourceLink, slugs []string) []ResourceLink {
+	out := []ResourceLink{}
+	for _, link := range resources {
+		if link.CatalogSlug != "" && slices.Contains(slugs, link.CatalogSlug) {
+			out = append(out, link)
+		}
+	}
+	return out
+}
+
 func buildResourceLinks(mtName string, cm *corev1.ConfigMap) []ResourceLink {
 	links := make([]ResourceLink, 0)
 	base := fmt.Sprintf("/api/v1/targets/%s/imagesets/latest", mtName)
@@ -1112,14 +1122,14 @@ func buildResourceLinks(mtName string, cm *corev1.ConfigMap) []ResourceLink {
 			if strings.HasPrefix(key, "catalogsource-") {
 				slug := strings.TrimSuffix(strings.TrimPrefix(key, "catalogsource-"), ".yaml")
 				links = append(links, ResourceLink{
-					Name: fmt.Sprintf("CatalogSource (%s)", slug),
+					CatalogSlug: slug, Name: fmt.Sprintf("CatalogSource (%s)", slug),
 					URL:  fmt.Sprintf("%s/catalogs/%s/catalogsource.yaml", base, slug),
 					Type: "yaml",
 				})
 			} else if strings.HasPrefix(key, "clustercatalog-") {
 				slug := strings.TrimSuffix(strings.TrimPrefix(key, "clustercatalog-"), ".yaml")
 				links = append(links, ResourceLink{
-					Name: fmt.Sprintf("ClusterCatalog (%s)", slug),
+					CatalogSlug: slug, Name: fmt.Sprintf("ClusterCatalog (%s)", slug),
 					URL:  fmt.Sprintf("%s/catalogs/%s/clustercatalog.yaml", base, slug),
 					Type: "yaml",
 				})

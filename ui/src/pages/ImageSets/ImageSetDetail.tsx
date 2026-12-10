@@ -406,6 +406,9 @@ export const ImageSetDetail: React.FC = () => {
   if (!is || !target) return null;
 
   const status = computeStatus(is.total, is.mirrored, is.pending, is.failed);
+  const targetResources = target.resources.filter((r) => r.type === 'yaml' && !r.catalogSlug &&
+    !r.name.startsWith('CatalogSource') && !r.name.startsWith('ClusterCatalog'));
+  const configuredCatalogs = is.configuredCatalogs ?? is.catalogs;
   const targetCatalogs = target.catalogs;
   const imageSetCatalogs = targetCatalogs.filter((c) => is.catalogs.includes(c.slug));
 
@@ -481,9 +484,7 @@ export const ImageSetDetail: React.FC = () => {
           style={{ borderBottom: '1px solid var(--pf-v6-global--BorderColor--100)', paddingLeft: 24 }}
         >
           <Tab eventKey="overview" title={<TabTitleText>Overview</TabTitleText>} />
-          {is.resources.length > 0 && (
-            <Tab eventKey="resources" title={<TabTitleText>Resources ({is.resources.length})</TabTitleText>} />
-          )}
+          <Tab eventKey="resources" title={<TabTitleText>Resources</TabTitleText>} />
           {imageSetCatalogs.length > 0 && (
             <Tab eventKey="catalogs" title={<TabTitleText>Catalogs</TabTitleText>} />
           )}
@@ -540,7 +541,7 @@ export const ImageSetDetail: React.FC = () => {
                   </DescriptionListGroup>
                   <DescriptionListGroup>
                     <DescriptionListTerm>Resources</DescriptionListTerm>
-                    <DescriptionListDescription>{is.resources.length} available</DescriptionListDescription>
+                    <DescriptionListDescription>{targetResources.length} target-wide, {is.resources.length} catalog manifests</DescriptionListDescription>
                   </DescriptionListGroup>
                   <DescriptionListGroup>
                     <DescriptionListTerm>Require signed images</DescriptionListTerm>
@@ -569,7 +570,17 @@ export const ImageSetDetail: React.FC = () => {
         )}
 
         {activeTab === 'resources' && (
-          <ResourcesView resources={is.resources} />
+          <Card><CardBody>
+            {target.resourceLookupIncomplete && <Alert variant="warning" isInline title="Resource inventory is incomplete. Check your access to ImageSets and ConfigMaps." />}
+            <Title headingLevel="h3">Target-wide resources for {target.name}</Title>
+            {targetResources.length ? <ResourcesView resources={targetResources} /> :
+              !target.resourceLookupIncomplete && <p>Waiting for target-wide resources.</p>}
+            <Title headingLevel="h3">Catalog resources for {is.name}</Title>
+            {is.resources.length > 0 && <ResourcesView resources={is.resources} />}
+            {!target.resourceLookupIncomplete && (configuredCatalogs.length === 0 ? <p>No operator catalogs configured.</p> :
+              configuredCatalogs.filter((slug) => !is.resources.some((link) => link.catalogSlug === slug))
+                .map((slug) => <p key={slug}>Waiting for catalog manifests for {slug}.</p>))}
+          </CardBody></Card>
         )}
 
         {activeTab === 'catalogs' && (
