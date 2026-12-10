@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Alert,
   Button,
   Card,
   CardBody,
@@ -20,7 +21,7 @@ import {
   EyeSlashIcon,
 } from '@patternfly/react-icons';
 import { fetchRawText, getApiUrl } from '../api/client';
-import type { ResourceLink } from '../api/types';
+import type { ResourceDiagnostic, ResourceLink } from '../api/types';
 import './plugin-styles.css';
 
 interface ResourceGroup {
@@ -32,6 +33,7 @@ interface ResourceGroup {
 
 function groupResources(resources: ResourceLink[]): ResourceGroup[] {
   const mirrorConfig: ResourceLink[] = [];
+  const updateService: ResourceLink[] = [];
   const catalogMap: Record<string, ResourceLink[]> = {};
   const signatures: ResourceLink[] = [];
   const other: ResourceLink[] = [];
@@ -40,6 +42,8 @@ function groupResources(resources: ResourceLink[]): ResourceGroup[] {
     const nameLower = r.name.toLowerCase();
     if (r.name === 'IDMS' || r.name === 'ITMS') {
       mirrorConfig.push(r);
+    } else if (nameLower === 'updateservice' || nameLower.startsWith('updateservice ')) {
+      updateService.push(r);
     } else if (nameLower.startsWith('catalogsource') || nameLower.startsWith('clustercatalog')) {
       const m = r.name.match(/\(([^)]+)\)/);
       const slug = m ? m[1] : 'catalog';
@@ -59,6 +63,14 @@ function groupResources(resources: ResourceLink[]): ResourceGroup[] {
       title: 'Mirror Configuration',
       description: 'Apply to the cluster to redirect image pulls to your mirror registry.',
       resources: mirrorConfig,
+    });
+  }
+
+  if (updateService.length > 0) {
+    groups.push({
+      title: 'Update Service',
+      description: 'Apply manually in your OpenShift Update Service namespace to configure disconnected cluster upgrades.',
+      resources: updateService,
     });
   }
 
@@ -239,14 +251,16 @@ const ResourceGroupCard: React.FC<ResourceGroupCardProps> = ({ group }) => (
 
 interface ResourcesViewProps {
   resources: ResourceLink[];
+  diagnostics?: ResourceDiagnostic[];
   emptyMessage?: string;
 }
 
 export const ResourcesView: React.FC<ResourcesViewProps> = ({
   resources,
+  diagnostics = [],
   emptyMessage = 'No resources available yet. Resources are exposed once an ImageSet reaches Ready.',
 }) => {
-  if (resources.length === 0) {
+  if (resources.length === 0 && diagnostics.length === 0) {
     return (
       <EmptyState>
         <EmptyStateBody>{emptyMessage}</EmptyStateBody>
@@ -258,6 +272,13 @@ export const ResourcesView: React.FC<ResourcesViewProps> = ({
 
   return (
     <Flex direction={{ default: 'column' }} gap={{ default: 'gapMd' }}>
+      {diagnostics.map((d) => (
+        <FlexItem key={d.resource}>
+          <Alert variant="warning" isInline title={`${d.resource} manifest not generated`}>
+            {d.message}
+          </Alert>
+        </FlexItem>
+      ))}
       {groups.map((g, i) => (
         <FlexItem key={i}>
           <ResourceGroupCard group={g} />

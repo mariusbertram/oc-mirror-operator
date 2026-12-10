@@ -24,9 +24,10 @@ up to date after each reconcile:
 |---|---|---|
 | `idms.yaml` | `ImageDigestMirrorSet` | One `source → mirror` repository rule per digest-referenced source repository (release components, operator images, digest-pinned additional images) |
 | `itms.yaml` | `ImageTagMirrorSet` | Same for tag-referenced sources (tag-based additional and Helm images) |
+| `update-service.yaml` | `UpdateService` | OpenShift Update Service (`updateservice.operator.openshift.io/v1`) manifest pointing `spec.graphDataImage` at the built graph-data image and `spec.releases` at the resolved release payload repository. Emitted only when `platform.graph: true`, the graph image has been built, and a single unambiguous release repository is resolved (otherwise omitted with a diagnostic). Never auto-applied |
 | `catalogsource-<slug>.yaml` | `CatalogSource` | OLM v0 catalog pointing at the filtered catalog image; carries the `authSecret` name as `secrets` |
 | `clustercatalog-<slug>.yaml` | `ClusterCatalog` | OLM v1 equivalent |
-| `index.json` | — | List of the keys above |
+| `index.json` | — | List of the keys above (and any skipped-resource diagnostics) |
 
 Only `Mirrored` images contribute to IDMS/ITMS, so the rules never point at something
 that is not there yet. Release payload signatures live in the `<target>-signatures`
@@ -56,6 +57,7 @@ curl -sk $URL/api/v1/targets | jq .                                   # overview
 curl -sk $URL/api/v1/targets/internal-registry | jq '.imageSets, .catalogs'
 curl -sk $URL/api/v1/targets/internal-registry/imagesets/ocp-4-16/idms.yaml
 curl -sk $URL/api/v1/targets/internal-registry/imagesets/ocp-4-16/itms.yaml
+curl -sk $URL/api/v1/targets/internal-registry/update-service.yaml
 curl -sk $URL/api/v1/targets/internal-registry/signatures.yaml
 curl -sk $URL/api/v1/targets/internal-registry/imagesets/ocp-4-16/catalogs/redhat-operator-index-v4.16/catalogsource.yaml
 curl -sk $URL/api/v1/targets/internal-registry/imagesets/ocp-4-16/catalogs/redhat-operator-index-v4.16/clustercatalog.yaml
@@ -85,9 +87,18 @@ is in the [REST API reference](reference/rest-api.md).
    pull secret given as `MirrorTarget.spec.authSecret`, create it in
    `openshift-marketplace` if the mirror needs authentication. Disable the default Red
    Hat sources with `oc patch operatorhub cluster --type merge -p '{"spec":{"disableAllDefaultSources":true}}'`.
-4. **Upgrade graph** — if `platform.graph: true`, point an `UpdateService` at
-   `<registry>/openshift/graph-image:latest` and set the cluster's upstream to it (see
-   the OpenShift docs on the OpenShift Update Service).
+4. **Upgrade graph** — if `platform.graph: true`, the operator generates an `UpdateService`
+   manifest (`update-service.yaml`) with `spec.graphDataImage` and `spec.releases` derived
+   from the mirrored destinations. The operator does **not** auto-apply it to any cluster;
+   install the OpenShift Update Service operator on the disconnected cluster, apply the
+   manifest into its namespace (typically `openshift-update-service`), and point the
+   cluster's `ClusterVersion` upstream at the resulting policy engine URI:
+   ```bash
+   curl -sk $URL/api/v1/targets/internal-registry/update-service.yaml | oc apply -n openshift-update-service -f -
+   ```
+   If no release payload repository is resolved yet, or if resolved release payloads span
+   multiple repositories, `update-service.yaml` is omitted and a diagnostic is reported in
+   the Resource API and console rather than guessing.
 5. **Registry trust** — make sure the disconnected cluster trusts the mirror registry's
    CA (`additionalTrustedCA` in the cluster image config).
 
@@ -165,6 +176,7 @@ and writes the ConfigMap `<name>-artifacts`:
 | `manifest.json` | `{"images": [{"source", "destination", "origin", "bundleRef"}]}` — every image to copy, with its destination under `destination.registry` |
 | `buildspec.json` | Catalogs to build (`sourceCatalog`, `targetRef`, `packages`/`full`) and whether a graph-data image is wanted — content that must be **built**, not copied |
 | `idms.yaml`, `itms.yaml` | Mirror rules for the destination |
+| `update-service.yaml` | `UpdateService` manifest for the destination when `platform.graph: true` and the export plan resolves a single unambiguous release payload repository (omitted with a diagnostic otherwise; never auto-applied) |
 | `catalogsource-<slug>.yaml`, `clustercatalog-<slug>.yaml` | Catalog resources for the destination |
 
 ```bash

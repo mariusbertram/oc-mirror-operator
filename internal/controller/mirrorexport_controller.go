@@ -39,6 +39,7 @@ import (
 	ocmetrics "github.com/mariusbertram/oc-mirror-operator/pkg/metrics"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/export"
 	exportbuilder "github.com/mariusbertram/oc-mirror-operator/pkg/mirror/export/builder"
+	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/resources"
 )
 
 // MirrorExportReconciler reconciles a MirrorExport object.
@@ -190,6 +191,8 @@ func (r *MirrorExportReconciler) recordSuccess(ctx context.Context, me *mirrorv1
 		}
 	}
 
+	diag := cm.Annotations[resources.UpdateServiceDiagnosticAnnotation]
+
 	me.Status.ArtifactsConfigMap = cmName
 	me.Status.LastRenderedSignature = sig
 	me.Status.TotalImages = total
@@ -197,12 +200,20 @@ func (r *MirrorExportReconciler) recordSuccess(ctx context.Context, me *mirrorv1
 		warnMsg := strings.Join(warnings, "; ")
 		setCondition(&me.Status.Conditions, conditionTypeUpgradePathReady, metav1.ConditionFalse,
 			"NoUpgradePath", warnMsg, me.Generation)
+		readyMsg := fmt.Sprintf("content resolved and artifacts published with warnings: %s", warnMsg)
+		if diag != "" {
+			readyMsg = fmt.Sprintf("%s; %s", readyMsg, diag)
+		}
 		setCondition(&me.Status.Conditions, conditionTypeReady, metav1.ConditionTrue,
-			"RenderedWithWarnings", fmt.Sprintf("content resolved and artifacts published with warnings: %s", warnMsg), me.Generation)
+			"RenderedWithWarnings", readyMsg, me.Generation)
 	} else {
 		apimeta.RemoveStatusCondition(&me.Status.Conditions, conditionTypeUpgradePathReady)
+		msg := "content resolved and artifacts published"
+		if diag != "" {
+			msg = fmt.Sprintf("%s; %s", msg, diag)
+		}
 		setCondition(&me.Status.Conditions, conditionTypeReady, metav1.ConditionTrue,
-			"Rendered", "content resolved and artifacts published", me.Generation)
+			"Rendered", msg, me.Generation)
 	}
 	return r.Status().Update(ctx, me)
 }

@@ -1141,6 +1141,9 @@ func pruneObsoleteCacheAnnotations(annotations map[string]string, is *mirrorv1al
 				delete(annotations, k)
 				removed = true
 			}
+		} else if k == mirrorv1alpha1.GraphImageBuiltAnnotation && !is.Spec.Mirror.Platform.Graph {
+			delete(annotations, k)
+			removed = true
 		}
 	}
 	return removed

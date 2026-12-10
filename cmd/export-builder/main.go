@@ -57,6 +57,7 @@ import (
 	mirrorclient "github.com/mariusbertram/oc-mirror-operator/pkg/mirror/client"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/export"
 	builderconst "github.com/mariusbertram/oc-mirror-operator/pkg/mirror/export/builder"
+	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/resources"
 )
 
 func main() {
@@ -117,10 +118,13 @@ func main() {
 
 	buildSpec := export.BuildSpecFor(spec, destRegistry)
 
-	rendered, err := export.RenderResources(exportName, namespace, spec, manifest, destRegistry)
+	rendered, diagnostics, err := export.RenderResourcesWithDiagnostics(exportName, namespace, spec, manifest, destRegistry)
 	if err != nil {
 		slog.Error("failed to render resources", "error", err)
 		os.Exit(1)
+	}
+	for resourceKey, diag := range diagnostics {
+		slog.Warn("optional export resource omitted", "resource", resourceKey, "reason", diag)
 	}
 
 	data := make(map[string]string, len(rendered)+2)
@@ -142,7 +146,7 @@ func main() {
 	}
 	data["buildspec.json"] = string(buildSpecJSON)
 
-	if err := writeArtifacts(ctx, namespace, artifactsConfigMap, data); err != nil {
+	if err := writeArtifacts(ctx, namespace, artifactsConfigMap, data, diagnostics[resources.UpdateServiceResourceKey]); err != nil {
 		slog.Error("failed to write artifacts ConfigMap", "error", err)
 		os.Exit(1)
 	}
@@ -162,7 +166,7 @@ func main() {
 // NOTE: ConfigMaps are limited to ~1MiB total. Very large manifests (many
 // thousands of images) are not yet handled — see imagestate's gzip-compressed
 // ConfigMap approach for the pattern to adopt if this becomes a problem.
-func writeArtifacts(ctx context.Context, namespace, name string, data map[string]string) error {
+func writeArtifacts(ctx context.Context, namespace, name string, data map[string]string, updateServiceDiag string) error {
 	cfg, err := rest.InClusterConfig()
 	if err != nil {
 		return fmt.Errorf("load in-cluster config: %w", err)
@@ -177,6 +181,14 @@ func writeArtifacts(ctx context.Context, namespace, name string, data map[string
 		return fmt.Errorf("get ConfigMap %s/%s: %w", namespace, name, err)
 	}
 	cm.Data = data
+	if updateServiceDiag != "" {
+		if cm.Annotations == nil {
+			cm.Annotations = make(map[string]string)
+		}
+		cm.Annotations[resources.UpdateServiceDiagnosticAnnotation] = updateServiceDiag
+	} else if cm.Annotations != nil {
+		delete(cm.Annotations, resources.UpdateServiceDiagnosticAnnotation)
+	}
 	if _, err := clientset.CoreV1().ConfigMaps(namespace).Update(ctx, cm, metav1.UpdateOptions{}); err != nil {
 		return fmt.Errorf("update ConfigMap %s/%s: %w", namespace, name, err)
 	}
