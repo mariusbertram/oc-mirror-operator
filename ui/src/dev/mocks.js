@@ -335,6 +335,68 @@ const TARGET_SPECS = {
     batchSize: 10,
     pollInterval: '24h0m0s',
     checkExistInterval: '6h0m0s',
+    maxRetries: 10,
+    expose: { type: 'Route', host: 'mirror.apps.example.com' },
+    proxy: {
+      httpProxy: 'http://mirror:xxxxx@proxy.corp.example.com:8080',
+      httpsProxy: 'https://mirror:xxxxx@proxy.corp.example.com:8443',
+      noProxy: '10.0.0.0/8',
+      httpProxyHasCredentials: true,
+      httpsProxyHasCredentials: true,
+    },
+    caBundle: { configMapName: 'corp-ca-bundle', key: 'ca-bundle.crt' },
+    manager: {
+      resources: { requests: { cpu: '100m', memory: '256Mi' }, limits: { cpu: '1', memory: '1Gi' } },
+      nodeSelector: { 'node-role.kubernetes.io/infra': '' },
+      tolerations: [{ key: 'node-role.kubernetes.io/infra', operator: 'Exists', effect: 'NoSchedule' }],
+    },
+    worker: {
+      resources: { requests: { cpu: '250m', memory: '512Mi' }, limits: { cpu: '2', memory: '2Gi' } },
+    },
+    workerStorage: { size: '50Gi' },
+    defaults: {
+      defaultConcurrency: 20,
+      defaultBatchSize: 10,
+      defaultPollInterval: '24h',
+      defaultCheckExistInterval: '6h',
+      defaultMaxRetries: 10,
+      defaultWorkerStorageSize: '10Gi',
+      defaultWorkerStorageMode: 'emptyDir',
+      defaultCABundleKey: 'ca-bundle.crt',
+      effectiveExposeType: 'Route',
+      routeAvailable: true,
+      ingressAvailable: true,
+      gatewayAPISupported: false,
+      gatewayAPIReason: 'GatewayAPI HTTPRoute creation is not implemented',
+      noProxyClusterDefaults: 'localhost,127.0.0.1,.svc,.svc.cluster.local',
+    },
+  },
+};
+
+const TARGET_CLEANUP = {
+  production: {
+    policy: 'Retain',
+    pendingCleanup: ['old-imageset'],
+    knownImageSets: ['release-4-14', 'operators-stable'],
+    cleanupCondition: {
+      type: 'Cleanup',
+      status: 'False',
+      reason: 'CleanupInProgress',
+      message: 'Cleaning up images for: old-imageset',
+    },
+    jobs: [
+      {
+        name: 'cleanup-production-old-imageset-1a2b3c4d',
+        entry: 'old-imageset',
+        state: 'running',
+        active: 1,
+        succeeded: 0,
+        failed: 0,
+        startTime: '2026-04-01T10:00:00Z',
+        consoleUrl: '/k8s/ns/oc-mirror-operator/batch~v1~Job/cleanup-production-old-imageset-1a2b3c4d',
+      },
+    ],
+    jobsAuthorized: true,
   },
 };
 
@@ -485,6 +547,19 @@ function registerMockHandlers(app) {
   });
 
   app.patch('/api/v1/targets/:namespace/:mt/spec', (_req, res) => res.status(204).end());
+
+  app.get('/api/v1/targets/:namespace/:mt/cleanup', (req, res) => {
+    const cleanup = TARGET_CLEANUP[req.params.mt] ?? {
+      policy: 'Retain',
+      pendingCleanup: [],
+      knownImageSets: [],
+      jobs: [],
+      jobsAuthorized: true,
+    };
+    json(res, cleanup);
+  });
+
+  app.patch('/api/v1/targets/:namespace/:mt/cleanup', (_req, res) => res.status(204).end());
 
   app.get('/api/v1/image-queue', (req, res) => {
     const scoped = Object.entries(IMAGE_FAILURES).flatMap(([target, groups]) =>

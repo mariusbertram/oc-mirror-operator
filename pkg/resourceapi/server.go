@@ -356,6 +356,8 @@ func (s *Server) RegisterAPIRoutes(r *mux.Router) {
 	api.HandleFunc("/targets/{mt}/progress", s.handleTargetProgress).Methods("GET")
 	api.HandleFunc("/targets/{namespace}/{name}/spec", s.handleGetMirrorTargetSpec).Methods("GET")
 	api.HandleFunc("/targets/{namespace}/{name}/spec", s.handlePatchMirrorTargetSpec).Methods("PATCH")
+	api.HandleFunc("/targets/{namespace}/{name}/cleanup", s.handleGetMirrorTargetCleanup).Methods("GET")
+	api.HandleFunc("/targets/{namespace}/{name}/cleanup", s.handlePatchMirrorTargetCleanup).Methods("PATCH")
 
 	// Edit endpoints (token-scoped writes — RBAC of the requesting user applies)
 	api.HandleFunc("/imagesets/{namespace}/{name}/catalogs/{slug}/packages", s.handleGetPackageConstraints).Methods("GET")
@@ -1379,10 +1381,7 @@ func updateMirrorTargetWithRetry(ctx context.Context, c client.Client, namespace
 }
 
 // mirrorTargetSpecWire is the JSON wire format for GET/PATCH
-// spec.{registry,insecure,authSecret,concurrency,batchSize,pollInterval,
-// checkExistInterval}. Fields not covered here (expose, manager/worker pod
-// config, proxy, caBundle, workerStorage) are more infrastructure-oriented
-// and intentionally left kubectl/YAML-only for now.
+// /api/v1/targets/{namespace}/{name}/spec.
 type mirrorTargetSpecWire struct {
 	ACSScannerDB       *mirrorv1alpha1.ACSScannerDB `json:"acsScannerDB,omitempty"`
 	Registry           string                       `json:"registry"`
@@ -1392,6 +1391,14 @@ type mirrorTargetSpecWire struct {
 	BatchSize          int                          `json:"batchSize,omitempty"`
 	PollInterval       string                       `json:"pollInterval,omitempty"`
 	CheckExistInterval string                       `json:"checkExistInterval,omitempty"`
+	MaxRetries         int                          `json:"maxRetries,omitempty"`
+	Expose             *exposeConfigWire            `json:"expose,omitempty"`
+	Proxy              *proxyConfigWire             `json:"proxy,omitempty"`
+	CABundle           *caBundleWire                `json:"caBundle,omitempty"`
+	Manager            *podConfigWire               `json:"manager,omitempty"`
+	Worker             *podConfigWire               `json:"worker,omitempty"`
+	WorkerStorage      *workerStorageWire           `json:"workerStorage,omitempty"`
+	Defaults           *mirrorTargetDefaultsWire    `json:"defaults,omitempty"`
 }
 
 // parseMirrorTargetSpecPatch parses a PATCH body for the editable
@@ -1407,7 +1414,7 @@ func parseMirrorTargetSpecPatch(body []byte) (func(*mirrorv1alpha1.MirrorTargetS
 		return nil, fmt.Errorf("invalid JSON body")
 	}
 	var steps []func(*mirrorv1alpha1.MirrorTargetSpec)
-	isNull := func(v json.RawMessage) bool { return string(v) == "null" }
+	isNull := isJSONNull
 
 	if v, ok := raw["acsScannerDB"]; ok {
 		var scanner *mirrorv1alpha1.ACSScannerDB
@@ -1476,6 +1483,10 @@ func parseMirrorTargetSpecPatch(body []byte) (func(*mirrorv1alpha1.MirrorTargetS
 		}
 	}
 
+	if err := parseMirrorTargetExtendedSpecPatch(raw, &steps); err != nil {
+		return nil, err
+	}
+
 	return func(s *mirrorv1alpha1.MirrorTargetSpec) {
 		for _, step := range steps {
 			step(s)
@@ -1516,6 +1527,7 @@ func (s *Server) handleGetMirrorTargetSpec(w http.ResponseWriter, r *http.Reques
 	if mt.Spec.CheckExistInterval != nil {
 		resp.CheckExistInterval = mt.Spec.CheckExistInterval.Duration.String()
 	}
+	populateMirrorTargetExtendedSpec(r.Context(), c, mt, &resp)
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(resp)
