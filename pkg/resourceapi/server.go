@@ -264,6 +264,7 @@ type TargetDetail struct {
 	ResourceLookupIncomplete bool                  `json:"resourceLookupIncomplete,omitempty"`
 	Namespace                string                `json:"namespace"`
 	Name                     string                `json:"name"`
+	ResourceVersion          string                `json:"resourceVersion,omitempty"`
 	Registry                 string                `json:"registry"`
 	TotalImages              int                   `json:"totalImages"`
 	MirroredImages           int                   `json:"mirroredImages"`
@@ -337,7 +338,10 @@ func (s *Server) RegisterAPIRoutes(r *mux.Router) {
 	api := r.PathPrefix("/api/v1").Subrouter()
 	api.Use(requireTokenForWrites)
 	api.HandleFunc("/targets", s.handleTargetsList).Methods("GET")
+	api.HandleFunc("/targets", s.handleCreateMirrorTarget).Methods("POST")
 	api.HandleFunc("/imagesets", s.handleImageSetsList).Methods("GET")
+	api.HandleFunc("/imagesets", s.handleCreateImageSet).Methods("POST")
+	api.HandleFunc("/targets/{namespace}/{name}/imagesets/{imageSet}/attach", s.handleAttachImageSet).Methods("PATCH")
 	api.HandleFunc("/targets/{namespace}/{name}/imagesets/{imageSet}/detach", s.handleDetachImageSet).Methods("PATCH")
 	api.HandleFunc("/targets/{mt}", s.handleTargetDetail).Methods("GET")
 	api.HandleFunc("/image-queue", s.handleImageQueue).Methods("GET")
@@ -751,6 +755,7 @@ func (s *Server) handleTargetDetail(w http.ResponseWriter, r *http.Request) {
 		ResourceLookupIncomplete: incomplete,
 		Namespace:                ns,
 		Name:                     mt.Name,
+		ResourceVersion:          mt.ResourceVersion,
 		Registry:                 mt.Spec.Registry,
 		TotalImages:              mt.Status.TotalImages,
 		MirroredImages:           mt.Status.MirroredImages,

@@ -61,7 +61,13 @@ kubectl get imageset ocp-4-16-operators -n oc-mirror-operator -o jsonpath='{.sta
 | MirrorTarget | `Cleanup=True` | `CleanupComplete` | All cleanups finished. |
 | MirrorTarget | `Cleanup=False` | `CleanupError` | Creating a cleanup Job failed. |
 
-In the console, **Detach from target** removes only that entry from
+In the console, **Create Mirror Target** and **Create ImageSet** create
+namespace-scoped resources with the logged-in user's RBAC, show a live YAML
+preview before saving, and link to the native Kubernetes YAML editor for GitOps
+or advanced fields. From a Mirror Target's **ImageSets** tab, **Attach ImageSet**
+appends an existing same-namespace ImageSet without replacing unrelated bindings
+(and flags shared ImageSets already attached to other targets), while
+**Detach from target** removes only that entry from
 `MirrorTarget.spec.imageSets`. It does not delete the ImageSet resource or
 change other targets. The target's cleanup policy still applies to images that
 it no longer needs. Use the resource's own Kubernetes actions for deletion.

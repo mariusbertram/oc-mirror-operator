@@ -44,11 +44,15 @@ endpoint lists every catalog with its slug.
 
 ## Write endpoints
 
-Used by the console plugin; usable with any token that has `patch`/`delete` on the
-resource. Bodies are JSON; a successful call returns `204 No Content`.
+Used by the console plugin; usable with any token that has `create`/`patch`/`delete` on the
+resource. Bodies are JSON; create calls return `201 Created`, and patch/delete calls return `204 No Content`.
 
 | Method | Path | Body |
 |---|---|---|
+| POST | `/api/v1/targets` | `{namespace, name, registry, imageSets?, insecure?, authSecret?, concurrency?, batchSize?, pollInterval?, checkExistInterval?}` — creates a namespace-scoped `MirrorTarget` using the caller's RBAC (`201 Created`) |
+| POST | `/api/v1/imagesets` | `{namespace, name, additionalImages?, architectures?, requireSignedImages?}` — creates a namespace-scoped `ImageSet` using the caller's RBAC (`201 Created`) |
+| PATCH | `/api/v1/targets/{namespace}/{name}/imagesets/{imageSet}/attach` | Optional `{resourceVersion?}` — appends an existing same-namespace `ImageSet` to `spec.imageSets` without replacing unrelated bindings; returns `409 Conflict` if the target changed concurrently |
+| PATCH | `/api/v1/targets/{namespace}/{name}/imagesets/{imageSet}/detach` | none — removes the `ImageSet` reference from `spec.imageSets` without deleting the `ImageSet` or affecting other targets |
 | PATCH | `/api/v1/targets/{namespace}/{name}/spec` | `{registry, insecure, authSecret, concurrency, batchSize, pollInterval, checkExistInterval}` — JSON merge patch (RFC 7396): absent fields stay unchanged, `null` resets a field to its default, other values replace it; `registry`, if present, must not be empty |
 | PATCH | `/api/v1/imagesets/{namespace}/{name}/operators` | List of catalog entries; package filters and `signatureVerification` of kept entries are preserved |
 | PATCH | `/api/v1/imagesets/{namespace}/{name}/catalogs/{slug}/packages` | `{packages: [{name, minVersion, maxVersion, channels: [{name, minVersion, maxVersion}], bundles: [name]}], exclude: […]}` — a package without `bundles` and without version constraints keeps its current bundle selection |
@@ -61,8 +65,8 @@ resource. Bodies are JSON; a successful call returns `204 No Content`.
 | PATCH | `/api/v1/imagesets/{namespace}/{name}/force-resync` | none — sets the `force-resync` annotation |
 | DELETE | `/api/v1/imagesets/{namespace}/{name}` | none — deletes the ImageSet object (no registry cleanup) |
 
-Responses: `400` invalid body, `401` no bearer token, `403` the token lacks permission, `404` object not
-found, `500` other API errors.
+Responses: `400` invalid body or admission/schema error, `401` no bearer token, `403` the token lacks permission, `404` object not
+found, `409` resource already exists or changed concurrently, `500` other API errors.
 
 ## Examples
 

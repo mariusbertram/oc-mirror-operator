@@ -569,6 +569,24 @@ function registerMockHandlers(app) {
     res.status(204).end(),
   );
 
+  // POST create MirrorTarget / ImageSet — accept and respond 201
+  app.post('/api/v1/targets', (_req, res) => {
+    res.status(201);
+    json(res, { namespace: 'oc-mirror-operator', name: 'new-target', registry: 'registry.example.com/mirror' });
+  });
+  app.post('/api/v1/imagesets', (_req, res) => {
+    res.status(201);
+    json(res, { namespace: 'oc-mirror-operator', name: 'new-imageset' });
+  });
+
+  // PATCH attach / detach ImageSet — accept and respond 204
+  app.patch('/api/v1/targets/:namespace/:name/imagesets/:imageSet/attach', (_req, res) =>
+    res.status(204).end(),
+  );
+  app.patch('/api/v1/targets/:namespace/:name/imagesets/:imageSet/detach', (_req, res) =>
+    res.status(204).end(),
+  );
+
   // Raw YAML resources
   app.get('/api/v1/targets/:mt/imagesets/:is/idms.yaml', (_req, res) =>
     yaml(res, IDMS_YAML),
