@@ -208,3 +208,18 @@ export interface OcpChannelEntry {
   type: string;    // "ocp" | "okd"
   version: string; // e.g. "4.18"
 }
+
+export type ImageQueueState = 'queued' | 'retry' | 'permanent';
+
+export interface ImageQueueCounts {
+  queued: number;
+  retry: number;
+  permanent: number;
+}
+
+export interface ImageQueuePage {
+  total: number;
+  counts: ImageQueueCounts;
+  unavailable: string[];
+  rows: (FailedImageDetail & { target: string; namespace: string; queueState: ImageQueueState })[];
+}

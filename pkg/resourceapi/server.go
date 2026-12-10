@@ -332,6 +332,7 @@ func (s *Server) RegisterAPIRoutes(r *mux.Router) {
 	api.HandleFunc("/imagesets", s.handleImageSetsList).Methods("GET")
 	api.HandleFunc("/targets/{namespace}/{name}/imagesets/{imageSet}/detach", s.handleDetachImageSet).Methods("PATCH")
 	api.HandleFunc("/targets/{mt}", s.handleTargetDetail).Methods("GET")
+	api.HandleFunc("/image-queue", s.handleImageQueue).Methods("GET")
 	api.HandleFunc("/targets/{mt}/image-failures", s.handleImageFailures).Methods("GET")
 	api.HandleFunc("/targets/{mt}/progress", s.handleTargetProgress).Methods("GET")
 	api.HandleFunc("/targets/{namespace}/{name}/spec", s.handleGetMirrorTargetSpec).Methods("GET")
@@ -841,18 +842,7 @@ func (s *Server) handleImageFailures(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 
-			detail := FailedImageDetail{
-				Destination:       destination,
-				Source:            entry.Source,
-				State:             entry.State,
-				LastError:         entry.LastError,
-				RetryCount:        entry.RetryCount,
-				PermanentlyFailed: entry.PermanentlyFailed,
-				ImageSet:          isName,
-			}
-			if entry.State == "Failed" && entry.NextRetryAt != nil {
-				detail.NextRetryAt = entry.NextRetryAt.UTC().Format(time.RFC3339)
-			}
+			detail := queueDetail(destination, isName, entry)
 
 			if entry.PermanentlyFailed {
 				failed = append(failed, detail)
