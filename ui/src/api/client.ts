@@ -4,6 +4,10 @@ import type {
   BlockedImagesSpec,
   CatalogPackagesResponse,
   CreateMirrorExportRequest,
+  CreateImageSetPayload,
+  CreateImageSetResponse,
+  CreateMirrorTargetPayload,
+  CreateMirrorTargetResponse,
   HelmRepository,
   ImageFailuresResponse,
   ImageSetHealth,
@@ -105,8 +109,25 @@ async function del(path: string): Promise<void> {
 export const listTargets = () => get<TargetSummary[]>('/api/v1/targets');
 export const listImageSets = () => get<ImageSetInventoryRow[]>('/api/v1/imagesets');
 
+export const createMirrorTarget = (payload: CreateMirrorTargetPayload) =>
+  post<CreateMirrorTargetResponse>('/api/v1/targets', payload);
+
+export const createImageSet = (payload: CreateImageSetPayload) =>
+  post<CreateImageSetResponse>('/api/v1/imagesets', payload);
+
+export const attachImageSet = (
+  namespace: string,
+  targetName: string,
+  imageSetName: string,
+  expectedGeneration?: number,
+) =>
+  patch<void>(
+    `/api/v1/targets/${encodeURIComponent(namespace)}/${encodeURIComponent(targetName)}/imagesets/${encodeURIComponent(imageSetName)}/attach`,
+    expectedGeneration !== undefined ? { expectedGeneration } : {},
+  );
+
 export const detachImageSet = (namespace: string, targetName: string, imageSetName: string) =>
-  patch<void>(`/api/v1/targets/${namespace}/${targetName}/imagesets/${imageSetName}/detach`, {});
+  patch<void>(`/api/v1/targets/${encodeURIComponent(namespace)}/${encodeURIComponent(targetName)}/imagesets/${encodeURIComponent(imageSetName)}/detach`, {});
 
 function normalizeTargetDetail(t: TargetDetail): TargetDetail {
   return {

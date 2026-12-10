@@ -56,6 +56,7 @@ export interface CatalogSummary {
 }
 
 export interface TargetDetail extends TargetSummary {
+  generation?: number;
   resourceLookupIncomplete?: boolean;
   conditions: ConditionSummary[];
   deleteOnDetach?: boolean;
@@ -402,4 +403,37 @@ export interface UpdateMirrorExportRequest {
   resourceVersion?: string;
   expectedGeneration?: number;
   spec: MirrorExportSpec;
+}
+
+export interface CreateMirrorTargetPayload {
+  namespace: string;
+  name: string;
+  registry: string;
+  imageSets?: string[];
+  insecure?: boolean;
+  authSecret?: string;
+  concurrency?: number;
+  batchSize?: number;
+  pollInterval?: string;
+  checkExistInterval?: string;
+}
+
+export interface CreateMirrorTargetResponse {
+  namespace: string;
+  name: string;
+  registry: string;
+  imageSets?: string[];
+}
+
+export interface CreateImageSetPayload {
+  namespace: string;
+  name: string;
+  additionalImages?: AdditionalImageEntry[];
+  architectures?: string[];
+  requireSignedImages?: boolean;
+}
+
+export interface CreateImageSetResponse {
+  namespace: string;
+  name: string;
 }

@@ -6,4 +6,5 @@ export type ConfirmationModalProps = {
   onClose: () => void;
   children: ReactNode;
   footer: ReactNode;
+  variant?: 'small' | 'medium' | 'large';
 };
