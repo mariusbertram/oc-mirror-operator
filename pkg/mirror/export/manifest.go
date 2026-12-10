@@ -32,6 +32,7 @@ import (
 
 	mirrorv1alpha1 "github.com/mariusbertram/oc-mirror-operator/api/v1alpha1"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror"
+	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/destpath"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/imagestate"
 )
 
@@ -67,43 +68,81 @@ type Manifest struct {
 // destRegistry is used only to compute destination references; the resolving
 // process does not need network access to it.
 func BuildManifest(ctx context.Context, c *mirror.Collector, spec *mirrorv1alpha1.ImageSetSpec, destRegistry string) (Manifest, error) {
+	return BuildManifestWithPolicy(ctx, c, spec, destpath.Policy{Registry: destRegistry})
+}
+
+// BuildManifestWithPolicy is like BuildManifest, applying policy.MaxNestedPaths
+// when > 0 and validating explicit overrides and destination path collisions
+// (including operator catalog targets and the graph-data image) before
+// returning.
+func BuildManifestWithPolicy(ctx context.Context, c *mirror.Collector, spec *mirrorv1alpha1.ImageSetSpec, policy destpath.Policy) (Manifest, error) {
+	if err := mirror.ValidateStaticSpec(policy, spec); err != nil {
+		return Manifest{}, err
+	}
 	matches, err := mirror.CompileBlockedImages(spec.Mirror.BlockedImages)
 	if err != nil {
 		return Manifest{}, err
 	}
 	target := &mirrorv1alpha1.MirrorTarget{
-		Spec: mirrorv1alpha1.MirrorTargetSpec{Registry: destRegistry},
+		Spec: mirrorv1alpha1.MirrorTargetSpec{
+			Registry:       policy.Registry,
+			MaxNestedPaths: policy.MaxNestedPaths,
+		},
 	}
 
 	var entries []ManifestEntry
+	var targetImages []mirror.TargetImage
 
 	releases, err := c.CollectReleases(ctx, spec, target, nil)
 	if err != nil {
 		return Manifest{}, fmt.Errorf("resolve releases: %w", err)
 	}
 	entries = append(entries, tagOrigin(releases, imagestate.OriginRelease)...)
+	targetImages = append(targetImages, releases...)
 
 	operators, err := c.CollectOperators(ctx, spec, target, nil)
 	if err != nil {
 		return Manifest{}, fmt.Errorf("resolve operator bundle images: %w", err)
 	}
 	entries = append(entries, tagOrigin(operators, imagestate.OriginOperator)...)
+	targetImages = append(targetImages, operators...)
 
 	additional, err := c.CollectAdditional(ctx, spec, target, nil)
 	if err != nil {
 		return Manifest{}, fmt.Errorf("resolve additional images: %w", err)
 	}
 	entries = append(entries, tagOrigin(additional, imagestate.OriginAdditional)...)
+	targetImages = append(targetImages, additional...)
 
 	helmImages, err := c.CollectHelm(ctx, spec, target, nil)
 	if err != nil {
 		return Manifest{}, fmt.Errorf("resolve helm images: %w", err)
 	}
 	entries = append(entries, tagOrigin(helmImages, imagestate.OriginHelm)...)
+	targetImages = append(targetImages, helmImages...)
 
 	entries = blockEntries(entries, matches)
+	filteredTargets := blockTargetImages(targetImages, matches)
+
+	if err := mirror.ValidatePlan(policy, spec, filteredTargets); err != nil {
+		return Manifest{}, err
+	}
 
 	return Manifest{Images: entries}, nil
+}
+
+func blockTargetImages(images []mirror.TargetImage, matches func(string) bool) []mirror.TargetImage {
+	if matches == nil {
+		return images
+	}
+	filtered := make([]mirror.TargetImage, 0, len(images))
+	for _, img := range images {
+		if matches(img.Source) {
+			continue
+		}
+		filtered = append(filtered, img)
+	}
+	return filtered
 }
 
 func tagOrigin(images []mirror.TargetImage, origin imagestate.ImageOrigin) []ManifestEntry {

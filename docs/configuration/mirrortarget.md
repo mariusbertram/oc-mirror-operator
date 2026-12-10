@@ -31,6 +31,7 @@ metadata:
   namespace: oc-mirror-operator
 spec:
   registry: registry.example.com/mirror   # host[:port][/path], no scheme
+  maxNestedPaths: 2                       # optional: limit repository path depth (0 = unlimited)
   authSecret: registry-creds              # see credentials.md
   insecure: false
 ```
@@ -51,6 +52,30 @@ spec:
   Use it for in-cluster `registry:5000`-style registries.
   For registries with a private CA prefer [`caBundle`](#custom-ca-bundle) and keep
   `insecure: false`.
+- `maxNestedPaths` (optional, default `0` / unlimited) constrains the maximum number
+  of repository path segments in the target registry — including any path prefix in
+  `registry` — for registries with a shallow hierarchy (for example `2` for
+  `<org>/<repo>`). When unset or `0`, all existing paths are kept as-is.
+  - Automatically resolved repositories that exceed `maxNestedPaths` have their excess
+    trailing segments joined with `-` consistently across copy destinations (releases,
+    release components, operator bundles and dependencies, additional images, Helm
+    images/charts, graph-data image, and RHACS Scanner DB), filtered catalog target
+    references, `CatalogSource` / `ClusterCatalog` / `UpdateService` manifests, and
+    `IDMS` / `ITMS` rules (e.g. `registry.example.com/mirror/openshift/release-images`
+    becomes `registry.example.com/mirror/openshift-release-images` under
+    `maxNestedPaths: 2`).
+  - If `registry` itself has as many or more path segments than `maxNestedPaths`
+    (leaving no segment for repositories), the target reports `Ready=False`
+    (`InvalidMaxNestedPaths`).
+  - Explicit overrides (`additionalImages[].targetRepo`, `operators[].targetCatalog`)
+    whose combined depth exceeds `maxNestedPaths` are rejected before copying
+    (`IncompatiblePathOverride`) rather than silently rewritten.
+  - Collisions where two distinct repositories collapse to the same destination
+    repository (for example `a/b/c` and `a/b-c`) or two distinct sources map to the
+    same destination reference are detected before copying (`PathCollision`) rather
+    than silently aliasing images.
+  - Changing `maxNestedPaths` later automatically re-resolves every ImageSet on the
+    target and rebuilds operator catalogs once the new destinations are mirrored.
 
 ## RHACS Scanner database
 

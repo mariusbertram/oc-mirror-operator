@@ -35,6 +35,8 @@ import (
 
 	mirrorv1alpha1 "github.com/mariusbertram/oc-mirror-operator/api/v1alpha1"
 	ocmetrics "github.com/mariusbertram/oc-mirror-operator/pkg/metrics"
+	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror"
+	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/destpath"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/export"
 	exportbuilder "github.com/mariusbertram/oc-mirror-operator/pkg/mirror/export/builder"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/resources"
@@ -90,6 +92,16 @@ func (r *MirrorExportReconciler) Reconcile(ctx context.Context, req ctrl.Request
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err
+	}
+
+	destPolicy := destpath.Policy{
+		Registry:       me.Spec.Destination.Registry,
+		MaxNestedPaths: me.Spec.Destination.MaxNestedPaths,
+	}
+	if err := mirror.ValidateStaticSpec(destPolicy, &mirrorv1alpha1.ImageSetSpec{Mirror: me.Spec.Mirror}); err != nil {
+		l.Error(err, "Invalid MirrorExport path-depth policy or override")
+		setCondition(&me.Status.Conditions, conditionTypeReady, metav1.ConditionFalse, "InvalidPathPolicy", err.Error(), me.Generation)
+		return ctrl.Result{}, r.Status().Update(ctx, me)
 	}
 
 	mirrorSpecJSON, err := json.Marshal(me.Spec.Mirror)

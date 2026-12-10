@@ -162,6 +162,7 @@ spec:
     # caBundle: { configMapName: corporate-ca }
   destination:
     registry: registry.airgap.example.com/mirror   # only used to compute references
+    maxNestedPaths: 2                              # optional: limit repository path depth (0 = unlimited)
     insecure: false
 ```
 
@@ -193,8 +194,10 @@ image and the graph-data image from `buildspec.json`, and the copy itself, are o
 the operator's scope — `catalog-builder` and `oc-mirror` can do both.
 
 `MirrorExport` status: `Ready=False/ExportBuildRunning` while the Job runs,
-`Ready=True/Rendered` when the artifacts are written, `Ready=False/ExportBuildFailed`
-with the Job's log holding the reason.
+`Ready=True/Rendered` when the artifacts are written, `Ready=False/InvalidPathPolicy`
+when `destination.maxNestedPaths` conflicts with `destination.registry` or an explicit
+override, and `Ready=False/ExportBuildFailed` with the Job's log holding the reason
+(including any dynamically detected path collisions).
 
 ### Configuring generated CatalogSources
 

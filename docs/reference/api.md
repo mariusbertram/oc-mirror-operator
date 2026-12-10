@@ -20,6 +20,7 @@ for guidance.
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `registry` | string | **required** | Target registry with optional path: `host[:port]/path`. No scheme. Prefix of every destination reference. |
+| `maxNestedPaths` | int | `0` (unlimited) | Maximum number of repository path segments in the target registry (including any path prefix in `registry`). Excess trailing segments of automatically resolved repositories are joined with `-`; incompatible explicit overrides and collisions are rejected before copying. |
 | `imageSets` | []string | `[]` | Names of ImageSets (same namespace) to mirror. An ImageSet may be listed by several MirrorTargets; each mirrors it independently. |
 | `authSecret` | string | — | Secret with registry credentials (`kubernetes.io/dockerconfigjson`, or Opaque with `username`/`password`). Mounted into manager, worker, catalog-build and cleanup pods. |
 | `insecure` | bool | `false` | Target registry: try plain HTTP first, then HTTPS without certificate verification. |
@@ -96,6 +97,7 @@ for guidance.
 |---|---|---|---|
 | `Ready` | True | `DeploymentReady` | Manager Deployment and exposure reconciled. |
 | `Ready` | False | `ReconcileError` | RBAC, NetworkPolicy, Resource API or Deployment reconcile failed (message). |
+| `Ready` | False | `InvalidMaxNestedPaths` | `registry` path prefix depth leaves no room for repositories under `maxNestedPaths`. |
 | `Ready` | False | `ExposureError` | Route/Ingress/HTTPRoute could not be created; status is still aggregated. |
 | `Cleanup` | False | `CleanupInProgress` | Cleanup Jobs running. |
 | `Cleanup` | True | `CleanupComplete` | Cleanup finished. |
@@ -265,6 +267,7 @@ target.
 | `Ready` | False | `Unbound` | No MirrorTarget lists this ImageSet. |
 | `Ready` | False | `Resolving` | Listed by a MirrorTarget whose manager has not resolved it yet. |
 | `Ready` | False | `StateSaveFailed` | The manager could not save the image state of a target (message has the error); that target's counts, `observedGeneration` and handled triggers stay at the last saved state until a save succeeds. |
+| `Ready` | False | `InvalidPathPolicy` / `IncompatiblePathOverride` / `PathCollision` | Destination path-depth validation failed for `maxNestedPaths` (invalid registry prefix, explicit `targetRepo`/`targetCatalog` deeper than allowed, or colliding collapsed destinations); previous saved state is preserved and nothing is copied. |
 | `CatalogReady` | True | `CatalogBuildSucceeded` | All catalog-build Jobs succeeded. |
 | `CatalogReady` | False | `WaitingForOperatorMirror` | Build deferred until no image is pending and the current spec is resolved. |
 | `CatalogReady` | False | `CatalogBuildRunning` | Job running. |
@@ -295,6 +298,7 @@ Resolve content into downloadable artifacts without copying images. See
 | `source.caBundle` | [CABundleRef](#cabundleref) | CA bundle for the export Job. |
 | `destination.registry` | string | **Required.** Registry the destinations and generated resources are computed for. Never contacted. |
 | `destination.insecure` | bool | Recorded for consumers. |
+| `destination.maxNestedPaths` | int | Optional repository path-depth limit (including any prefix in `destination.registry`), matching `MirrorTarget.spec.maxNestedPaths`. `0` disables depth limiting. |
 
 ### Status
 

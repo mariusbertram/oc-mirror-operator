@@ -70,6 +70,14 @@ spec:
                       Insecure marks the destination registry as not requiring TLS/using a
                       self-signed cert, reflected into the generated IDMS/ITMS resources.
                     type: boolean
+                  maxNestedPaths:
+                    description: |-
+                      MaxNestedPaths limits the maximum number of repository path segments in
+                      the destination registry (including any path prefix in
+                      destination.registry), matching MirrorTargetSpec.MaxNestedPaths. Unset or
+                      0 disables depth limiting and retains existing paths.
+                    minimum: 0
+                    type: integer
                   registry:
                     description: |-
                       Registry is the URL of the destination registry (e.g.

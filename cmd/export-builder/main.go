@@ -45,6 +45,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -55,6 +56,7 @@ import (
 	mirrorv1alpha1 "github.com/mariusbertram/oc-mirror-operator/api/v1alpha1"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror"
 	mirrorclient "github.com/mariusbertram/oc-mirror-operator/pkg/mirror/client"
+	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/destpath"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/export"
 	builderconst "github.com/mariusbertram/oc-mirror-operator/pkg/mirror/export/builder"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/resources"
@@ -63,6 +65,7 @@ import (
 func main() {
 	mirrorSpecRaw := os.Getenv(builderconst.EnvMirrorSpec)
 	destRegistry := os.Getenv(builderconst.EnvDestRegistry)
+	maxNestedPathsRaw := os.Getenv(builderconst.EnvMaxNestedPaths)
 	exportName := os.Getenv(builderconst.EnvExportName)
 	artifactsConfigMap := os.Getenv(builderconst.EnvArtifactsConfigMap)
 	namespace := os.Getenv(builderconst.EnvPodNamespace)
@@ -73,6 +76,17 @@ func main() {
 		slog.Error("MIRROR_SPEC, DEST_REGISTRY, EXPORT_NAME, ARTIFACTS_CONFIGMAP, and POD_NAMESPACE environment variables are required")
 		os.Exit(1)
 	}
+
+	maxNestedPaths := 0
+	if maxNestedPathsRaw != "" {
+		v, err := strconv.Atoi(strings.TrimSpace(maxNestedPathsRaw))
+		if err != nil || v < 0 {
+			slog.Error("invalid DEST_MAX_NESTED_PATHS", "value", maxNestedPathsRaw, "error", err)
+			os.Exit(1)
+		}
+		maxNestedPaths = v
+	}
+	policy := destpath.Policy{Registry: destRegistry, MaxNestedPaths: maxNestedPaths}
 
 	var mirrorSpec mirrorv1alpha1.Mirror
 	if err := json.Unmarshal([]byte(mirrorSpecRaw), &mirrorSpec); err != nil {
@@ -107,15 +121,19 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
 
-	manifest, err := export.BuildManifest(ctx, collector, spec, destRegistry)
+	manifest, err := export.BuildManifestWithPolicy(ctx, collector, spec, policy)
 	if err != nil {
 		slog.Error("failed to resolve content", "error", err)
 		os.Exit(1)
 	}
 
-	buildSpec := export.BuildSpecFor(spec, destRegistry)
+	buildSpec, err := export.BuildSpecForPolicy(spec, policy)
+	if err != nil {
+		slog.Error("failed to compute build spec", "error", err)
+		os.Exit(1)
+	}
 
-	rendered, diagnostics, err := export.RenderResourcesWithDiagnostics(exportName, namespace, spec, manifest, destRegistry)
+	rendered, diagnostics, err := export.RenderResourcesWithPolicy(exportName, namespace, spec, manifest, policy)
 	if err != nil {
 		slog.Error("failed to render resources", "error", err)
 		os.Exit(1)
