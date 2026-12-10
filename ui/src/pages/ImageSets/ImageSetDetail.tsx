@@ -19,6 +19,8 @@ import {
   Tab,
   Tabs,
   TabTitleText,
+  TextArea,
+  FormGroup,
   TextInput,
   Title,
 } from '@patternfly/react-core';
@@ -87,6 +89,8 @@ export const ImageSetDetail: React.FC = () => {
   const [helmDirty, setHelmDirty] = useState(false);
   const [helmError, setHelmError] = useState<string | null>(null);
 
+  const [regexPatterns, setRegexPatterns] = useState<string[]>([]);
+  const [rulesLoaded, setRulesLoaded] = useState(false);
   const [blockedImages, setBlockedImages] = useState<string[]>([]);
   const [blockedLoading, setBlockedLoading] = useState(true);
   const [blockedSaving, setBlockedSaving] = useState(false);
@@ -233,9 +237,12 @@ export const ImageSetDetail: React.FC = () => {
   useEffect(() => {
     if (!target?.namespace || !imageSetName) return;
     setBlockedLoading(true);
+    setRulesLoaded(false);
     getBlockedImages(target.namespace, imageSetName)
       .then((spec) => {
         setBlockedImages(spec.blockedImages ?? []);
+        setRegexPatterns(spec.regexPatterns ?? []);
+        setRulesLoaded(true);
         setBlockedDirty(false);
       })
       .catch((e: Error) => setBlockedError(e.message))
@@ -260,7 +267,7 @@ export const ImageSetDetail: React.FC = () => {
     setBlockedSaving(true);
     setBlockedError(null);
     try {
-      await patchBlockedImages(target.namespace, imageSetName, blockedImages);
+      await patchBlockedImages(target.namespace, imageSetName, blockedImages, regexPatterns.map((line) => line.trim()).filter(Boolean));
       setBlockedDirty(false);
     } catch (e: unknown) {
       setBlockedError(e instanceof Error ? e.message : String(e));
@@ -491,7 +498,7 @@ export const ImageSetDetail: React.FC = () => {
           <Tab eventKey="operators" title={<TabTitleText>Operators{operators.length > 0 ? ` (${operators.length})` : ''}</TabTitleText>} />
           <Tab eventKey="helm" title={<TabTitleText>Helm{helmRepos.length > 0 ? ` (${helmRepos.length})` : ''}</TabTitleText>} />
           <Tab eventKey="additional" title={<TabTitleText>Additional Images{additionalImages.length > 0 ? ` (${additionalImages.length})` : ''}</TabTitleText>} />
-          <Tab eventKey="blocked" title={<TabTitleText>Blocked Images{blockedImages.length > 0 ? ` (${blockedImages.length})` : ''}</TabTitleText>} />
+          <Tab eventKey="blocked" title={<TabTitleText>Blocked Images{blockedImages.length + regexPatterns.filter(Boolean).length > 0 ? ` (${blockedImages.length + regexPatterns.filter(Boolean).length})` : ''}</TabTitleText>} />
         </Tabs>
       </PageSection>
 
@@ -652,6 +659,7 @@ export const ImageSetDetail: React.FC = () => {
                             {op.packagesConfigured && (
                               <Label isCompact color="blue" style={{ marginTop: 4 }}>packages configured</Label>
                             )}
+                            {op.catalogSourceConfigured && <Label isCompact>CatalogSource options configured</Label>}
                             {op.signatureVerificationConfigured && (
                               <Label isCompact color="purple" style={{ marginTop: 4, marginLeft: 4 }}>signature-verified</Label>
                             )}
@@ -929,7 +937,7 @@ export const ImageSetDetail: React.FC = () => {
               <p>
                 Images matching a blocked name are excluded from mirroring across all
                 content types (releases, operator catalogs, additional images).
-                Matching is done on the repository path, ignoring registry host and tag
+                Literal rules match the repository path across registries. A tag or digest narrows a literal rule
                 (e.g. <code className="mirror-mono">redhat/postgresql-operator-bundle</code>).
               </p>
               {blockedError && (
@@ -979,11 +987,16 @@ export const ImageSetDetail: React.FC = () => {
                     </Tbody>
                   </Table>
 
+                  <FormGroup label="Regular expressions (one per line, matched against the full source including registry)" fieldId="blocked-image-regex">
+                    <TextArea id="blocked-image-regex" aria-label="Regular expression exclusions"
+                      value={regexPatterns.join('\n')} placeholder={'^quay\\.io/org/image:old-'}
+                      onChange={(_e, value) => { setRegexPatterns(value.split('\n')); setBlockedDirty(true); }} />
+                  </FormGroup>
                   <Button
                     variant="primary"
                     style={{ marginTop: 16 }}
                     onClick={saveBlockedImages}
-                    isDisabled={!blockedDirty || blockedSaving}
+                    isDisabled={!rulesLoaded || !blockedDirty || blockedSaving}
                     isLoading={blockedSaving}
                   >
                     Save

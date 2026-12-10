@@ -216,6 +216,7 @@ func GenerateITMS(name string, state imagestate.ImageState) ([]byte, error) {
 
 // CatalogInfo describes a mirrored operator catalog.
 type CatalogInfo struct {
+	Options *mirrorv1alpha1.CatalogSourceOptions
 	// SourceCatalog is the original catalog reference (e.g. registry.redhat.io/redhat/redhat-operator-index:v4.21).
 	SourceCatalog string
 	// TargetImage is the filtered catalog image in the target registry.
@@ -226,6 +227,13 @@ type CatalogInfo struct {
 
 // GenerateCatalogSource generates a CatalogSource YAML for OLM v0.
 func GenerateCatalogSource(name, namespace string, catalog CatalogInfo, pullSecretName string) ([]byte, error) {
+	interval := "10m"
+	if options := catalog.Options; options != nil && options.PollIntervalMinutes != nil {
+		if *options.PollIntervalMinutes < 1 {
+			return nil, fmt.Errorf("catalogSource.pollIntervalMinutes must be at least 1")
+		}
+		interval = fmt.Sprintf("%dm", *options.PollIntervalMinutes)
+	}
 	cs := map[string]interface{}{
 		"apiVersion": "operators.coreos.com/v1alpha1",
 		"kind":       "CatalogSource",
@@ -240,10 +248,18 @@ func GenerateCatalogSource(name, namespace string, catalog CatalogInfo, pullSecr
 			"publisher":   "oc-mirror-operator",
 			"updateStrategy": map[string]interface{}{
 				"registryPoll": map[string]interface{}{
-					"interval": "10m",
+					"interval": interval,
 				},
 			},
 		},
+	}
+	if options := catalog.Options; options != nil && options.SecurityContextConfig != "" {
+		switch options.SecurityContextConfig {
+		case "legacy", "restricted":
+			cs["spec"].(map[string]interface{})["grpcPodConfig"] = map[string]string{"securityContextConfig": options.SecurityContextConfig}
+		default:
+			return nil, fmt.Errorf("invalid catalogSource.securityContextConfig %q", options.SecurityContextConfig)
+		}
 	}
 	if pullSecretName != "" {
 		cs["spec"].(map[string]interface{})["secrets"] = []string{pullSecretName}

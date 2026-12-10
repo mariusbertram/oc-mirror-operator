@@ -67,6 +67,10 @@ type Manifest struct {
 // destRegistry is used only to compute destination references; the resolving
 // process does not need network access to it.
 func BuildManifest(ctx context.Context, c *mirror.Collector, spec *mirrorv1alpha1.ImageSetSpec, destRegistry string) (Manifest, error) {
+	matches, err := mirror.CompileBlockedImages(spec.Mirror.BlockedImages)
+	if err != nil {
+		return Manifest{}, err
+	}
 	target := &mirrorv1alpha1.MirrorTarget{
 		Spec: mirrorv1alpha1.MirrorTargetSpec{Registry: destRegistry},
 	}
@@ -97,7 +101,7 @@ func BuildManifest(ctx context.Context, c *mirror.Collector, spec *mirrorv1alpha
 	}
 	entries = append(entries, tagOrigin(helmImages, imagestate.OriginHelm)...)
 
-	entries = blockEntries(entries, spec.Mirror.BlockedImages)
+	entries = blockEntries(entries, matches)
 
 	return Manifest{Images: entries}, nil
 }
@@ -118,17 +122,13 @@ func tagOrigin(images []mirror.TargetImage, origin imagestate.ImageOrigin) []Man
 // blockEntries removes any entry whose Source matches a configured
 // spec.mirror.blockedImages name, mirroring mirror.BlockImages but operating
 // on ManifestEntry (which carries Origin, unlike mirror.TargetImage).
-func blockEntries(entries []ManifestEntry, blocked []mirrorv1alpha1.BlockedImage) []ManifestEntry {
-	if len(blocked) == 0 {
+func blockEntries(entries []ManifestEntry, matches func(string) bool) []ManifestEntry {
+	if matches == nil {
 		return entries
-	}
-	blockedPaths := make(map[string]struct{}, len(blocked))
-	for _, b := range blocked {
-		blockedPaths[mirror.ImageNamePath(b.Name)] = struct{}{}
 	}
 	filtered := make([]ManifestEntry, 0, len(entries))
 	for _, e := range entries {
-		if _, ok := blockedPaths[mirror.ImageNamePath(e.Source)]; ok {
+		if matches(e.Source) {
 			continue
 		}
 		filtered = append(filtered, e)

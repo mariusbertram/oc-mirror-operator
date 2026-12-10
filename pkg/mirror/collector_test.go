@@ -195,7 +195,8 @@ entries:
 				{Source: "quay.io/foo/baz:v1", Destination: "mirror.io/foo/baz:v1"},
 			}
 			blocked := []mirrorv1alpha1.BlockedImage{{Name: "otherregistry.io/foo/bar"}}
-			filtered := BlockImages(images, blocked)
+			filtered, err := BlockImages(images, blocked)
+			Expect(err).NotTo(HaveOccurred())
 			Expect(filtered).To(HaveLen(1))
 			Expect(filtered[0].Source).To(Equal("quay.io/foo/baz:v1"))
 		})
@@ -206,7 +207,8 @@ entries:
 				{Source: "quay.io/foo/bar:v2", Destination: "mirror.io/foo/bar:v2"},
 			}
 			blocked := []mirrorv1alpha1.BlockedImage{{Name: "foo/bar:v1"}}
-			filtered := BlockImages(images, blocked)
+			filtered, err := BlockImages(images, blocked)
+			Expect(err).NotTo(HaveOccurred())
 			Expect(filtered).To(HaveLen(1))
 			Expect(filtered[0].Source).To(Equal("quay.io/foo/bar:v2"))
 		})
@@ -217,7 +219,8 @@ entries:
 				{Source: "nvcr.io/nvidia/driver@sha256:bbb", Destination: "mirror.io/nvidia/driver:sha256-bbb"},
 			}
 			blocked := []mirrorv1alpha1.BlockedImage{{Name: "nvidia/driver@sha256:aaa"}}
-			filtered := BlockImages(images, blocked)
+			filtered, err := BlockImages(images, blocked)
+			Expect(err).NotTo(HaveOccurred())
 			Expect(filtered).To(HaveLen(1))
 			Expect(filtered[0].Source).To(Equal("nvcr.io/nvidia/driver@sha256:bbb"))
 		})

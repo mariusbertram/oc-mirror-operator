@@ -184,6 +184,30 @@ the operator's scope — `catalog-builder` and `oc-mirror` can do both.
 `Ready=True/Rendered` when the artifacts are written, `Ready=False/ExportBuildFailed`
 with the Job's log holding the reason.
 
+### Configuring generated CatalogSources
+
+Set options on the corresponding entry in `spec.mirror.operators` of an
+ImageSet or MirrorExport. For example:
+
+```yaml
+operators:
+  - catalog: registry.redhat.io/redhat/redhat-operator-index:v4.20
+    catalogSource:
+      pollIntervalMinutes: 30
+      securityContextConfig: restricted
+```
+
+The downloaded CatalogSource uses the resolved mirror image. OLM Classic
+polls it at the configured interval and applies the security mode to its
+gRPC pod. Omit both options for the default ten-minute polling interval and
+OLM-selected security context. These settings apply only to the OLM Classic manifest.
+
+When multiple ImageSets on one target select the same catalog, the manager
+renders one CatalogSource for that source. Use identical consumer options in
+each ImageSet: the last entry visited by the manager supplies the options.
+The ImageSet console marks catalogs with configured CatalogSource options
+and preserves those options when editing the operator list.
+
 ### Finding resources from an ImageSet
 
 Open **ImageSets → ImageSet → Resources**. Mirror sets and release signatures
