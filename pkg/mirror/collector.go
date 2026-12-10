@@ -105,12 +105,12 @@ func (c *Collector) CollectTargetImages(ctx context.Context, spec *mirrorv1alpha
 // spec.mirror.blockedImages name, regardless of which content type (release,
 // operator, additional image) produced it. See ImageBlocked for the matching
 // rules (registry-agnostic path, with optional tag/digest narrowing).
-func BlockImages(images []TargetImage, blocked []mirrorv1alpha1.BlockedImage) []TargetImage {
+func BlockImages(images []TargetImage, blocked []mirrorv1alpha1.BlockedImage) ([]TargetImage, error) {
 	matches, err := CompileBlockedImages(blocked)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	return excludeImages(images, matches)
+	return excludeImages(images, matches), nil
 }
 
 func excludeImages(images []TargetImage, matches func(string) bool) []TargetImage {

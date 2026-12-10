@@ -518,3 +518,5 @@ edits most of this spec through the Resource API: catalogs, package filters and
 bundle pins (**Operators**, **Catalogs** tabs), release channels (**Releases**), Helm repositories,
 additional images, blocked images and `requireSignedImages`. `signatureVerification`
 remains YAML-only.
+
+A malformed exclusion sets the affected target’s ImageSet condition to `Ready=False` with reason `InvalidBlockedImages`. The last saved plan and counts remain available. Edit the expression to resume resolution.

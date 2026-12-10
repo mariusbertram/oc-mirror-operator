@@ -19,6 +19,8 @@ import {
   Tab,
   Tabs,
   TabTitleText,
+  TextArea,
+  FormGroup,
   TextInput,
   Title,
 } from '@patternfly/react-core';
@@ -265,7 +267,7 @@ export const ImageSetDetail: React.FC = () => {
     setBlockedSaving(true);
     setBlockedError(null);
     try {
-      await patchBlockedImages(target.namespace, imageSetName, blockedImages, regexPatterns.filter(Boolean));
+      await patchBlockedImages(target.namespace, imageSetName, blockedImages, regexPatterns.map((line) => line.trim()).filter(Boolean));
       setBlockedDirty(false);
     } catch (e: unknown) {
       setBlockedError(e instanceof Error ? e.message : String(e));
@@ -973,12 +975,11 @@ export const ImageSetDetail: React.FC = () => {
                     </Tbody>
                   </Table>
 
-                  <label>
-                    Regular expressions (one per line, matched against the full source including registry)
-                    <textarea aria-label="Regular expression exclusions"
+                  <FormGroup label="Regular expressions (one per line, matched against the full source including registry)" fieldId="blocked-image-regex">
+                    <TextArea id="blocked-image-regex" aria-label="Regular expression exclusions"
                       value={regexPatterns.join('\n')} placeholder={'^quay\\.io/org/image:old-'}
-                      onChange={(e) => { setRegexPatterns(e.target.value.split('\n')); setBlockedDirty(true); }} />
-                  </label>
+                      onChange={(_e, value) => { setRegexPatterns(value.split('\n')); setBlockedDirty(true); }} />
+                  </FormGroup>
                   <Button
                     variant="primary"
                     style={{ marginTop: 16 }}
