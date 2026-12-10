@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -157,9 +158,16 @@ func (s *Server) LookupMirrorTarget(ctx context.Context, c client.Client, name s
 // Clients are cached by token hash for 5 minutes to avoid creating a new HTTP
 // connection pool on every request (the UI polls every 30 seconds).
 func (s *Server) clientForRequest(r *http.Request) client.Client {
-	token := requestToken(r)
-	if token == "" || s.baseCfg == nil {
-		return s.client
+	if c := s.clientForToken(requestToken(r)); c != nil {
+		return c
+	}
+	return s.client
+}
+
+// clientForToken never falls back to the server's service account.
+func (s *Server) clientForToken(token string) client.Client {
+	if token == "" {
+		return nil
 	}
 
 	h := sha256.Sum256([]byte(token))
@@ -174,6 +182,9 @@ func (s *Server) clientForRequest(r *http.Request) client.Client {
 		s.tokenClients.Delete(key)
 	}
 
+	if s.baseCfg == nil {
+		return nil
+	}
 	oclog.Printf("clientForRequest: creating new client for token (%d bytes)\n", len(token))
 	cfg := clientgorest.CopyConfig(s.baseCfg)
 	cfg.BearerToken = token
@@ -181,7 +192,7 @@ func (s *Server) clientForRequest(r *http.Request) client.Client {
 	c, err := client.New(cfg, client.Options{Scheme: s.scheme})
 	if err != nil {
 		oclog.Printf("clientForRequest: failed to create client from token: %v\n", err)
-		return s.client
+		return nil
 	}
 
 	s.tokenClients.Store(key, &tokenClientEntry{c: c, expiresAt: now.Add(5 * time.Minute)})
@@ -259,19 +270,21 @@ type TargetDetail struct {
 	ImageSets      []ImageSetSummaryJSON `json:"imageSets"`
 	Resources      []ResourceLink        `json:"resources"`
 	Catalogs       []CatalogSummary      `json:"catalogs"`
+	DeleteOnDetach bool                  `json:"deleteOnDetach"`
 }
 
 // ImageSetSummaryJSON is the per-ImageSet status info returned in JSON.
 type ImageSetSummaryJSON struct {
-	Name        string         `json:"name"`
-	Found       bool           `json:"found"`
-	Total       int            `json:"total"`
-	Mirrored    int            `json:"mirrored"`
-	Pending     int            `json:"pending"`
-	Failed      int            `json:"failed"`
-	Resources   []ResourceLink `json:"resources"`
-	Catalogs    []string       `json:"catalogs"`
-	HasPlatform bool           `json:"hasPlatform"`
+	Name              string         `json:"name"`
+	Found             bool           `json:"found"`
+	Total             int            `json:"total"`
+	Mirrored          int            `json:"mirrored"`
+	Pending           int            `json:"pending"`
+	Failed            int            `json:"failed"`
+	Resources         []ResourceLink `json:"resources"`
+	Catalogs          []string       `json:"catalogs"`
+	HasPlatform       bool           `json:"hasPlatform"`
+	AwaitingReconcile bool           `json:"awaitingReconcile,omitempty"`
 }
 
 // ResourceLink describes a downloadable resource.
@@ -311,6 +324,8 @@ func (s *Server) RegisterAPIRoutes(r *mux.Router) {
 	api := r.PathPrefix("/api/v1").Subrouter()
 	api.Use(requireTokenForWrites)
 	api.HandleFunc("/targets", s.handleTargetsList).Methods("GET")
+	api.HandleFunc("/imagesets", s.handleImageSetsList).Methods("GET")
+	api.HandleFunc("/targets/{namespace}/{name}/imagesets/{imageSet}/detach", s.handleDetachImageSet).Methods("PATCH")
 	api.HandleFunc("/targets/{mt}", s.handleTargetDetail).Methods("GET")
 	api.HandleFunc("/targets/{mt}/image-failures", s.handleImageFailures).Methods("GET")
 	api.HandleFunc("/targets/{mt}/progress", s.handleTargetProgress).Methods("GET")
@@ -436,6 +451,139 @@ func (s *Server) handleTargetsList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, targets)
 }
 
+type imageSetInventoryRow struct {
+	Namespace  string `json:"namespace"`
+	TargetName string `json:"targetName,omitempty"`
+	ImageSetSummaryJSON
+}
+
+// Build the inventory from the CRs and desired target bindings, not from stale status.
+func inventoryRows(imageSets []mirrorv1alpha1.ImageSet, targets []mirrorv1alpha1.MirrorTarget) []imageSetInventoryRow {
+	bindings := map[client.ObjectKey][]imageSetInventoryRow{}
+	for _, mt := range targets {
+		status := imageSetStatusByName(mt.Status.ImageSetStatuses)
+		for _, name := range mt.Spec.ImageSets {
+			key := client.ObjectKey{Namespace: mt.Namespace, Name: name}
+			bindings[key] = append(bindings[key], imageSetInventoryRow{
+				Namespace: mt.Namespace, TargetName: mt.Name,
+				ImageSetSummaryJSON: summaryForImageSet(name, status),
+			})
+		}
+	}
+	rows := make([]imageSetInventoryRow, 0, len(imageSets))
+	for _, is := range imageSets {
+		attached := bindings[client.ObjectKeyFromObject(&is)]
+		if len(attached) == 0 {
+			rows = append(rows, imageSetInventoryRow{Namespace: is.Namespace, ImageSetSummaryJSON: ImageSetSummaryJSON{Name: is.Name, Found: true}})
+			continue
+		}
+		for _, row := range attached {
+			if !row.Found {
+				// The CR exists; a missing summary can result from an earlier reconcile.
+				row.AwaitingReconcile = true
+				row.Found = true
+			}
+			rows = append(rows, row)
+		}
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		a, b := rows[i], rows[j]
+		if a.Namespace != b.Namespace {
+			return a.Namespace < b.Namespace
+		}
+		if a.Name != b.Name {
+			return a.Name < b.Name
+		}
+		return a.TargetName < b.TargetName
+	})
+	return rows
+}
+
+func imageSetStatusByName(statuses []mirrorv1alpha1.ImageSetStatusSummary) map[string]mirrorv1alpha1.ImageSetStatusSummary {
+	out := make(map[string]mirrorv1alpha1.ImageSetStatusSummary, len(statuses))
+	for _, item := range statuses {
+		out[item.Name] = item
+	}
+	return out
+}
+
+func summaryForImageSet(name string, statuses map[string]mirrorv1alpha1.ImageSetStatusSummary) ImageSetSummaryJSON {
+	status, observed := statuses[name]
+	return ImageSetSummaryJSON{
+		Name: name, Found: status.Found, Total: status.Total, Mirrored: status.Mirrored,
+		Pending: status.Pending, Failed: status.Failed, AwaitingReconcile: !observed,
+		Resources: []ResourceLink{}, Catalogs: []string{},
+	}
+}
+
+func (s *Server) handleImageSetsList(w http.ResponseWriter, r *http.Request) {
+	c := s.clientForRequest(r)
+	opts := []client.ListOption{}
+	if s.namespace != "" {
+		opts = append(opts, client.InNamespace(s.namespace))
+	}
+	var sets mirrorv1alpha1.ImageSetList
+	var targets mirrorv1alpha1.MirrorTargetList
+	for _, list := range []client.ObjectList{&sets, &targets} {
+		if err := c.List(r.Context(), list, opts...); err != nil {
+			if apierrors.IsForbidden(err) {
+				http.Error(w, "permission to list ImageSets and MirrorTargets is required", http.StatusForbidden)
+			} else {
+				http.Error(w, "failed to load ImageSet inventory", http.StatusInternalServerError)
+			}
+			return
+		}
+	}
+	writeJSON(w, inventoryRows(sets.Items, targets.Items))
+}
+
+// handleDetachImageSet only removes the reference on the requested target. A
+// Kubernetes Update with resourceVersion and a fresh retry preserves concurrent
+// updates and does not modify or delete the referenced ImageSet.
+func (s *Server) handleDetachImageSet(w http.ResponseWriter, r *http.Request) {
+	vars := mux.Vars(r)
+	namespace, name, imageSet := vars["namespace"], vars["name"], vars["imageSet"]
+	if s.namespace != "" && namespace != s.namespace {
+		http.Error(w, "MirrorTarget not found", http.StatusNotFound)
+		return
+	}
+	c := s.clientForToken(requestToken(r))
+	if c == nil {
+		http.Error(w, "could not establish a Kubernetes client for the caller", http.StatusUnauthorized)
+		return
+	}
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		mt := &mirrorv1alpha1.MirrorTarget{}
+		if err := c.Get(r.Context(), client.ObjectKey{Namespace: namespace, Name: name}, mt); err != nil {
+			return err
+		}
+		remaining := make([]string, 0, len(mt.Spec.ImageSets))
+		for _, ref := range mt.Spec.ImageSets {
+			if ref != imageSet {
+				remaining = append(remaining, ref)
+			}
+		}
+		if len(remaining) == len(mt.Spec.ImageSets) {
+			return nil
+		}
+		mt.Spec.ImageSets = remaining
+		return c.Update(r.Context(), mt)
+	})
+	switch {
+	case err == nil:
+		w.WriteHeader(http.StatusNoContent)
+	case apierrors.IsNotFound(err):
+		http.Error(w, "MirrorTarget not found", http.StatusNotFound)
+	case apierrors.IsForbidden(err):
+		http.Error(w, "permission to update this MirrorTarget is required", http.StatusForbidden)
+	case apierrors.IsConflict(err):
+		http.Error(w, "MirrorTarget changed; refresh and try again", http.StatusConflict)
+	default:
+		oclog.Printf("detach ImageSet: %v\n", err)
+		http.Error(w, "failed to update MirrorTarget", http.StatusInternalServerError)
+	}
+}
+
 func (s *Server) handleTargetDetail(w http.ResponseWriter, r *http.Request) {
 	c := s.clientForRequest(r)
 	vars := mux.Vars(r)
@@ -555,28 +703,21 @@ func (s *Server) handleTargetDetail(w http.ResponseWriter, r *http.Request) {
 		slugsWithCM[c.Slug] = true
 	}
 
-	imageSets := make([]ImageSetSummaryJSON, 0, len(mt.Status.ImageSetStatuses))
-	for _, iss := range mt.Status.ImageSetStatuses {
-		// Only include catalog slugs that have a backing packages ConfigMap.
-		// Slugs without CMs mean mirroring hasn't completed for that version yet.
-		raw := iseToCatalogs[iss.Name]
-		cats := make([]string, 0, len(raw))
-		for _, s := range raw {
-			if slugsWithCM[s] {
-				cats = append(cats, s)
+	statusByName := imageSetStatusByName(mt.Status.ImageSetStatuses)
+	imageSets := make([]ImageSetSummaryJSON, 0, len(mt.Spec.ImageSets))
+	for _, name := range mt.Spec.ImageSets {
+		entry := summaryForImageSet(name, statusByName)
+		entry.HasPlatform = hasPlatformMap[name]
+		// Before the first reconciliation, an observed CR is already editable.
+		if entry.AwaitingReconcile {
+			_, entry.Found = hasPlatformMap[name]
+		}
+		for _, slug := range iseToCatalogs[name] {
+			if slugsWithCM[slug] {
+				entry.Catalogs = append(entry.Catalogs, slug)
 			}
 		}
-		imageSets = append(imageSets, ImageSetSummaryJSON{
-			Name:        iss.Name,
-			Found:       iss.Found,
-			Total:       iss.Total,
-			Mirrored:    iss.Mirrored,
-			Pending:     iss.Pending,
-			Failed:      iss.Failed,
-			Resources:   []ResourceLink{},
-			Catalogs:    cats,
-			HasPlatform: hasPlatformMap[iss.Name],
-		})
+		imageSets = append(imageSets, entry)
 	}
 
 	detail := TargetDetail{
@@ -591,6 +732,7 @@ func (s *Server) handleTargetDetail(w http.ResponseWriter, r *http.Request) {
 		ImageSets:      imageSets,
 		Resources:      resources,
 		Catalogs:       catalogs,
+		DeleteOnDetach: mt.Annotations[mirrorv1alpha1.CleanupPolicyAnnotation] == mirrorv1alpha1.CleanupPolicyDelete,
 	}
 
 	writeJSON(w, detail)
@@ -1253,18 +1395,20 @@ type packagePatchBody struct {
 }
 
 type releaseChannelConstraint struct {
-	Name         string `json:"name"`
-	Type         string `json:"type,omitempty"`
-	MinVersion   string `json:"minVersion,omitempty"`
-	MaxVersion   string `json:"maxVersion,omitempty"`
-	ShortestPath bool   `json:"shortestPath,omitempty"`
-	Full         bool   `json:"full,omitempty"`
+	Name                      string `json:"name"`
+	Type                      string `json:"type,omitempty"`
+	MinVersion                string `json:"minVersion,omitempty"`
+	MaxVersion                string `json:"maxVersion,omitempty"`
+	ShortestPath              bool   `json:"shortestPath,omitempty"`
+	Full                      bool   `json:"full,omitempty"`
+	SkipSignatureVerification *bool  `json:"skipSignatureVerification,omitempty"`
 }
 
 type releaseSpec struct {
-	Graph         bool                       `json:"graph"`
-	Architectures []string                   `json:"architectures,omitempty"`
-	Channels      []releaseChannelConstraint `json:"channels"`
+	Graph             bool                       `json:"graph"`
+	KubeVirtContainer *bool                      `json:"kubeVirtContainer,omitempty"`
+	Architectures     []string                   `json:"architectures,omitempty"`
+	Channels          []releaseChannelConstraint `json:"channels"`
 }
 
 // handlePatchCatalogPackages updates the package filter for an operator catalog
@@ -1724,18 +1868,20 @@ func (s *Server) handleGetReleases(w http.ResponseWriter, r *http.Request) {
 
 	p := is.Spec.Mirror.Platform
 	resp := releaseSpec{
-		Graph:         p.Graph,
-		Architectures: p.Architectures,
-		Channels:      []releaseChannelConstraint{},
+		Graph:             p.Graph,
+		KubeVirtContainer: &p.KubeVirtContainer,
+		Architectures:     p.Architectures,
+		Channels:          []releaseChannelConstraint{},
 	}
 	for _, ch := range p.Channels {
 		resp.Channels = append(resp.Channels, releaseChannelConstraint{
-			Name:         ch.Name,
-			Type:         string(ch.Type),
-			MinVersion:   ch.MinVersion,
-			MaxVersion:   ch.MaxVersion,
-			ShortestPath: ch.ShortestPath,
-			Full:         ch.Full,
+			Name:                      ch.Name,
+			Type:                      string(ch.Type),
+			MinVersion:                ch.MinVersion,
+			MaxVersion:                ch.MaxVersion,
+			ShortestPath:              ch.ShortestPath,
+			Full:                      ch.Full,
+			SkipSignatureVerification: &ch.SkipSignatureVerification,
 		})
 	}
 
@@ -1760,29 +1906,43 @@ func (s *Server) handlePatchReleases(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	channels := make([]mirrorv1alpha1.ReleaseChannel, 0, len(patch.Channels))
-	for _, ch := range patch.Channels {
-		pt := mirrorv1alpha1.PlatformType(ch.Type)
-		if pt == "" {
-			pt = mirrorv1alpha1.TypeOCP
-		}
-		channels = append(channels, mirrorv1alpha1.ReleaseChannel{
-			Name:         ch.Name,
-			Type:         pt,
-			MinVersion:   ch.MinVersion,
-			MaxVersion:   ch.MaxVersion,
-			ShortestPath: ch.ShortestPath,
-			Full:         ch.Full,
-		})
-	}
-
 	c := s.clientForRequest(r)
 	err = updateImageSetWithRetry(r.Context(), c, namespace, name, func(is *mirrorv1alpha1.ImageSet) error {
-		is.Spec.Mirror.Platform.Graph = patch.Graph
-		if patch.Architectures != nil {
-			is.Spec.Mirror.Platform.Architectures = patch.Architectures
+		p := &is.Spec.Mirror.Platform
+		type channelKey struct {
+			name     string
+			platform mirrorv1alpha1.PlatformType
 		}
-		is.Spec.Mirror.Platform.Channels = channels
+		normalizeType := func(pt mirrorv1alpha1.PlatformType) mirrorv1alpha1.PlatformType {
+			if pt == "" {
+				return mirrorv1alpha1.TypeOCP
+			}
+			return pt
+		}
+		oldChannels := make(map[channelKey]mirrorv1alpha1.ReleaseChannel, len(p.Channels))
+		for _, ch := range p.Channels {
+			oldChannels[channelKey{ch.Name, normalizeType(ch.Type)}] = ch
+		}
+		channels := make([]mirrorv1alpha1.ReleaseChannel, 0, len(patch.Channels))
+		for _, ch := range patch.Channels {
+			pt := normalizeType(mirrorv1alpha1.PlatformType(ch.Type))
+			next := oldChannels[channelKey{ch.Name, pt}]
+			next.Name, next.Type = ch.Name, pt
+			next.MinVersion, next.MaxVersion = ch.MinVersion, ch.MaxVersion
+			next.ShortestPath, next.Full = ch.ShortestPath, ch.Full
+			if ch.SkipSignatureVerification != nil {
+				next.SkipSignatureVerification = *ch.SkipSignatureVerification
+			}
+			channels = append(channels, next)
+		}
+		p.Graph = patch.Graph
+		if patch.KubeVirtContainer != nil {
+			p.KubeVirtContainer = *patch.KubeVirtContainer
+		}
+		if patch.Architectures != nil {
+			p.Architectures = patch.Architectures
+		}
+		p.Channels = channels
 		return nil
 	})
 	if err != nil {

@@ -23,6 +23,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -195,7 +196,21 @@ type MirrorManager struct {
 	// so a manager never removes those annotations: it records what it
 	// handled in its own entry of ImageSet.status.targets (Phase G), and the
 	// ImageSet controller removes an annotation once every target has.
-	triggers       map[string]triggerState
+	triggers map[string]triggerState
+	// saveFailures holds, per ImageSet, why its state could not be saved on
+	// the last flush (#296). While set, Phase G publishes only the failure:
+	// counts, observed generation and handled triggers stay at what was
+	// last saved, so nothing is reported that a restart would lose.
+	saveFailures map[string]string
+	// unpublishedResolves records resolves whose result is not published in
+	// the ImageSet status yet (Phase G publishes it once the state is saved),
+	// with the generation they resolved; see unpublishedResolve.
+	unpublishedResolves map[string]unpublishedResolve
+	// pendingOrphans buffers destinations that lost their last owner until
+	// the pending-orphans ConfigMap has them. The state is not flushed while
+	// they are unsaved, so the owning state ConfigMaps keep listing them and
+	// a restarted manager derives them again (#296).
+	pendingOrphans imagestate.ImageState
 	lastDriftCheck time.Time // last time a drift-check sweep was started
 	stateDirty     bool      // true when imageState/owners has unsaved changes
 	summaryWritten bool      // true once the MirrorTarget summary ConfigMap was written
@@ -1400,13 +1415,12 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 	// The resolver does cheap network probes (manifest digest + Cincinnati
 	// graph) and is gated via shouldResolve() so we don't hammer upstream
 	// registries on every 30 s tick.
-	justResolvedISes := map[string]bool{}
-	// hadErrorISes marks ImageSets whose resolution this tick hit a transient
-	// probe/collection error on at least one entry (see resolveImageSet's doc
-	// comment). Phase G consults this to avoid advancing ObservedGeneration/
-	// LastSuccessfulPollTime for those, so shouldResolve() retries again on
-	// the very next tick instead of waiting up to a full pollInterval.
-	hadErrorISes := map[string]bool{}
+	// Every resolve is recorded in m.unpublishedResolves until Phase G has
+	// published it. A resolve that hit a transient probe/collection error on
+	// at least one entry (see resolveImageSet's doc comment) is recorded as
+	// not clean: Phase G does not advance ObservedGeneration /
+	// LastSuccessfulPollTime for it, so shouldResolve() retries on the very
+	// next tick instead of waiting up to a full pollInterval.
 	for _, is := range imageSets.Items {
 		if !containsString(mt.Spec.ImageSets, is.Name) {
 			continue
@@ -1421,6 +1435,11 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 		}
 		isView := m.filterByImageSetLocked(is.Name)
 		registryMoved := hasForeignDestinations(isView, mt.Spec.Registry)
+		if m.awaitsSaveLocked(&is) {
+			// Resolved already; only saving the result failed. Retry the
+			// save (Phase F) instead of resolving upstream every tick.
+			continue
+		}
 		if shouldResolve(&is, mt, isView) {
 			isCopy := is.DeepCopy()
 			isViewSnap := cloneImageState(isView)
@@ -1436,8 +1455,7 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 			} else {
 				// Merge any worker callbacks that fired during the unlock window.
 				newPerISState = mergeWorkerUpdates(newPerISState, m.imageState)
-				justResolvedISes[is.Name] = true
-				hadErrorISes[is.Name] = hadError
+				m.setUnpublishedResolveLocked(is.Name, unpublishedResolve{generation: is.Generation, clean: !hadError})
 				// Phase G is the only place that records a resolve
 				// (ObservedGeneration, LastSuccessfulPollTime, the Ready
 				// condition), and it only runs when status is dirty. Without
@@ -1557,7 +1575,9 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 			m.archPlanImageSets[is.Name] = planImageSet{UID: is.UID, Generation: is.Generation}
 		}
 	}
-	newOrphans := make(imagestate.ImageState)
+	if m.pendingOrphans == nil {
+		m.pendingOrphans = make(imagestate.ImageState)
+	}
 	inTargetRegistry := inRegistry(mt.Spec.Registry)
 
 	for dest, entry := range m.imageState {
@@ -1574,7 +1594,7 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 			// one, and possibly while clusters still pull from there — so
 			// it is dropped without being staged for cleanup.
 			if mt.Spec.Registry == "" || inTargetRegistry(dest) {
-				newOrphans[dest] = entry
+				m.pendingOrphans[dest] = entry
 			}
 			delete(m.imageState, dest)
 			delete(m.owners, dest)
@@ -1644,12 +1664,6 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 		}
 	}
 
-	if len(newOrphans) > 0 {
-		if err := m.appendOrphans(ctx, mt, newOrphans); err != nil {
-			oclog.Printf("Warning: failed to persist orphaned images: %v\n", err)
-		}
-	}
-
 	// Bundle images first: see pendingBundleImages' doc comment above.
 	if len(pendingBundleImages) > 0 {
 		pendingImages = append(pendingBundleImages, pendingImages...)
@@ -1689,7 +1703,12 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 	// first so they are part of this flush.
 	m.drainStatusQueueLocked()
 	if m.stateDirty {
-		if err := m.flushPartitionedState(ctx, mt); err != nil {
+		// Orphans first: once the state is saved without them, the pending
+		// orphans ConfigMap is the only place they are recorded.
+		if err := m.savePendingOrphansLocked(ctx, mt); err != nil {
+			oclog.Printf("Warning: failed to persist orphaned images, not saving the image state either: %v\n", err)
+			m.failAllSavesLocked(mt, fmt.Errorf("save pending orphans: %w", err))
+		} else if err := m.flushPartitionedState(ctx, mt); err != nil {
 			oclog.Printf("Warning: failed to save partitioned state: %v\n", err)
 			// stateDirty remains true; save will be retried on next tick.
 		} else {
@@ -1709,16 +1728,19 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 	// view). Guarded by statusDirty so we skip the Kubernetes API write when
 	// nothing has changed since the last reconcile, reducing spurious
 	// conflict retries.
-	if m.statusDirty {
-		for _, is := range imageSets.Items {
-			if !containsString(mt.Spec.ImageSets, is.Name) {
-				continue
-			}
-			isView := m.filterByImageSetLocked(is.Name)
-			m.updateImageSetStatusLocked(ctx, mt, &is, isView, justResolvedISes[is.Name] && !hadErrorISes[is.Name])
+	// ImageSets with a save failure or an unpublished resolve are published
+	// on every tick until that is settled (a failed status write is retried
+	// too); the rest only when something changed.
+	for _, is := range imageSets.Items {
+		if !containsString(mt.Spec.ImageSets, is.Name) {
+			continue
 		}
-		m.statusDirty = false
+		_, unpublished := m.unpublishedResolves[is.Name]
+		if m.statusDirty || unpublished || m.saveFailures[is.Name] != "" {
+			m.publishImageSetStatusLocked(ctx, mt, &is)
+		}
 	}
+	m.statusDirty = false
 
 	// Phase H: Generate and save global resources (IDMS, ITMS, CatalogSource) to ConfigMap.
 	if err := m.saveGlobalResources(ctx, mt, imageSets); err != nil {
@@ -1726,6 +1748,62 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 	}
 
 	return nil
+}
+
+// awaitsSaveLocked reports whether is was cleanly resolved at its current
+// generation but the result could not be saved yet. Such an ImageSet is not
+// resolved again — that would hit upstream every tick while e.g. an
+// oversized state keeps failing — unless a recollect asks for it. A new
+// generation is resolved as usual: narrowing the ImageSet is how an
+// oversized state is fixed. Caller must hold m.mu.
+func (m *MirrorManager) awaitsSaveLocked(is *mirrorv1alpha1.ImageSet) bool {
+	if m.saveFailures[is.Name] == "" {
+		return false
+	}
+	if _, recollect := is.Annotations[mirrorv1alpha1.RecollectAnnotation]; recollect {
+		return false
+	}
+	u, ok := m.unpublishedResolves[is.Name]
+	return ok && u.clean && u.generation == is.Generation
+}
+
+// setUnpublishedResolveLocked records a resolve of isName for Phase G. A
+// clean resolve is not replaced by a later unclean one of the same
+// generation — what it resolved is still in the state. Caller must hold m.mu.
+func (m *MirrorManager) setUnpublishedResolveLocked(isName string, u unpublishedResolve) {
+	if m.unpublishedResolves == nil {
+		m.unpublishedResolves = make(map[string]unpublishedResolve)
+	}
+	if prev, ok := m.unpublishedResolves[isName]; ok && prev.clean && !u.clean && prev.generation == u.generation {
+		return
+	}
+	m.unpublishedResolves[isName] = u
+}
+
+// publishImageSetStatusLocked writes is's status entry for this target
+// (Phase G). While is's state could not be saved, only the failure is
+// reported; otherwise the live counts are published, together with a resolve
+// not published yet. Caller must hold m.mu.
+func (m *MirrorManager) publishImageSetStatusLocked(ctx context.Context, mt *mirrorv1alpha1.MirrorTarget, is *mirrorv1alpha1.ImageSet) {
+	if msg := m.saveFailures[is.Name]; msg != "" {
+		m.reportSaveFailureLocked(ctx, mt, is, msg)
+		return
+	}
+	u, resolved := m.unpublishedResolves[is.Name]
+	if m.updateImageSetStatusLocked(ctx, mt, is, m.filterByImageSetLocked(is.Name), resolved && u.clean) {
+		delete(m.unpublishedResolves, is.Name)
+	}
+}
+
+// unpublishedResolve is a resolve of an ImageSet whose result has not been
+// published in its status yet.
+type unpublishedResolve struct {
+	// generation is the ImageSet generation that was resolved.
+	generation int64
+	// clean is false when an entry could not be resolved (see
+	// resolveImageSet's hadError); such a resolve does not advance the
+	// observed generation and is retried on the next tick.
+	clean bool
 }
 
 // dropRemovedImageSetsLocked removes every owner that is no longer in
@@ -1764,6 +1842,16 @@ func (m *MirrorManager) dropRemovedImageSetsLocked(mt *mirrorv1alpha1.MirrorTarg
 	for isName := range m.triggers {
 		if !containsString(mt.Spec.ImageSets, isName) {
 			delete(m.triggers, isName)
+		}
+	}
+	for isName := range m.unpublishedResolves {
+		if !containsString(mt.Spec.ImageSets, isName) {
+			delete(m.unpublishedResolves, isName)
+		}
+	}
+	for isName := range m.saveFailures {
+		if !containsString(mt.Spec.ImageSets, isName) {
+			delete(m.saveFailures, isName)
 		}
 	}
 	return changed
@@ -1872,20 +1960,69 @@ func (m *MirrorManager) flushPartitionedState(ctx context.Context, mt *mirrorv1a
 	}
 
 	var firstErr error
+	saveFailures := make(map[string]string)
 	for isName, state := range perImageSet {
-		if err := imagestate.SaveWithCatalogDigests(ctx, m.Client, m.Namespace, m.TargetName, isName, state, m.catalogDigests[isName], mt, m.Scheme); err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("save state for imageset %s: %w", isName, err)
+		if err := imagestate.SaveWithCatalogDigests(ctx, m.Client, m.Namespace, m.TargetName, isName, state, m.catalogDigests[isName], mt, m.Scheme); err != nil {
+			saveFailures[isName] = saveFailureMessage(err)
+			if firstErr == nil {
+				firstErr = fmt.Errorf("save state for imageset %s: %w", isName, err)
+			}
 		}
 	}
+	m.setSaveFailuresLocked(saveFailures)
 	if err := imagestate.SaveIndex(ctx, m.Client, m.Namespace, m.TargetName, index, mt, m.Scheme); err != nil && firstErr == nil {
 		firstErr = fmt.Errorf("save shared image index: %w", err)
 	}
-	// Written last, so the controller never publishes counts ahead of the
-	// per-ImageSet state they summarise.
-	if err := m.saveSummary(ctx, mt, m.countedLocked(mt)); err != nil && firstErr == nil {
-		firstErr = err
+	// Written last, and only when everything it summarises was saved, so the
+	// controller never publishes counts ahead of the per-ImageSet state:
+	// after a failed write the last saved summary stays (#296).
+	if firstErr != nil {
+		return firstErr
 	}
-	return firstErr
+	return m.saveSummary(ctx, mt, m.countedLocked(mt))
+}
+
+// failAllSavesLocked records err as the save failure of every ImageSet of
+// mt, for a flush that could not even be attempted. Caller must hold m.mu.
+func (m *MirrorManager) failAllSavesLocked(mt *mirrorv1alpha1.MirrorTarget, err error) {
+	failures := make(map[string]string, len(mt.Spec.ImageSets))
+	for _, isName := range mt.Spec.ImageSets {
+		failures[isName] = saveFailureMessage(err)
+	}
+	m.setSaveFailuresLocked(failures)
+}
+
+// setSaveFailuresLocked replaces the recorded save failures. An ImageSet
+// whose state is saved again gets its full status published on this tick.
+// Caller must hold m.mu.
+func (m *MirrorManager) setSaveFailuresLocked(failures map[string]string) {
+	for isName := range m.saveFailures {
+		if _, still := failures[isName]; !still {
+			m.statusDirty = true
+		}
+	}
+	m.saveFailures = failures
+}
+
+// savePendingOrphansLocked appends the buffered orphans to the MirrorTarget's
+// pending-orphans ConfigMap and forgets them once that succeeded. Orphans
+// whose destination is back in the working set (re-added to an ImageSet
+// before they could be saved) are dropped first: cleanup must never delete
+// an image that is needed again. Caller must hold m.mu.
+func (m *MirrorManager) savePendingOrphansLocked(ctx context.Context, mt *mirrorv1alpha1.MirrorTarget) error {
+	for dest := range m.pendingOrphans {
+		if _, needed := m.imageState[dest]; needed {
+			delete(m.pendingOrphans, dest)
+		}
+	}
+	if len(m.pendingOrphans) == 0 {
+		return nil
+	}
+	if err := m.appendOrphans(ctx, mt, m.pendingOrphans); err != nil {
+		return err
+	}
+	m.pendingOrphans = make(imagestate.ImageState)
+	return nil
 }
 
 // countedLocked returns every destination with at least one owner in
@@ -2103,7 +2240,7 @@ func (m *MirrorManager) saveGlobalResources(ctx context.Context, mt *mirrorv1alp
 // the next full pollInterval (default 24h) instead of the next tick.
 //
 // Caller must hold m.mu.
-func (m *MirrorManager) updateImageSetStatusLocked(ctx context.Context, mt *mirrorv1alpha1.MirrorTarget, is *mirrorv1alpha1.ImageSet, isView imagestate.ImageState, justResolved bool) {
+func (m *MirrorManager) updateImageSetStatusLocked(ctx context.Context, mt *mirrorv1alpha1.MirrorTarget, is *mirrorv1alpha1.ImageSet, isView imagestate.ImageState, justResolved bool) bool {
 	total, mirrored, pending, failed := imagestate.Counts(isView)
 	trig := m.triggers[is.Name]
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
@@ -2190,7 +2327,48 @@ func (m *MirrorManager) updateImageSetStatusLocked(ctx context.Context, mt *mirr
 	})
 	if err != nil {
 		oclog.Printf("Failed to update ImageSet %s status after retries: %v\n", is.Name, err)
+		return false
 	}
+	return true
+}
+
+// reasonStateSaveFailed is the Ready reason of a target whose image state
+// could not be saved.
+const reasonStateSaveFailed = "StateSaveFailed"
+
+// reportSaveFailureLocked sets Ready=False/StateSaveFailed on this target's
+// status entry of is and leaves everything else — counts, observed
+// generation, poll time, handled triggers — at what was published from saved
+// state. Publishing them now would report progress (or let the ImageSet
+// controller remove a trigger) that a restart would lose. Caller must hold
+// m.mu.
+func (m *MirrorManager) reportSaveFailureLocked(ctx context.Context, mt *mirrorv1alpha1.MirrorTarget, is *mirrorv1alpha1.ImageSet, msg string) {
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		latestIS := &mirrorv1alpha1.ImageSet{}
+		if err := m.Client.Get(ctx, client.ObjectKeyFromObject(is), latestIS); err != nil {
+			return err
+		}
+		ts := latestIS.Status.EnsureTargetStatus(mt.Name)
+		if ready := apimeta.FindStatusCondition(ts.Conditions, conditionReady); ready != nil &&
+			ready.Status == metav1.ConditionFalse && ready.Reason == reasonStateSaveFailed && ready.Message == msg {
+			return nil // reported already; no write on every tick
+		}
+		setReadyCondition(&ts.Conditions, metav1.ConditionFalse, reasonStateSaveFailed, msg, latestIS.Generation)
+		return m.Client.Status().Update(ctx, latestIS)
+	})
+	if err != nil {
+		oclog.Printf("Failed to report the state save failure on ImageSet %s: %v\n", is.Name, err)
+	}
+}
+
+// saveFailureMessage is the Ready message for a state that could not be
+// saved because of err.
+func saveFailureMessage(err error) string {
+	msg := "the image state could not be saved, the counts show the last saved state: " + err.Error()
+	if errors.Is(err, imagestate.ErrStateTooLarge) {
+		msg += "; split the ImageSet into several smaller ones or narrow its content"
+	}
+	return msg
 }
 
 // setReadyCondition manages a "Ready" condition on the ImageSet. Local helper
@@ -2388,9 +2566,10 @@ func (m *MirrorManager) startWorkerBatch(ctx context.Context, mt *mirrorv1alpha1
 			},
 		},
 		Spec: corev1.PodSpec{
-			RestartPolicy:         corev1.RestartPolicyNever,
-			ActiveDeadlineSeconds: pointerTo(workerActiveDeadlineSeconds(len(items))),
-			ServiceAccountName:    m.TargetName + "-worker",
+			AutomountServiceAccountToken: pointerTo(false),
+			RestartPolicy:                corev1.RestartPolicyNever,
+			ActiveDeadlineSeconds:        pointerTo(workerActiveDeadlineSeconds(len(items))),
+			ServiceAccountName:           m.TargetName + "-worker",
 			SecurityContext: &corev1.PodSecurityContext{
 				RunAsNonRoot: pointerTo(true),
 				SeccompProfile: &corev1.SeccompProfile{

@@ -17,6 +17,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"strings"
 
@@ -446,10 +447,28 @@ func SaveRaw(ctx context.Context, c client.Client, namespace, cmName string, sta
 	return saveRaw(ctx, c, namespace, cmName, state, nil, owner, scheme)
 }
 
+// stateDataKey is the ConfigMap key holding the gzip-compressed state.
+const stateDataKey = "images.json.gz"
+
+// MaxConfigMapDataBytes is the API server's limit for the values of a
+// ConfigMap's data and binaryData together (1 MiB; keys are not counted).
+// An image state whose
+// compressed encoding is larger cannot be saved; how many images fit depends
+// on how well their references compress (see docs/concepts.md).
+const MaxConfigMapDataBytes = 1 << 20
+
+// ErrStateTooLarge is returned (wrapped, with the sizes) when an encoded
+// image state exceeds MaxConfigMapDataBytes. Nothing is written then.
+var ErrStateTooLarge = stderrors.New("image state exceeds the ConfigMap size limit")
+
 func saveRaw(ctx context.Context, c client.Client, namespace, cmName string, state ImageState, annotations map[string]string, owner metav1.Object, scheme *runtime.Scheme) error {
 	data, err := encode(state)
 	if err != nil {
 		return fmt.Errorf("encode image state: %w", err)
+	}
+	if size := len(data); size > MaxConfigMapDataBytes {
+		return fmt.Errorf("%w: ConfigMap %s would hold %d bytes for %d images, the limit is %d bytes",
+			ErrStateTooLarge, cmName, size, len(state), MaxConfigMapDataBytes)
 	}
 
 	existing := &corev1.ConfigMap{}
@@ -466,7 +485,7 @@ func saveRaw(ctx context.Context, c client.Client, namespace, cmName string, sta
 			Annotations: allAnnotations,
 		},
 		BinaryData: map[string][]byte{
-			"images.json.gz": data,
+			stateDataKey: data,
 		},
 	}
 

@@ -113,8 +113,12 @@ metadata:
       ]
     capabilities: Basic Install
     categories: OpenShift Optional, Integration & Delivery
+    com.redhat.openshift.versions: v4.18-v5.0
     containerImage: ghcr.io/mariusbertram/oc-mirror-operator-controller:v0.0.2
-    createdAt: "2026-10-02T23:13:42Z"
+    createdAt: "2026-12-09T19:58:57Z"
+    description: Mirrors OpenShift releases, operator catalogs, Helm charts and additional
+      images into private registries behind air-gapped or restricted networks, with
+      declarative ImageSets, drift healing and generated IDMS/ITMS resources.
     oc-mirror-manager-image: ghcr.io/mariusbertram/oc-mirror-operator-manager:v0.0.2
     oc-mirror-worker-image: ghcr.io/mariusbertram/oc-mirror-operator-worker:v0.0.2
     operatorframework.io/suggested-namespace: oc-mirror-operator
@@ -281,6 +285,7 @@ spec:
                 - --metrics-bind-address=:8443
                 - --leader-elect
                 - --health-probe-bind-address=:8081
+                - --metrics-cert-path=/tmp/k8s-metrics-server/metrics-certs
                 command:
                 - /controller
                 env:
@@ -333,12 +338,21 @@ spec:
                     drop:
                     - ALL
                   readOnlyRootFilesystem: true
+                volumeMounts:
+                - mountPath: /tmp/k8s-metrics-server/metrics-certs
+                  name: metrics-certs
+                  readOnly: true
               securityContext:
                 runAsNonRoot: true
                 seccompProfile:
                   type: RuntimeDefault
               serviceAccountName: oc-mirror-controller-manager
               terminationGracePeriodSeconds: 10
+              volumes:
+              - name: metrics-certs
+                secret:
+                  optional: true
+                  secretName: oc-mirror-metrics-tls
       permissions:
       - rules:
         - apiGroups:

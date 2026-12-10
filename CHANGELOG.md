@@ -19,6 +19,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with the old content (#298). Retry, verification and drift state start
   over, and a late result of the previous copy is ignored; workers now report
   the source each result is for.
+- A failed image-state write no longer publishes progress that was not saved
+  (#296): the MirrorTarget summary keeps its last saved counts, and the
+  affected target reports `Ready=False`/`StateSaveFailed` while its counts,
+  `observedGeneration` and handled recollect/force-resync stay at the last
+  saved state. Everything is published once a write succeeds; a resolved
+  generation waiting for its save is not resolved upstream again.
+- Cleanup candidates are no longer lost when the pending-orphans ConfigMap
+  cannot be written: they are written before the image state, which is not
+  saved until they are, so they also survive a manager restart.
+- An image state above the API server's 1 MiB ConfigMap limit is rejected
+  before writing with a message giving its size and how to fix it; the docs
+  give the limit in bytes (about 50 bytes, so roughly 20 000 images, per
+  MirrorTarget and ImageSet) instead of an image count.
 
 ## [v0.1.14] - 2026-12-09
 

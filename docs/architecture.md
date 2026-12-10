@@ -19,6 +19,10 @@ this page goes one level deeper.
 
 ---
 
+Worker pods report to the manager, and catalog builders read mounted inputs and
+push to the registry. Both disable Kubernetes service account token automounting.
+Their registry credentials and image pull secrets are independent of API tokens.
+
 ## Process model
 
 One code base, three images, several roles:

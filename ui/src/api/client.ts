@@ -6,6 +6,7 @@ import type {
   HelmRepository,
   ImageFailuresResponse,
   ImageSetSettings,
+  ImageSetInventoryRow,
   MirrorTargetSpecWire,
   OcpChannelEntry,
   OperatorEntry,
@@ -82,6 +83,10 @@ async function del(path: string): Promise<void> {
 // --- Read API ---
 
 export const listTargets = () => get<TargetSummary[]>('/api/v1/targets');
+export const listImageSets = () => get<ImageSetInventoryRow[]>('/api/v1/imagesets');
+
+export const detachImageSet = (namespace: string, targetName: string, imageSetName: string) =>
+  patch<void>(`/api/v1/targets/${namespace}/${targetName}/imagesets/${imageSetName}/detach`, {});
 
 function normalizeTargetDetail(t: TargetDetail): TargetDetail {
   return {

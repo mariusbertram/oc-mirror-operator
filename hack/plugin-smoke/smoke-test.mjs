@@ -287,8 +287,9 @@ async function tabs(page, names) {
   }
 }
 
-async function dialog(page, { opener, title, body, action, confirm = false }) {
-  await button(page, opener).click();
+async function dialog(page, { opener, title, body, action, row, confirm = false }) {
+  const scope = row ? page.getByRole('row').filter({ hasText: row }) : page;
+  await button(scope, opener).click();
   const modal = page.getByRole('dialog', { name: title, exact: true });
   await visible(modal);
   await visible(modal.getByRole('heading', { name: title, exact: true }));
@@ -303,20 +304,30 @@ async function dialog(page, { opener, title, body, action, confirm = false }) {
   await button(footer, 'Cancel').click();
   await modal.waitFor({ state: 'hidden' });
   if (confirm) {
-    await button(page, opener).click();
-    const deleting = action === 'Delete';
-    const response = page.waitForResponse((r) => r.request().method() === (deleting ? 'DELETE' : 'PATCH')
-      && r.url().endsWith(deleting ? '/demo-imageset' : '/force-resync'));
+    await button(scope, opener).click();
+    const detaching = action === 'Detach ImageSet';
+    const response = page.waitForResponse((r) => r.request().method() === 'PATCH'
+      && r.url().endsWith(detaching ? '/demo-imageset/detach' : '/force-resync'));
     await button(modal, action).click();
     assert.equal((await response).status(), 204, `${action} API action failed`);
     await modal.waitFor({ state: 'hidden' });
-    await text(page, deleting ? 'ImageSet "demo-imageset" deleted.' : 'Force resync requested.');
+    await text(page, detaching ? 'The ImageSet was not deleted.' : 'Force resync requested.');
   }
 }
 
 const PAGES = [
   { path: '/oc-mirror/targets', title: 'Mirror Targets', body: 'demo-target', toolbar: true },
-  { path: '/oc-mirror/imagesets', title: 'ImageSets', body: 'demo-imageset', toolbar: true },
+  {
+    path: '/oc-mirror/imagesets', title: 'ImageSets', body: 'demo-imageset', toolbar: true,
+    interact: async (page) => {
+      const row = (name) => page.getByRole('row').filter({ hasText: name });
+      await visible(row('unbound-imageset').getByText('Unbound', { exact: true }));
+      await visible(row('pending-imageset').getByText('Awaiting reconciliation'));
+      await page.getByRole('combobox', { name: 'Filter by Mirror Target' }).selectOption({ label: 'Unbound' });
+      await visible(row('unbound-imageset'));
+      await row('demo-imageset').waitFor({ state: 'hidden' });
+    },
+  },
   { path: '/oc-mirror/failed', title: 'Pending & Failed Images', body: 'Smoke fixture registry unavailable', toolbar: true },
   { path: `${PREFIX}/failures`, title: 'Pending & Failed Images — demo-target', body: 'Smoke fixture registry unavailable', toolbar: true },
   {
@@ -328,10 +339,10 @@ const PAGES = [
         [/^ImageSets/, 'demo-imageset'],
       ]);
       await dialog(page, {
-        opener: 'Delete', title: 'Delete ImageSet?', body: 'This will remove the ImageSet',
-        action: 'Delete',
+        opener: 'Detach from target', title: 'Detach ImageSet from this target?', body: 'references from other targets will remain',
+        action: 'Detach ImageSet', row: 'demo-imageset',
       });
-      await button(page, 'Recollect').click();
+      await button(page.getByRole('row').filter({ hasText: 'demo-imageset' }), 'Recollect').click();
       await text(page, 'Recollect requested for ImageSet');
       await tabs(page, [[/^Overview$/, 'Mirror progress']]);
     },
@@ -385,9 +396,12 @@ const PAGES = [
     interact: async (page) => {
       await tabs(page, [[/^ImageSets/, 'demo-imageset']]);
       await dialog(page, {
-        opener: 'Delete', title: 'Delete ImageSet?', body: 'This will remove the ImageSet',
-        action: 'Delete', confirm: true,
+        opener: 'Detach from target', title: 'Detach ImageSet from this target?', body: 'references from other targets will remain',
+        action: 'Detach ImageSet', row: 'demo-imageset', confirm: true,
       });
+      await page.getByRole('row').filter({ hasText: 'demo-imageset' }).waitFor({ state: 'hidden' });
+      await page.goto(`${BASE_URL}/oc-mirror/imagesets`, { waitUntil: 'domcontentloaded' });
+      await visible(page.getByRole('row').filter({ hasText: 'demo-imageset' }).getByText('Unbound', { exact: true }));
     },
   },
 ];

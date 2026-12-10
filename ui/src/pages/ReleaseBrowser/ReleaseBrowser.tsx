@@ -56,6 +56,8 @@ export const ReleaseBrowser: React.FC = () => {
   const [channels, setChannels] = useState<ReleaseChannel[]>([]);
   const [availableChannels, setAvailableChannels] = useState<OcpChannelEntry[]>(FALLBACK_CHANNELS);
   const [graph, setGraph] = useState(false);
+  const [kubeVirtContainer, setKubeVirtContainer] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   const [architectures, setArchitectures] = useState('');
   const [dirty, setDirty] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -79,16 +81,24 @@ export const ReleaseBrowser: React.FC = () => {
 
   useEffect(() => {
     if (!namespace || !imageSetName) return;
+    let active = true;
     setLoading(true);
+    setLoaded(false);
+    setError(null);
+    setSuccessMsg(null);
     getReleases(namespace, imageSetName)
       .then((spec: ReleaseSpec) => {
+        if (!active) return;
         setGraph(spec.graph ?? false);
+        setKubeVirtContainer(spec.kubeVirtContainer ?? false);
         setArchitectures((spec.architectures ?? []).join(','));
         setChannels(spec.channels ?? []);
         setDirty(false);
+        setLoaded(true);
       })
-      .catch((e: Error) => setError(e.message))
-      .finally(() => setLoading(false));
+      .catch((e: Error) => { if (active) setError(e.message); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
   }, [namespace, imageSetName]);
 
   const isChannelAdded = (name: string) => channels.some((c) => c.name === name);
@@ -112,7 +122,7 @@ export const ReleaseBrowser: React.FC = () => {
   };
 
   const handleSave = async () => {
-    if (!namespace || !imageSetName) return;
+    if (!namespace || !imageSetName || !loaded) return;
     setSaving(true);
     setError(null);
     setSuccessMsg(null);
@@ -120,7 +130,8 @@ export const ReleaseBrowser: React.FC = () => {
       const archList = architectures.split(',').map((s) => s.trim()).filter(Boolean);
       await patchReleases(namespace, imageSetName, {
         graph,
-        architectures: archList.length > 0 ? archList : undefined,
+        kubeVirtContainer,
+        architectures: archList,
         channels,
       });
       setDirty(false);
@@ -137,6 +148,10 @@ export const ReleaseBrowser: React.FC = () => {
   );
 
   if (loading) return <PageSection><Spinner /></PageSection>;
+  if (!loaded) return <PageSection>
+    <Alert variant="danger" title="Failed to load release configuration" isInline>{error}</Alert>
+    <Link to={`/oc-mirror/targets/${targetName}/imagesets/${imageSetName}`}>Back to ImageSet</Link>
+  </PageSection>;
 
   return (
     <>
@@ -178,13 +193,19 @@ export const ReleaseBrowser: React.FC = () => {
             isChecked={graph}
             onChange={(_e, checked) => { setGraph(checked); setDirty(true); }}
           />
+          <Checkbox
+            id="kubevirt-container"
+            label="Include KubeVirt container disk"
+            isChecked={kubeVirtContainer}
+            onChange={(_e, checked) => { setKubeVirtContainer(checked); setDirty(true); }}
+          />
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <label style={{ fontSize: 13 }} htmlFor="arch-input">Architectures:</label>
             <TextInput
               id="arch-input"
               value={architectures}
               onChange={(_e, v) => { setArchitectures(v); setDirty(true); }}
-              placeholder="amd64,arm64"
+              placeholder="Default: amd64"
               style={{ width: 180, fontSize: 13 }}
             />
           </div>

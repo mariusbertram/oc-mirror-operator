@@ -30,6 +30,9 @@ func TestStartWorkerBatch_ImagePullSecrets(t *testing.T) {
 			if err != nil || len(pods.Items) != 1 {
 				t.Fatalf("pods: %v, err %v", pods, err)
 			}
+			if mount := pods.Items[0].Spec.AutomountServiceAccountToken; mount == nil || *mount {
+				t.Fatal("worker must disable API token automount")
+			}
 			got := pods.Items[0].Spec.ImagePullSecrets
 			switch {
 			case authSecret == "" && len(got) != 0:

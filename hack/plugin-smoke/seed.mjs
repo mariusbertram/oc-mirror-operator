@@ -34,8 +34,16 @@ const resources = [
     } },
   },
   {
+    apiVersion: 'mirror.openshift.io/v1alpha1', kind: 'ImageSet', metadata: metadata('unbound-imageset'),
+    spec: { mirror: { additionalImages: [{ name: 'registry.example.com/demo/unbound:latest' }] } },
+  },
+  {
+    apiVersion: 'mirror.openshift.io/v1alpha1', kind: 'ImageSet', metadata: metadata('pending-imageset'),
+    spec: { mirror: { additionalImages: [{ name: 'registry.example.com/demo/pending:latest' }] } },
+  },
+  {
     apiVersion: 'mirror.openshift.io/v1alpha1', kind: 'MirrorTarget', metadata: metadata('demo-target'),
-    spec: { registry: 'registry.example.com/mirror', imageSets: ['demo-imageset'] },
+    spec: { registry: 'registry.example.com/mirror', imageSets: ['demo-imageset', 'pending-imageset'] },
   },
   {
     apiVersion: 'v1', kind: 'ConfigMap', metadata: metadata(`oc-mirror-demo-target-${slug}-packages`, {
