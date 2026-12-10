@@ -472,7 +472,7 @@ func (c *Collector) CollectOperators(ctx context.Context, spec *mirrorv1alpha1.I
 // CollectOperatorEntry resolves a single Operator entry. Used by the manager
 // when a per-entry cache miss requires re-resolution.
 func (c *Collector) CollectOperatorEntry(ctx context.Context, op mirrorv1alpha1.Operator, target *mirrorv1alpha1.MirrorTarget) ([]TargetImage, error) {
-	imagesWithBundles, err := c.catalogResolver.ResolveCatalogWithBundles(ctx, op.Catalog, op.Packages)
+	imagesWithBundles, err := c.catalogResolver.ResolveCatalogWithBundles(ctx, op.Catalog, op.Packages, catalog.SkipDependencies(op.SkipDependencies))
 	if err != nil {
 		return nil, err
 	}

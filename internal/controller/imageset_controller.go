@@ -688,7 +688,7 @@ func (r *ImageSetReconciler) reconcileCatalogBuildJobs( //nolint:gocyclo
 					is.Generation)
 				return r.writeStatus(ctx, is)
 			}
-			if err := r.CatalogBuildMgr.EnsureCatalogBuildJob(ctx, r.Client, is, mt, op.Catalog, pullCatalog, targetRef, packages); err != nil {
+			if err := r.CatalogBuildMgr.EnsureCatalogBuildJob(ctx, r.Client, is, mt, op.Catalog, pullCatalog, targetRef, packages, op.SkipDependencies); err != nil {
 				return fmt.Errorf("failed to ensure CatalogBuildJob for %s: %w", op.Catalog, err)
 			}
 			var err error

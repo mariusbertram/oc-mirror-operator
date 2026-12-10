@@ -66,11 +66,13 @@ func OperatorEntrySignature(op Operator) string {
 	sort.Slice(pkgs, func(i, j int) bool { return pkgs[i].Name < pkgs[j].Name })
 
 	payload := struct {
-		Catalog          string   `json:"cat"`
-		TargetCatalog    string   `json:"tc,omitempty"`
-		TargetTag        string   `json:"tt,omitempty"`
-		Full             bool     `json:"f,omitempty"`
-		SkipDependencies bool     `json:"sd,omitempty"`
+		Catalog       string `json:"cat"`
+		TargetCatalog string `json:"tc,omitempty"`
+		TargetTag     string `json:"tt,omitempty"`
+		Full          bool   `json:"f,omitempty"`
+		// Named "sd" while the resolver ignored the field; the new name makes
+		// entries that set it resolve again instead of hitting that cache.
+		SkipDependencies bool     `json:"nd,omitempty"`
 		Packages         []pkgSig `json:"p,omitempty"`
 	}{
 		Catalog:          op.Catalog,

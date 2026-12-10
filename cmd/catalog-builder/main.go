@@ -25,6 +25,7 @@ limitations under the License.
 //	TARGET_REF               – fully-qualified target image reference (required)
 //	CATALOG_INCLUDE_CONFIG   – JSON-encoded []IncludePackage with channel/version filters (preferred)
 //	CATALOG_PACKAGES         – comma-separated list of package names (legacy fallback, ignored when CATALOG_INCLUDE_CONFIG is set)
+//	CATALOG_SKIP_DEPENDENCIES – "true" leaves out dependency packages
 //	REGISTRY_INSECURE_HOSTS  – comma-separated list of insecure registry hosts
 //	DOCKER_CONFIG            – directory that contains a .dockerconfigjson for registry auth
 package main
@@ -102,7 +103,8 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
 
-	digest, err := resolver.BuildFilteredCatalogImage(ctx, source, target, packages)
+	digest, err := resolver.BuildFilteredCatalogImage(ctx, source, target, packages,
+		catalog.SkipDependencies(os.Getenv(builderconst.EnvCatalogSkipDependencies) == "true"))
 	elapsed := time.Since(startTime)
 	if err != nil {
 		slog.Error("failed to build filtered catalog image",
