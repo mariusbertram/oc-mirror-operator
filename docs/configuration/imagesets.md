@@ -418,24 +418,6 @@ Charts are re-rendered on every poll; there is no per-chart digest cache. Local 
 
 ## Blocked images
 
-Literal rules (the default) match a repository across registries and optionally
-narrow it by tag or digest. Set `matchMode: Regex` to use a Go/RE2 regular
-expression against the source reference as recorded by the resolver, including
-registry, tag and digest when present. Matching is unanchored by default. For
-example, this excludes only version 1 tags from one registry:
-
-```yaml
-blockedImages:
-  - name: '^quay\.io/team/app:v1([.-].*)?$'
-    matchMode: Regex
-```
-
-When importing oc-mirror v2 exclusion expressions, explicitly select Regex and
-use RE2-compatible syntax. Both live mirroring and offline export reject malformed
-expressions before resolving the plan. In the console, use **Blocked Images →
-Regular expressions** for regex rules and the name list for literal rules.
-
-
 ```yaml
 spec:
   mirror:
@@ -446,9 +428,32 @@ spec:
 ```
 
 Blocked images are removed from the resolved set regardless of which section produced
-them. Matching ignores the registry host. An image that was already mirrored becomes an
+them. Matching these literal rules ignores the registry host. An image that was already mirrored becomes an
 orphan and is deleted only if the `MirrorTarget` has
 [`cleanup-policy: Delete`](mirrortarget.md#cleanup-policy).
+
+### Regular expressions
+
+The rules above are literal. Set `matchMode: Regex` to use a Go/RE2 regular
+expression against the source reference as recorded by the resolver, including
+registry, tag and digest when present. Matching is unanchored by default. For
+example, this excludes only version 1 tags from one registry:
+
+```yaml
+spec:
+  mirror:
+    blockedImages:
+      - name: '^quay\.io/team/app:v1([.-].*)?$'
+        matchMode: Regex
+```
+
+When importing oc-mirror v2 exclusion expressions, explicitly select Regex and
+use RE2-compatible syntax. Both live mirroring and offline export reject malformed
+expressions before resolving the plan. In the console, use **Blocked Images →
+Regular expressions** for regex rules and the name list for literal rules.
+
+In an ImageSet, a malformed expression sets the target's `Ready=False` with reason
+`InvalidBlockedImages`; the last saved plan and counts remain until you fix it.
 
 ## Requiring signed images
 
@@ -469,9 +474,6 @@ that release component images are trusted through the GPG-verified payload rathe
 individual signatures.
 
 ## Limiting architectures
-
-In the console, use **ImageSet → Overview → OCI image architectures** for manifest-list children and click **Save** to apply your selection. Clear every selection to copy all architectures. The release editor controls release payload selection separately. MirrorExport resolves references without copying manifest-list children.
-
 
 ```yaml
 spec:
@@ -515,6 +517,10 @@ one of them sets none), and missing entries are skipped if any of them sets
 Signatures and attachments are mirrored as for any other image: the cosign
 `sha256-<digest>.sig`, `.att` and `.sbom` tags and the OCI referrers (signatures, attestations, SBOMs) are
 attached to the manifest list digest, which stays the same.
+
+In the console, select the architectures under **ImageSet → Overview → OCI image
+architectures** and click **Save**; clearing every selection copies all of them. The
+release editor selects the release payloads separately.
 
 ### Changing `architectures` later
 
@@ -580,8 +586,6 @@ an operator catalog; cleanup is scoped per `ImageSet`. Images referenced by seve
 
 On OpenShift the [console plugin](../consuming-results.md#openshift-console-plugin)
 edits most of this spec through the Resource API: catalogs, package filters and
-bundle pins (**Operators**, **Catalogs** tabs), release channels (**Releases**), Helm repositories,
-additional images, blocked images and `requireSignedImages`. `signatureVerification`
-remains YAML-only.
-
-A malformed exclusion sets the affected target’s ImageSet condition to `Ready=False` with reason `InvalidBlockedImages`. The last saved plan and counts remain available. Edit the expression to resume resolution.
+bundle pins (**Operators**, **Catalogs** tabs), release channels (**Releases**), Helm repositories and
+image paths, additional images, blocked images, architectures and `requireSignedImages`.
+`signatureVerification` and `catalogSource` remain YAML-only.

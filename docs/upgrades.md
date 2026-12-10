@@ -291,6 +291,13 @@ cosign v3 or later; cosign v2 reports `no signatures found`. Both
 `requireSignedImages` and catalog `signatureVerification` recognise cosign v3
 Sigstore bundle referrers in addition to legacy `.sig` tags.
 
+### Unreleased — changing the registry
+
+Changing `MirrorTarget.spec.registry` now queues every image again at the new
+registry. If a target's registry was already changed under an older version, its
+images are copied to the current registry after the upgrade. Images in the old
+registry are not deleted.
+
 ### v0.1.14 — one ImageSet, several MirrorTargets
 
 An ImageSet may now be listed by several MirrorTargets, e.g. to mirror the same content

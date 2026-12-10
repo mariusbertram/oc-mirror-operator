@@ -51,6 +51,10 @@ kubectl get imageset ocp-4-16-operators -n oc-mirror-operator -o jsonpath='{.sta
 | ImageSet | `Ready=False` | `Empty` | Nothing resolved yet — wait, or check the manager log for resolve errors. |
 | ImageSet | `Ready=False` | `Unbound` | No `MirrorTarget` references this ImageSet. Multiple targets in the same namespace can reference it. |
 | ImageSet | `Ready=False` | `StateSaveFailed` | The manager could not save a target's image state; the counts show the last saved state and the write is retried every tick. If the message says the state exceeds the ConfigMap size limit, split the ImageSet into smaller ones or narrow it (see [Where state lives](concepts.md#where-state-lives)); otherwise check the API server and the manager's RBAC. |
+| ImageSet | `Ready=False` | `InvalidBlockedImages` | A `blockedImages` regular expression does not compile. The last saved plan and counts stay; fix the expression to resume. |
+| ImageSet | `MirrorComplete=True` | `MirroringComplete` / `EmptyPlan` | Everything requested is mirrored and published, or there is nothing to copy. See [Waiting for an ImageSet to finish](#waiting-for-an-imageset-to-finish). |
+| ImageSet | `MirrorComplete=False` | `AwaitingResolution`, `CopiesPending`, `ImagesFailed`, `ArtifactsPending`, `RecollectPending`, `ResyncPending` | What is still missing; otherwise the reason of the target's `Ready=False`. |
+| ImageSet (per target) | `GraphReady` | `GraphPublished` / `GraphPending` | Whether the OSUS graph image is in the target registry. Only with `platform.graph`. |
 | ImageSet | `CatalogReady=True` | `CatalogBuildSucceeded` | Filtered catalog image(s) built and pushed. |
 | ImageSet | `CatalogReady=False` | `WaitingForOperatorMirror` | Build deferred until no image of the ImageSet is pending (the message says how many are). Expected while mirroring. |
 | ImageSet | `CatalogReady=False` | `CatalogBuildRunning` | A catalog-build Job is running. |
@@ -70,6 +74,26 @@ it no longer needs. Use the resource's own Kubernetes actions for deletion.
 `ImageSet.status.observedGeneration` is only advanced when the manager resolved the
 spec without any upstream error, and `lastSuccessfulPollTime` is the poll clock.
 
+### Waiting for an ImageSet to finish
+
+Use `MirrorComplete` in `status.targets[].conditions` for one target or
+`status.conditions` for every bound target together. A clean empty plan
+completes with `EmptyPlan`. An unbound ImageSet, an unresolved generation,
+queued or retrying images, permanent failures, outstanding one-shot requests,
+and unfinished catalog builds or graph publication keep completion false.
+`Ready` continues to describe collection. To check a freshly read generation:
+
+```sh
+kubectl get imageset "$IMAGESET" -n "$NS" -o json | jq -e '
+  .metadata.generation as $g | any(.status.conditions[]?;
+    .type == "MirrorComplete" and .status == "True" and .observedGeneration == $g)'
+```
+
+In the console, **ImageSet → Overview** shows the selected target’s conditions,
+their generations and reasons, the last upstream success, outstanding triggers
+and the aggregate conditions. Both Recollect and Force Resync apply to all
+listed targets. Follow the pending/failed images link to investigate copies.
+
 ### Other useful views
 
 ```bash
@@ -83,8 +107,10 @@ kubectl logs -n oc-mirror-operator -l app=oc-mirror-worker --tail=100
 # catalog-build / cleanup jobs
 kubectl get jobs -n oc-mirror-operator
 
-# per-image state (dump the gzip JSON of an ImageSet's state ConfigMap)
-kubectl get cm ocp-4-16-operators-images -n oc-mirror-operator -o jsonpath='{.binaryData.images\.json\.gz}' \
+# per-image state (dump the gzip JSON of a target's state ConfigMap for an ImageSet)
+cm=$(kubectl get cm -n oc-mirror-operator -o name \
+  | grep -E '/internal-registry-ocp-4-16-operators-[0-9a-f]{8}-imagestate$')
+kubectl get "$cm" -n oc-mirror-operator -o jsonpath='{.binaryData.images\.json\.gz}' \
   | base64 -d | gunzip | jq 'to_entries[] | select(.value.state != "Mirrored")'
 ```
 
@@ -126,6 +152,15 @@ kubectl get imageset ocp-4-16-operators -n oc-mirror-operator -o json | jq '.sta
 | `toomanyrequests` | Source registry rate limit | Lower `concurrency`; authenticate to the source registry. |
 
 After fixing the cause, run a [recollect](#recollect).
+
+### Inspecting the retry queue
+
+Open **Pending & Failed Images** to see queued copies, scheduled retries and
+permanent failures with separate per-state counts (clickable as quick filters).
+The retry time uses your local time zone. The ImageSet link opens the affected
+binding. Filter by target, ImageSet, state, image or error and share the
+resulting URL. Each page contains at most fifty rows. A warning names partitions
+that could not be loaded; their images are excluded from the counts.
 
 ## Recollect
 
@@ -256,32 +291,3 @@ Built-in alerts: `OCMirrorHighFailedImages`, `OCMirrorAllImagesFailed`,
 Behaviour that differs from what this documentation describes is tracked in the
 [issue tracker](https://github.com/mariusbertram/oc-mirror-operator/issues?q=is%3Aissue+is%3Aopen+label%3Abug).
 Planned improvements carry the `enhancement` label.
-
-### Waiting for an ImageSet to finish
-
-Use `MirrorComplete` in `status.targets[].conditions` for one target or
-`status.conditions` for every bound target together. A clean empty plan
-completes with `EmptyPlan`. An unbound ImageSet, an unresolved generation,
-queued or retrying images, permanent failures, outstanding one-shot requests,
-and unfinished catalog builds or graph publication keep completion false.
-`Ready` continues to describe collection. To check a freshly read generation:
-
-```sh
-kubectl get imageset "$IMAGESET" -n "$NS" -o json | jq -e '
-  .metadata.generation as $g | any(.status.conditions[]?;
-    .type == "MirrorComplete" and .status == "True" and .observedGeneration == $g)'
-```
-
-In the console, **ImageSet → Overview** shows the selected target’s conditions,
-their generations and reasons, the last upstream success, outstanding triggers
-and the aggregate conditions. Both Recollect and Force Resync apply to all
-listed targets. Follow the pending/failed images link to investigate copies.
-
-### Inspecting the retry queue
-
-Open **Pending & Failed Images** to see queued copies, scheduled retries and
-permanent failures with separate per-state counts (clickable as quick filters).
-The retry time uses your local time zone. The ImageSet link opens the affected
-binding. Filter by target, ImageSet, state, image or error and share the
-resulting URL. Each page contains at most fifty rows. A warning names partitions
-that could not be loaded; their images are excluded from the counts.

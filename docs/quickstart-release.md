@@ -8,8 +8,8 @@
 Follow the canonical [Setup guide](setup.md#1-install-the-operator).
 
 Choose either:
-- [OLM (Recommended for OpenShift)](quickstart-operator.md#option-a-olm-recommended-for-openshift)
-- [Plain Manifests (Recommended for Kubernetes)](quickstart-operator.md#option-b-plain-manifests-recommended-for-kubernetes)
+- [OLM (Recommended for OpenShift)](setup.md#option-a-olm-recommended-for-openshift)
+- [Plain Manifests (Recommended for Kubernetes)](setup.md#option-b-static-release-manifest-plain-kubernetes)
 
 ---
 
