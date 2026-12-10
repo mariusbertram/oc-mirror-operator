@@ -367,6 +367,24 @@ Charts are re-rendered on every poll; there is no per-chart digest cache. Local 
 
 ## Blocked images
 
+Literal rules (the default) match a repository across registries and optionally
+narrow it by tag or digest. Set `matchMode: Regex` to use a Go/RE2 regular
+expression against the source reference as recorded by the resolver, including
+registry, tag and digest when present. Matching is unanchored by default. For
+example, this excludes only version 1 tags from one registry:
+
+```yaml
+blockedImages:
+  - name: '^quay\.io/team/app:v1([.-].*)?$'
+    matchMode: Regex
+```
+
+When importing oc-mirror v2 exclusion expressions, explicitly select Regex and
+use RE2-compatible syntax. Both live mirroring and offline export reject malformed
+expressions before resolving the plan. In the console, use **Blocked Images →
+Regular expressions** for regex rules and the name list for literal rules.
+
+
 ```yaml
 spec:
   mirror:
@@ -512,3 +530,5 @@ edits most of this spec through the Resource API: catalogs, package filters and
 bundle pins (**Operators**, **Catalogs** tabs), release channels (**Releases**), Helm repositories,
 additional images, blocked images and `requireSignedImages`. `signatureVerification`
 remains YAML-only.
+
+A malformed exclusion sets the affected target’s ImageSet condition to `Ready=False` with reason `InvalidBlockedImages`. The last saved plan and counts remain available. Edit the expression to resume resolution.

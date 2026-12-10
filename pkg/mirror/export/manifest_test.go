@@ -81,6 +81,33 @@ func TestTagOrigin(t *testing.T) {
 	}
 }
 
+func TestManifestAndCollectorShareRegexRules(t *testing.T) {
+	spec := &mirrorv1alpha1.ImageSetSpec{}
+	spec.Mirror.AdditionalImages = []mirrorv1alpha1.AdditionalImage{
+		{Name: "quay.io/org/app:v1"}, {Name: "other.io/org/app:v1"}, {Name: "quay.io/org/app:v2"},
+	}
+	spec.Mirror.BlockedImages = []mirrorv1alpha1.BlockedImage{
+		{Name: `^quay\.io/org/app:v1$`, MatchMode: "Regex"}, {Name: "org/app:v2"},
+	}
+	c := mirror.NewCollector(nil)
+	target := &mirrorv1alpha1.MirrorTarget{Spec: mirrorv1alpha1.MirrorTargetSpec{Registry: "target.example"}}
+	live, err := c.CollectTargetImages(context.Background(), spec, target, nil)
+	if err != nil || len(live) != 1 || live[0].Source != "other.io/org/app:v1" {
+		t.Fatalf("live plan: %v, %v", live, err)
+	}
+	exported, err := BuildManifest(context.Background(), c, spec, target.Spec.Registry)
+	if err != nil || len(exported.Images) != 1 || exported.Images[0].Source != live[0].Source {
+		t.Fatalf("export plan: %v, %v", exported, err)
+	}
+	spec.Mirror.BlockedImages[0].Name = "["
+	if _, err := BuildManifest(context.Background(), nil, spec, target.Spec.Registry); err == nil {
+		t.Fatal("accepted malformed regex")
+	}
+	if _, err := c.CollectTargetImages(context.Background(), spec, target, nil); err == nil {
+		t.Fatal("collector accepted malformed regex")
+	}
+}
+
 func TestBlockEntries(t *testing.T) {
 	entries := []ManifestEntry{
 		{Source: "registry.io/foo/bar:v1"},
@@ -88,7 +115,11 @@ func TestBlockEntries(t *testing.T) {
 	}
 	blocked := []mirrorv1alpha1.BlockedImage{{Name: "foo/baz"}}
 
-	got := blockEntries(entries, blocked)
+	matches, err := mirror.CompileBlockedImages(blocked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := blockEntries(entries, matches)
 	if len(got) != 1 {
 		t.Fatalf("entries = %d, want 1", len(got))
 	}

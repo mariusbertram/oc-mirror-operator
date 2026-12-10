@@ -22,6 +22,7 @@ import (
 
 	"github.com/gorilla/mux"
 	mirrorv1alpha1 "github.com/mariusbertram/oc-mirror-operator/api/v1alpha1"
+	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/imagestate"
 	mirrorresources "github.com/mariusbertram/oc-mirror-operator/pkg/mirror/resources"
 	corev1 "k8s.io/api/core/v1"
@@ -1601,6 +1602,7 @@ type operatorEntry struct {
 	Full                            bool   `json:"full,omitempty"`
 	SkipDependencies                bool   `json:"skipDependencies,omitempty"`
 	PackagesConfigured              bool   `json:"packagesConfigured,omitempty"`
+	CatalogSourceConfigured         bool   `json:"catalogSourceConfigured,omitempty"`
 	SignatureVerificationConfigured bool   `json:"signatureVerificationConfigured,omitempty"`
 }
 
@@ -1634,6 +1636,7 @@ func (s *Server) handleGetOperators(w http.ResponseWriter, r *http.Request) {
 			Full:                            op.Full,
 			SkipDependencies:                op.SkipDependencies,
 			PackagesConfigured:              len(op.Packages) > 0,
+			CatalogSourceConfigured:         op.CatalogSource != nil,
 			SignatureVerificationConfigured: op.SignatureVerification != nil,
 		})
 	}
@@ -1686,6 +1689,7 @@ func (s *Server) handlePatchOperators(w http.ResponseWriter, r *http.Request) {
 			if prev, ok := existing[po.Catalog]; ok {
 				op.IncludeConfig = prev.IncludeConfig
 				op.SignatureVerification = prev.SignatureVerification
+				op.CatalogSource = prev.CatalogSource
 			}
 			operators = append(operators, op)
 		}
@@ -2100,7 +2104,8 @@ func (s *Server) handlePatchHelm(w http.ResponseWriter, r *http.Request) {
 // blockedImagesSpec is the JSON wire format for GET/PATCH
 // spec.mirror.blockedImages.
 type blockedImagesSpec struct {
-	BlockedImages []string `json:"blockedImages"`
+	RegexPatterns *[]string `json:"regexPatterns,omitempty"`
+	BlockedImages []string  `json:"blockedImages"`
 }
 
 // handleGetBlockedImages returns the current spec.mirror.blockedImages list.
@@ -2121,7 +2126,14 @@ func (s *Server) handleGetBlockedImages(w http.ResponseWriter, r *http.Request) 
 
 	resp := blockedImagesSpec{BlockedImages: []string{}}
 	for _, b := range is.Spec.Mirror.BlockedImages {
-		resp.BlockedImages = append(resp.BlockedImages, b.Name)
+		if b.MatchMode == "Regex" {
+			if resp.RegexPatterns == nil {
+				resp.RegexPatterns = &[]string{}
+			}
+			*resp.RegexPatterns = append(*resp.RegexPatterns, b.Name)
+		} else {
+			resp.BlockedImages = append(resp.BlockedImages, b.Name)
+		}
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -2153,9 +2165,27 @@ func (s *Server) handlePatchBlockedImages(w http.ResponseWriter, r *http.Request
 		blocked = append(blocked, mirrorv1alpha1.BlockedImage{Name: imgName})
 	}
 
+	if patch.RegexPatterns != nil {
+		for _, pattern := range *patch.RegexPatterns {
+			blocked = append(blocked, mirrorv1alpha1.BlockedImage{Name: pattern, MatchMode: "Regex"})
+		}
+		if _, err := mirror.CompileBlockedImages(blocked); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
 	c := s.clientForRequest(r)
 	err = updateImageSetWithRetry(r.Context(), c, namespace, name, func(is *mirrorv1alpha1.ImageSet) error {
-		is.Spec.Mirror.BlockedImages = blocked
+		rules := append([]mirrorv1alpha1.BlockedImage(nil), blocked...)
+		// Older console clients only edit literal names.
+		if patch.RegexPatterns == nil {
+			for _, existing := range is.Spec.Mirror.BlockedImages {
+				if existing.MatchMode == "Regex" {
+					rules = append(rules, existing)
+				}
+			}
+		}
+		is.Spec.Mirror.BlockedImages = rules
 		return nil
 	})
 	if err != nil {

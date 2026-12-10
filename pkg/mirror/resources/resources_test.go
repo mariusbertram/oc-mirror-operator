@@ -421,6 +421,24 @@ var _ = Describe("GenerateCatalogSource", func() {
 		Expect(registryPoll["interval"]).To(Equal("10m"))
 	})
 
+	It("applies per-catalog options and rejects invalid settings", func() {
+		configured := catalog
+		minutes := int32(30)
+		configured.Options = &mirrorv1alpha1.CatalogSourceOptions{PollIntervalMinutes: &minutes, SecurityContextConfig: "restricted"}
+		out, err := GenerateCatalogSource("catalog", "marketplace", configured, "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(out)).To(ContainSubstring("interval: 30m"))
+		Expect(string(out)).To(ContainSubstring("securityContextConfig: restricted"))
+		Expect(string(out)).To(ContainSubstring(catalog.TargetImage))
+		minutes = 0
+		_, err = GenerateCatalogSource("catalog", "marketplace", configured, "")
+		Expect(err).To(HaveOccurred())
+		minutes = 10
+		configured.Options.SecurityContextConfig = "invalid"
+		_, err = GenerateCatalogSource("catalog", "marketplace", configured, "")
+		Expect(err).To(HaveOccurred())
+	})
+
 	It("omits secrets field when pullSecretName is empty", func() {
 		out, err := GenerateCatalogSource("my-catalog", "openshift-marketplace", catalog, "")
 		Expect(err).NotTo(HaveOccurred())

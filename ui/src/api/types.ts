@@ -148,6 +148,7 @@ export interface HelmSpec {
 }
 
 export interface BlockedImagesSpec {
+  regexPatterns?: string[];
   blockedImages: string[];
 }
 
@@ -170,6 +171,7 @@ export interface OperatorEntry {
   /** Read-only hint: this catalog has package filters configured via the Catalogs tab. */
   packagesConfigured?: boolean;
   /** Read-only hint: this catalog has cosign signature verification configured (kubectl-only). */
+  catalogSourceConfigured?: boolean;
   signatureVerificationConfigured?: boolean;
 }
 

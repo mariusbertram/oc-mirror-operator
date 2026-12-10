@@ -36,6 +36,7 @@ import (
 
 	mirrorv1alpha1 "github.com/mariusbertram/oc-mirror-operator/api/v1alpha1"
 	ocmetrics "github.com/mariusbertram/oc-mirror-operator/pkg/metrics"
+	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror"
 	mirrorclient "github.com/mariusbertram/oc-mirror-operator/pkg/mirror/client"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/cosign"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/imagestate"
@@ -1421,8 +1422,20 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 	// not clean: Phase G does not advance ObservedGeneration /
 	// LastSuccessfulPollTime for it, so shouldResolve() retries on the very
 	// next tick instead of waiting up to a full pollInterval.
+	invalidRules := make(map[string]bool)
 	for _, is := range imageSets.Items {
 		if !containsString(mt.Spec.ImageSets, is.Name) {
+			continue
+		}
+		// Phase A projected this target's conditions into the working view.
+		if ready := apimeta.FindStatusCondition(is.Status.Conditions, conditionReady); ready != nil &&
+			ready.Reason == reasonInvalidBlockedImages && ready.ObservedGeneration == is.Generation {
+			invalidRules[is.Name] = true
+			continue
+		}
+		if _, err := mirror.CompileBlockedImages(is.Spec.Mirror.BlockedImages); err != nil {
+			invalidRules[is.Name] = true
+			m.reportFailureLocked(ctx, mt, &is, reasonInvalidBlockedImages, err.Error())
 			continue
 		}
 		if value, forceResync := is.Annotations[mirrorv1alpha1.ForceResyncAnnotation]; forceResync {
@@ -1735,6 +1748,9 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 		if !containsString(mt.Spec.ImageSets, is.Name) {
 			continue
 		}
+		if invalidRules[is.Name] {
+			continue
+		}
 		_, unpublished := m.unpublishedResolves[is.Name]
 		if m.statusDirty || unpublished || m.saveFailures[is.Name] != "" {
 			m.publishImageSetStatusLocked(ctx, mt, &is)
@@ -1786,7 +1802,7 @@ func (m *MirrorManager) setUnpublishedResolveLocked(isName string, u unpublished
 // not published yet. Caller must hold m.mu.
 func (m *MirrorManager) publishImageSetStatusLocked(ctx context.Context, mt *mirrorv1alpha1.MirrorTarget, is *mirrorv1alpha1.ImageSet) {
 	if msg := m.saveFailures[is.Name]; msg != "" {
-		m.reportSaveFailureLocked(ctx, mt, is, msg)
+		m.reportFailureLocked(ctx, mt, is, reasonStateSaveFailed, msg)
 		return
 	}
 	u, resolved := m.unpublishedResolves[is.Name]
@@ -2158,6 +2174,7 @@ func (m *MirrorManager) saveGlobalResources(ctx context.Context, mt *mirrorv1alp
 			op = mirrorv1alpha1.Operator{Catalog: catSource}
 		}
 		catalogs[slug] = resources.CatalogInfo{
+			Options:       op.CatalogSource,
 			SourceCatalog: catSource,
 			TargetImage:   resources.CatalogTargetImage(mt.Spec.Registry, op),
 			DisplayName:   slug,
@@ -2334,30 +2351,35 @@ func (m *MirrorManager) updateImageSetStatusLocked(ctx context.Context, mt *mirr
 
 // reasonStateSaveFailed is the Ready reason of a target whose image state
 // could not be saved.
+const reasonInvalidBlockedImages = "InvalidBlockedImages"
+
 const reasonStateSaveFailed = "StateSaveFailed"
 
-// reportSaveFailureLocked sets Ready=False/StateSaveFailed on this target's
+// reportFailureLocked sets Ready=False on this target's
 // status entry of is and leaves everything else — counts, observed
 // generation, poll time, handled triggers — at what was published from saved
 // state. Publishing them now would report progress (or let the ImageSet
 // controller remove a trigger) that a restart would lose. Caller must hold
 // m.mu.
-func (m *MirrorManager) reportSaveFailureLocked(ctx context.Context, mt *mirrorv1alpha1.MirrorTarget, is *mirrorv1alpha1.ImageSet, msg string) {
+func (m *MirrorManager) reportFailureLocked(ctx context.Context, mt *mirrorv1alpha1.MirrorTarget, is *mirrorv1alpha1.ImageSet, reason, msg string) {
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		latestIS := &mirrorv1alpha1.ImageSet{}
 		if err := m.Client.Get(ctx, client.ObjectKeyFromObject(is), latestIS); err != nil {
 			return err
 		}
+		if latestIS.Generation != is.Generation || latestIS.UID != is.UID {
+			return nil
+		}
 		ts := latestIS.Status.EnsureTargetStatus(mt.Name)
 		if ready := apimeta.FindStatusCondition(ts.Conditions, conditionReady); ready != nil &&
-			ready.Status == metav1.ConditionFalse && ready.Reason == reasonStateSaveFailed && ready.Message == msg {
+			ready.Status == metav1.ConditionFalse && ready.Reason == reason && ready.Message == msg && ready.ObservedGeneration == is.Generation {
 			return nil // reported already; no write on every tick
 		}
-		setReadyCondition(&ts.Conditions, metav1.ConditionFalse, reasonStateSaveFailed, msg, latestIS.Generation)
+		setReadyCondition(&ts.Conditions, metav1.ConditionFalse, reason, msg, latestIS.Generation)
 		return m.Client.Status().Update(ctx, latestIS)
 	})
 	if err != nil {
-		oclog.Printf("Failed to report the state save failure on ImageSet %s: %v\n", is.Name, err)
+		oclog.Printf("Failed to report Ready condition on ImageSet %s: %v\n", is.Name, err)
 	}
 }
 

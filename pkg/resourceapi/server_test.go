@@ -1439,8 +1439,9 @@ var _ = Describe("ResourceAPI Server", func() {
 					Mirror: mirrorv1alpha1.Mirror{
 						Operators: []mirrorv1alpha1.Operator{
 							{
-								Catalog: "registry.redhat.io/redhat/redhat-operator-index:v4.21",
-								Full:    false,
+								Catalog:       "registry.redhat.io/redhat/redhat-operator-index:v4.21",
+								Full:          false,
+								CatalogSource: &mirrorv1alpha1.CatalogSourceOptions{SecurityContextConfig: "restricted"},
 								IncludeConfig: mirrorv1alpha1.IncludeConfig{
 									Packages: []mirrorv1alpha1.IncludePackage{{Name: "web-terminal"}},
 								},
@@ -1490,14 +1491,17 @@ var _ = Describe("ResourceAPI Server", func() {
 			operatorsRouter.ServeHTTP(getRR, getReq)
 			var resp struct {
 				Operators []struct {
-					Catalog            string `json:"catalog"`
-					Full               bool   `json:"full"`
-					PackagesConfigured bool   `json:"packagesConfigured"`
+					Catalog                 string `json:"catalog"`
+					Full                    bool   `json:"full"`
+					PackagesConfigured      bool   `json:"packagesConfigured"`
+					CatalogSourceConfigured bool   `json:"catalogSourceConfigured"`
 				} `json:"operators"`
 			}
 			Expect(json.Unmarshal(getRR.Body.Bytes(), &resp)).To(Succeed())
 			Expect(resp.Operators).To(HaveLen(2))
 			Expect(resp.Operators[0].Catalog).To(Equal("registry.redhat.io/redhat/redhat-operator-index:v4.21"))
+			Expect(resp.Operators[0].CatalogSourceConfigured).To(BeTrue())
+			Expect(resp.Operators[1].CatalogSourceConfigured).To(BeFalse())
 			Expect(resp.Operators[0].PackagesConfigured).To(BeTrue(), "existing package filters must survive a PATCH that omits them")
 			Expect(resp.Operators[1].Catalog).To(Equal("registry.redhat.io/redhat/certified-operator-index:v4.21"))
 			Expect(resp.Operators[1].Full).To(BeTrue())

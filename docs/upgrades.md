@@ -133,6 +133,16 @@ and CA. On other clusters the controller serves a self-signed certificate until
 you provision them, and Prometheus reports an unknown authority for the target;
 see [Controller metrics certificates](reference/metrics.md#controller-metrics-certificates).
 
+### Unreleased — release signatures require cosign v3
+
+Release images are now signed with cosign v3. Signatures, SBOM and OpenVEX
+attestations are stored in the Sigstore bundle format as OCI referrers. There
+are no longer `sha256-<digest>.sig` and `.att` tags. To verify a release, use
+cosign v3 or later; cosign v2 reports `no signatures found`. When you mirror
+the operator's own images, `requireSignedImages` and catalog
+`signatureVerification` do not yet recognise referrer-based signatures
+([#362](https://github.com/mariusbertram/oc-mirror-operator/issues/362)).
+
 ### v0.1.14 — one ImageSet, several MirrorTargets
 
 An ImageSet may now be listed by several MirrorTargets, e.g. to mirror the same content
