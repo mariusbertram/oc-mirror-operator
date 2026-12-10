@@ -19,6 +19,7 @@ import (
 	"github.com/regclient/regclient/types/ref"
 
 	mirrorclient "github.com/mariusbertram/oc-mirror-operator/pkg/mirror/client"
+	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/destpath"
 )
 
 // ChartLayerMediaType is the layer media type of a Helm chart archive in an
@@ -37,7 +38,19 @@ const chartRepoPrefix = "charts"
 // mirrored to: <registry>/charts/<repoName>/<chartName>:<chartVersion>, the
 // layout helm push produces.
 func ChartDestination(registry, repoName, chartName, chartVersion string) string {
-	return fmt.Sprintf("%s/%s/%s/%s:%s", registry, chartRepoPrefix, repoName, chartName, chartVersion)
+	dest, _, _ := ChartDestinationWithPolicy(destpath.Policy{Registry: registry}, repoName, chartName, chartVersion)
+	return dest
+}
+
+// ChartDestinationWithPolicy returns the target OCI reference a chart archive
+// is mirrored to under policy, applying MaxNestedPaths when > 0.
+func ChartDestinationWithPolicy(policy destpath.Policy, repoName, chartName, chartVersion string) (destRef, unconstrainedRepo string, err error) {
+	relRepo := fmt.Sprintf("%s/%s/%s", chartRepoPrefix, repoName, chartName)
+	destRepo, unconstrained, err := policy.MapRepo(relRepo)
+	if err != nil {
+		return "", "", err
+	}
+	return fmt.Sprintf("%s:%s", destRepo, chartVersion), unconstrained, nil
 }
 
 // ParseChartDestination splits a reference produced by ChartDestination
@@ -101,6 +114,24 @@ func (p *Pusher) PushChart(ctx context.Context, registry, repoName, chartName, c
 	}
 
 	dest := fmt.Sprintf("%s/%s/%s/%s:%s", registry, chartRepoPrefix, repoName, chartName, chartVersion)
+	return p.PushChartRef(ctx, dest, archive)
+}
+
+// PushChartRef pushes the chart archive data as a Helm OCI artifact directly to
+// dest (which must include a tag/version, e.g.
+// "<registry>/charts/<repo>/<chart>:<version>" or its depth-collapsed form).
+func (p *Pusher) PushChartRef(ctx context.Context, dest string, archive []byte) (string, error) {
+	if p == nil || p.client == nil {
+		return "", fmt.Errorf("push chart %s: no registry client configured", dest)
+	}
+	if strings.TrimSpace(dest) == "" {
+		return "", fmt.Errorf("push chart: destination reference is required")
+	}
+	_, suffix := destpath.SplitRepoAndSuffix(dest)
+	if !strings.HasPrefix(suffix, ":") || len(suffix) <= 1 {
+		return "", fmt.Errorf("invalid chart destination %q: no chart version", dest)
+	}
+
 	destRef, err := ref.New(dest)
 	if err != nil {
 		return "", fmt.Errorf("parse chart destination %s: %w", dest, err)

@@ -198,6 +198,7 @@ spec:
     # caBundle: { configMapName: corporate-ca }
   destination:
     registry: registry.airgap.example.com/mirror   # only used to compute references
+    maxNestedPaths: 2                              # optional: limit repository path depth (0 = unlimited)
     insecure: false
 ```
 

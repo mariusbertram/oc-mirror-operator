@@ -38,7 +38,8 @@ func (m *MirrorManager) setTriggerLocked(isName string, update func(*triggerStat
 func isResolveCacheKey(k string) bool {
 	return strings.HasPrefix(k, mirrorv1alpha1.CatalogDigestAnnotationPrefix) ||
 		strings.HasPrefix(k, mirrorv1alpha1.ReleaseDigestAnnotationPrefix) ||
-		k == mirrorv1alpha1.GraphImageBuiltAnnotation
+		k == mirrorv1alpha1.GraphImageBuiltAnnotation ||
+		k == mirrorv1alpha1.ResolvedMaxNestedPathsAnnotation
 }
 
 // resolveCacheOf returns only the resolve-cache annotations.

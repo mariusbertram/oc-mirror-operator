@@ -569,3 +569,57 @@ func (p plainHTTPRegistry) DeleteManifest(ctx context.Context, image string) err
 	}
 	return p.rc.ManifestDelete(ctx, r)
 }
+
+func TestRunScannerDB_MaxNestedPaths(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var pushedPath string
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/v2/" || r.URL.Path == "/v2":
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/blobs/uploads/"):
+			w.Header().Set("Location", r.URL.Path)
+			w.WriteHeader(http.StatusAccepted)
+		case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/manifests/"):
+			pushedPath = r.URL.Path
+			w.WriteHeader(http.StatusCreated)
+			cancel()
+		case r.Method == http.MethodPut:
+			w.WriteHeader(http.StatusCreated)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer target.Close()
+
+	bundle := scannerZIP(t, "v4.11.0")
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(bundle)
+	}))
+	defer source.Close()
+
+	host := strings.TrimPrefix(target.URL, "http://")
+	rc := runScannerDB(ctx, []string{
+		"--registry", host + "/mirror",
+		"--max-nested-paths", "2",
+		"--version", "4.11.0",
+		"--insecure",
+	}, source.URL+"/")
+	if rc != 0 {
+		t.Fatalf("runScannerDB returned %d, want 0", rc)
+	}
+	wantPath := "/v2/mirror/rhacs-scanner-db/manifests/4.11.0"
+	if pushedPath != wantPath {
+		t.Errorf("pushed manifest path = %q, want %q", pushedPath, wantPath)
+	}
+
+	// Invalid prefix depth >= maxNestedPaths must fail fast with exit code 1.
+	if rc := runScannerDB(context.Background(), []string{
+		"--registry", host + "/org/team",
+		"--max-nested-paths", "2",
+	}, source.URL+"/"); rc == 0 {
+		t.Error("expected non-zero exit code for incompatible registry prefix depth")
+	}
+}

@@ -35,6 +35,7 @@ import (
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/chartmirror"
 	mirrorclient "github.com/mariusbertram/oc-mirror-operator/pkg/mirror/client"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/cosign"
+	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/destpath"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/graph"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/imagestate"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/release"
@@ -205,6 +206,10 @@ func (m *MirrorManager) resolveImageSet(ctx context.Context, is *mirrorv1alpha1.
 }
 
 func (m *MirrorManager) resolveImageSetWithResult(ctx context.Context, is *mirrorv1alpha1.ImageSet, mt *mirrorv1alpha1.MirrorTarget, currentState imagestate.ImageState) (imageSetResolveResult, error) {
+	policy := mirror.PolicyForTarget(mt)
+	if err := mirror.ValidateStaticSpec(policy, &is.Spec); err != nil {
+		return imageSetResolveResult{}, err
+	}
 	matches, err := mirror.CompileBlockedImages(is.Spec.Mirror.BlockedImages)
 	if err != nil {
 		return imageSetResolveResult{hadError: true}, err
@@ -220,11 +225,15 @@ func (m *MirrorManager) resolveImageSetWithResult(ctx context.Context, is *mirro
 		annotations = map[string]string{}
 	}
 	_, recollect := annotations[mirrorv1alpha1.RecollectAnnotation]
-	// After a change of mt.Spec.Registry the cached release/catalog/graph
-	// results still describe the old destinations: collect them afresh, the
-	// same way a recollect does (#297).
-	forceCollect := recollect || hasForeignDestinations(currentState, mt.Spec.Registry)
+	// After a change of mt.Spec.Registry or mt.Spec.MaxNestedPaths the cached
+	// release/catalog/graph results still describe the old destinations:
+	// collect them afresh, the same way a recollect does (#297, #329).
+	depthChanged := maxNestedPathsNeedsCollect(is, mt, currentState)
+	forceCollect := recollect || hasForeignDestinations(currentState, mt.Spec.Registry) || depthChanged
 	newAnnotations := copyMap(annotations)
+	if depthChanged {
+		dropDigestCacheKeys(newAnnotations)
+	}
 
 	newState := make(imagestate.ImageState, len(currentState))
 	// Pre-populate with entries this method does NOT own (legacy / unknown
@@ -239,13 +248,33 @@ func (m *MirrorManager) resolveImageSetWithResult(ctx context.Context, is *mirro
 		}
 	}
 
-	relRes, err := m.resolveReleaseSectionWithResult(ctx, collector, is, mt, currentState, newState, newAnnotations, forceCollect)
+	// planned tracks every resolved destination before map deduplication in
+	// newState so identical collapsed DestRefs from distinct sources are caught
+	// as collisions rather than silently overwriting each other in the map.
+	var planned []destpath.Entry
+	recordImages := func(origin imagestate.ImageOrigin, imgs []mirror.TargetImage) {
+		if policy.MaxNestedPaths <= 0 {
+			return
+		}
+		for _, img := range imgs {
+			destRepo, _ := destpath.SplitRepoAndSuffix(img.Destination)
+			planned = append(planned, destpath.Entry{
+				Kind:              string(origin),
+				Source:            img.Source,
+				UnconstrainedRepo: img.UnconstrainedRepo,
+				DestRepo:          destRepo,
+				DestRef:           img.Destination,
+			})
+		}
+	}
+
+	relRes, err := m.resolveReleaseSectionWithResult(ctx, collector, is, mt, currentState, newState, newAnnotations, forceCollect, recordImages)
 	if err != nil {
 		return imageSetResolveResult{}, fmt.Errorf("resolve releases: %w", err)
 	}
 	hadError := relRes.hadError
 
-	_, operatorHadError, err := m.resolveOperatorSection(ctx, collector, resolver, is, mt, currentState, newState, newAnnotations, forceCollect)
+	_, operatorHadError, err := m.resolveOperatorSectionWithRecorder(ctx, collector, resolver, is, mt, currentState, newState, newAnnotations, forceCollect, recordImages)
 	if err != nil {
 		return imageSetResolveResult{}, fmt.Errorf("resolve operators: %w", err)
 	}
@@ -256,6 +285,7 @@ func (m *MirrorManager) resolveImageSetWithResult(ctx context.Context, is *mirro
 	if err != nil {
 		return imageSetResolveResult{}, fmt.Errorf("collect additional images: %w", err)
 	}
+	recordImages(imagestate.OriginAdditional, additional)
 	mergeIntoStateWithSig(newState, additional, imagestate.OriginAdditional, "", "additional", currentState)
 
 	// Helm charts are re-resolved on every call (no separate digest cache,
@@ -265,15 +295,11 @@ func (m *MirrorManager) resolveImageSetWithResult(ctx context.Context, is *mirro
 	// The chart archives themselves are also mirrored into the target registry
 	// as OCI artifacts by the worker pods, through imagestate entries with
 	// origin helm-chart (see resolveHelmCharts).
-	helmHadError := m.resolveHelmCharts(ctx, collector, is, mt, currentState, newState)
+	helmHadError, err := m.resolveHelmChartsWithRecorder(ctx, collector, is, mt, currentState, newState, recordImages)
+	if err != nil {
+		return imageSetResolveResult{hadError: hadError}, fmt.Errorf("resolve helm charts: %w", err)
+	}
 	hadError = hadError || helmHadError
-
-	// Graph image build failures do not set hadError: they are retried
-	// independently with exponential backoff (see shouldRetryGraph /
-	// resolveGraphImage) so a broken graph build does not trigger full
-	// release/catalog re-resolution on every manager tick, while GraphReady=False
-	// still keeps MirrorComplete=False until the graph image is published.
-	m.resolveGraphImage(ctx, is, mt, newAnnotations, forceCollect)
 
 	// Remove any entry matching spec.mirror.blockedImages, regardless of which
 	// origin produced it (including entries carried over from a previous
@@ -282,6 +308,38 @@ func (m *MirrorManager) resolveImageSetWithResult(ctx context.Context, is *mirro
 	// existing orphan-cleanup path the same way a removed/narrowed ImageSet
 	// entry would be.
 	filterBlockedImages(newState, matches)
+
+	// Validate depth limits, overrides, and collisions across all resolved
+	// entries (including pre-deduplication planned entries and built artifacts)
+	// before pushing the graph image or returning state to be copied.
+	if policy.MaxNestedPaths > 0 {
+		v := destpath.NewValidator(policy)
+		for _, e := range planned {
+			if matches != nil && matches(e.Source) {
+				continue
+			}
+			if err := v.Add(e); err != nil {
+				return imageSetResolveResult{hadError: hadError}, err
+			}
+		}
+		if err := addImageSetStateToValidator(v, policy, is, newState); err != nil {
+			return imageSetResolveResult{hadError: hadError}, err
+		}
+		if err := addTargetExtraArtifactsToValidator(v, policy, mt); err != nil {
+			return imageSetResolveResult{hadError: hadError}, err
+		}
+	}
+
+	// Graph image build failures do not set hadError: they are retried
+	// independently with exponential backoff (see shouldRetryGraph /
+	// resolveGraphImage) so a broken graph build does not trigger full
+	// release/catalog re-resolution on every manager tick, while GraphReady=False
+	// still keeps MirrorComplete=False until the graph image is published.
+	m.resolveGraphImage(ctx, is, mt, newAnnotations, forceCollect)
+
+	// A resolve with errors leaves a depth change pending, so shouldResolve
+	// retries the failed sections on the next tick.
+	setMaxNestedPathsMarker(newAnnotations, mt.Spec.MaxNestedPaths, hadError)
 
 	// Drop any annotation whose sig is no longer in spec.
 	pruneObsoleteCacheAnnotations(newAnnotations, is)
@@ -365,12 +423,29 @@ func (m *MirrorManager) resolveHelmCharts(
 	currentState imagestate.ImageState,
 	newState imagestate.ImageState,
 ) (hadError bool) {
+	hadError, _ = m.resolveHelmChartsWithRecorder(ctx, collector, is, mt, currentState, newState, nil)
+	return hadError
+}
+
+func (m *MirrorManager) resolveHelmChartsWithRecorder(
+	ctx context.Context,
+	collector *mirror.Collector,
+	is *mirrorv1alpha1.ImageSet,
+	mt *mirrorv1alpha1.MirrorTarget,
+	currentState imagestate.ImageState,
+	newState imagestate.ImageState,
+	record func(imagestate.ImageOrigin, []mirror.TargetImage),
+) (hadError bool, err error) {
 	for _, repo := range is.Spec.Mirror.Helm.Repositories {
 		for _, chart := range repo.Charts {
-			hadError = m.resolveHelmChart(ctx, collector, mt, currentState, newState, repo, chart) || hadError
+			chartHadError, chartErr := m.resolveHelmChart(ctx, collector, mt, currentState, newState, repo, chart, record)
+			if chartErr != nil {
+				return true, chartErr
+			}
+			hadError = chartHadError || hadError
 		}
 	}
-	return hadError
+	return hadError, nil
 }
 
 // resolveHelmChart resolves a single chart entry: it downloads the chart
@@ -395,7 +470,8 @@ func (m *MirrorManager) resolveHelmChart(
 	newState imagestate.ImageState,
 	repo mirrorv1alpha1.Repository,
 	chart mirrorv1alpha1.Chart,
-) (hadError bool) {
+	record func(imagestate.ImageOrigin, []mirror.TargetImage),
+) (hadError bool, err error) {
 	// Carry this chart's previous entries over unchanged. Both the
 	// extracted-image entries (origin helm) and the chart artifact entry
 	// (origin helm-chart) are scoped by their OriginRef label
@@ -405,19 +481,27 @@ func (m *MirrorManager) resolveHelmChart(
 	// resolve failure must not alter any mirrored-state bookkeeping.
 	carryOver := func() {
 		originRef := fmt.Sprintf("helm %s/%s", repo.Name, chart.Name)
-		carryOverHelmEntries(currentState, newState, imagestate.OriginHelm, originRef)
-		carryOverHelmEntries(currentState, newState, imagestate.OriginHelmChart, originRef)
+		carryOverHelmEntriesWithLimit(currentState, newState, imagestate.OriginHelm, originRef, mt.Spec.MaxNestedPaths)
+		carryOverHelmEntriesWithLimit(currentState, newState, imagestate.OriginHelmChart, originRef, mt.Spec.MaxNestedPaths)
 	}
 
+	policy := mirror.PolicyForTarget(mt)
 	res, err := collector.EnumerateHelmChart(ctx, repo.URL, chart)
 	if err != nil {
 		oclog.Printf("Warning: failed to resolve helm chart %s/%s: %v\n", repo.Name, chart.Name, err)
 		carryOver()
-		return true
+		return true, nil
 	}
 	for _, img := range res.Images {
-		dest := fmt.Sprintf("%s/%s", mt.Spec.Registry, img)
-		mergeIntoStateWithSig(newState, []mirror.TargetImage{{Source: img, Destination: dest}}, imagestate.OriginHelm, "", fmt.Sprintf("helm %s/%s", repo.Name, chart.Name), currentState)
+		dest, unconstrained, mapErr := mirror.HelmImageDestination(policy, img)
+		if mapErr != nil {
+			return true, mapErr
+		}
+		ti := []mirror.TargetImage{{Source: img, Destination: dest, UnconstrainedRepo: unconstrained}}
+		if record != nil {
+			record(imagestate.OriginHelm, ti)
+		}
+		mergeIntoStateWithSig(newState, ti, imagestate.OriginHelm, "", fmt.Sprintf("helm %s/%s", repo.Name, chart.Name), currentState)
 	}
 
 	// Queue the chart archive itself for mirroring by a worker pod.
@@ -427,10 +511,17 @@ func (m *MirrorManager) resolveHelmChart(
 	// the archive digest, and mergeIntoStateWithSig re-queues a Mirrored
 	// entry whose EntrySig changed (re-published upstream content).
 	source := mirror.HelmChartSource(repo.URL, chart.Name, res.Version)
-	dest := chartmirror.ChartDestination(mt.Spec.Registry, repo.Name, chart.Name, res.Version)
+	dest, unconstrained, mapErr := chartmirror.ChartDestinationWithPolicy(policy, repo.Name, chart.Name, res.Version)
+	if mapErr != nil {
+		return true, mapErr
+	}
 	sig := mirror.HelmChartSignature(repo.Name, chart.Name, res.Version, digest.FromBytes(res.Archive).String())
-	mergeIntoStateWithSig(newState, []mirror.TargetImage{{Source: source, Destination: dest}}, imagestate.OriginHelmChart, sig, fmt.Sprintf("helm %s/%s:%s", repo.Name, chart.Name, res.Version), currentState)
-	return false
+	chartTI := []mirror.TargetImage{{Source: source, Destination: dest, UnconstrainedRepo: unconstrained}}
+	if record != nil {
+		record(imagestate.OriginHelmChart, chartTI)
+	}
+	mergeIntoStateWithSig(newState, chartTI, imagestate.OriginHelmChart, sig, fmt.Sprintf("helm %s/%s:%s", repo.Name, chart.Name, res.Version), currentState)
+	return false, nil
 }
 
 // resolveGraphImage builds and pushes the Cincinnati graph-data image (see
@@ -466,7 +557,7 @@ func (m *MirrorManager) resolveGraphImage(ctx context.Context, is *mirrorv1alpha
 	build := m.buildGraphImage
 	if build == nil {
 		build = func(ctx context.Context, mt *mirrorv1alpha1.MirrorTarget) (string, error) {
-			return graph.New(m.registryClientFor(mt)).BuildAndPush(ctx, mt.Spec.Registry)
+			return graph.New(m.registryClientFor(mt)).BuildAndPushWithPolicy(ctx, mirror.PolicyForTarget(mt))
 		}
 	}
 	digest, err := build(ctx, mt)
@@ -477,7 +568,8 @@ func (m *MirrorManager) resolveGraphImage(ctx context.Context, is *mirrorv1alpha
 		return false
 	}
 	m.clearGraphFailure(is.Name)
-	oclog.Printf("Graph-data image pushed: %s (digest %s)\n", graph.TargetImage(mt.Spec.Registry), digest)
+	graphTarget, _, _ := graph.TargetImageWithPolicy(mirror.PolicyForTarget(mt))
+	oclog.Printf("Graph-data image pushed: %s (digest %s)\n", graphTarget, digest)
 
 	newAnnotations[mirrorv1alpha1.GraphImageBuiltAnnotation] = now.UTC().Format(time.RFC3339)
 	return true
@@ -499,7 +591,7 @@ func (m *MirrorManager) resolveReleaseSection(
 	annotations map[string]string,
 	recollect bool,
 ) (annoChanged bool, hadError bool, err error) {
-	res, err := m.resolveReleaseSectionWithResult(ctx, collector, is, mt, currentState, newState, annotations, recollect)
+	res, err := m.resolveReleaseSectionWithResult(ctx, collector, is, mt, currentState, newState, annotations, recollect, nil)
 	return res.annoChanged, res.hadError, err
 }
 
@@ -513,6 +605,7 @@ func (m *MirrorManager) resolveReleaseSectionWithResult(
 	newState imagestate.ImageState,
 	annotations map[string]string,
 	recollect bool,
+	record func(imagestate.ImageOrigin, []mirror.TargetImage),
 ) (res releaseResolveResult, err error) {
 	arch := is.Spec.Mirror.Platform.Architectures
 	if len(arch) == 0 {
@@ -553,7 +646,7 @@ func (m *MirrorManager) resolveReleaseSectionWithResult(
 		}
 		if probeErr != nil {
 			oclog.Printf("Warning: probe release channel %s: %v\n", ch.Name, probeErr)
-			carryOverByOriginAndSig(currentState, newState, imagestate.OriginRelease, sig, originRef)
+			carryOverByOriginAndSigWithLimit(currentState, newState, imagestate.OriginRelease, sig, originRef, mt.Spec.MaxNestedPaths)
 			res.hadError = true
 			if isOCP {
 				anyOCPChannelFailed = true
@@ -562,7 +655,7 @@ func (m *MirrorManager) resolveReleaseSectionWithResult(
 		}
 		if rejected || len(verifiedNodes) == 0 {
 			oclog.Printf("Warning: no release nodes for channel %s passed signature verification; skipping\n", ch.Name)
-			carryOverByOriginAndSig(currentState, newState, imagestate.OriginRelease, sig, originRef)
+			carryOverByOriginAndSigWithLimit(currentState, newState, imagestate.OriginRelease, sig, originRef, mt.Spec.MaxNestedPaths)
 			// Only treat this as a transient failure worth retrying sooner
 			// than the next poll when nodes were actually found and rejected
 			// by verification — no nodes at all (no versions in the
@@ -585,16 +678,22 @@ func (m *MirrorManager) resolveReleaseSectionWithResult(
 
 		freshSig := release.ResolvedSignature(release.NodeImages(verifiedNodes))
 		if !recollect && cached != "" && cached == freshSig {
-			carryOverByOriginAndSig(currentState, newState, imagestate.OriginRelease, sig, originRef)
+			carryOverByOriginAndSigWithLimit(currentState, newState, imagestate.OriginRelease, sig, originRef, mt.Spec.MaxNestedPaths)
 			continue
 		}
 
 		images, collectErr := collector.CollectReleasesForChannel(ctx, &is.Spec, mt, ch, nodesByArch)
 		if collectErr != nil {
+			if destpath.IsPolicyError(collectErr) {
+				return res, collectErr
+			}
 			oclog.Printf("Warning: collect release channel %s: %v\n", ch.Name, collectErr)
-			carryOverByOriginAndSig(currentState, newState, imagestate.OriginRelease, sig, originRef)
+			carryOverByOriginAndSigWithLimit(currentState, newState, imagestate.OriginRelease, sig, originRef, mt.Spec.MaxNestedPaths)
 			res.hadError = true
 			continue
+		}
+		if record != nil {
+			record(imagestate.OriginRelease, images)
 		}
 		mergeIntoStateWithSig(newState, images, imagestate.OriginRelease, sig, originRef, currentState)
 
@@ -610,7 +709,9 @@ func (m *MirrorManager) resolveReleaseSectionWithResult(
 	}
 
 	if len(is.Spec.Mirror.Platform.Channels) > 1 {
-		m.resolveCrossMajorBridge(ctx, collector, is, mt, arch, resolutionsByArch, channelByName, anyOCPChannelFailed, currentState, newState, annotations, recollect, &res)
+		if err := m.resolveCrossMajorBridge(ctx, collector, is, mt, arch, resolutionsByArch, channelByName, anyOCPChannelFailed, currentState, newState, annotations, recollect, record, &res); err != nil {
+			return res, err
+		}
 	}
 
 	return res, nil
@@ -635,8 +736,9 @@ func (m *MirrorManager) resolveCrossMajorBridge(
 	newState imagestate.ImageState,
 	annotations map[string]string,
 	recollect bool,
+	record func(imagestate.ImageOrigin, []mirror.TargetImage),
 	res *releaseResolveResult,
-) {
+) error {
 	bridgeSig := mirrorv1alpha1.ReleaseBridgeSignature(is.Spec.Mirror.Platform.Channels, arch, is.Spec.Mirror.Platform.KubeVirtContainer)
 	bridgeAnnoKey := mirrorv1alpha1.ReleaseDigestAnnotationKey(bridgeSig)
 	bridgeOriginRef := fmt.Sprintf("cross-major bridge [%s]", strings.Join(arch, ","))
@@ -645,9 +747,9 @@ func (m *MirrorManager) resolveCrossMajorBridge(
 		// Preserve previously mirrored bridge images across a transient probe or
 		// signature error on one of the participating channels, and signal the
 		// caller to keep the previous UpgradePathReady state intact.
-		carryOverByOriginAndSig(currentState, newState, imagestate.OriginRelease, bridgeSig, bridgeOriginRef)
+		carryOverByOriginAndSigWithLimit(currentState, newState, imagestate.OriginRelease, bridgeSig, bridgeOriginRef, mt.Spec.MaxNestedPaths)
 		res.upgradePathSkipped = true
-		return
+		return nil
 	}
 
 	bridgeNodesByArch := make(map[string][]release.Node, len(arch))
@@ -694,24 +796,36 @@ func (m *MirrorManager) resolveCrossMajorBridge(
 			delete(annotations, bridgeAnnoKey)
 			res.annoChanged = true
 		}
-		return
+		return nil
 	}
 
 	if bridgeRejected {
-		carryOverByOriginAndSig(currentState, newState, imagestate.OriginRelease, bridgeSig, bridgeOriginRef)
+		carryOverByOriginAndSigWithLimit(currentState, newState, imagestate.OriginRelease, bridgeSig, bridgeOriginRef, mt.Spec.MaxNestedPaths)
 		res.hadError = true
-		return
+		return nil
 	}
 
 	freshBridgeSig := release.ResolvedBridgeSignature(bridgeNodesByArch, bridgeWarnings)
 	cachedBridge := annotations[bridgeAnnoKey]
 	if !recollect && cachedBridge != "" && cachedBridge == freshBridgeSig {
-		carryOverByOriginAndSig(currentState, newState, imagestate.OriginRelease, bridgeSig, bridgeOriginRef)
-		return
+		carryOverByOriginAndSigWithLimit(currentState, newState, imagestate.OriginRelease, bridgeSig, bridgeOriginRef, mt.Spec.MaxNestedPaths)
+		return nil
 	}
 
 	if len(allVerifiedBridgeNodes) > 0 {
-		bridgeImages := collector.CollectReleasesForNodes(ctx, &is.Spec, mt, bridgeNodesByArch)
+		bridgeImages, bridgeErr := collector.CollectReleasesForNodes(ctx, &is.Spec, mt, bridgeNodesByArch)
+		if bridgeErr != nil {
+			if destpath.IsPolicyError(bridgeErr) {
+				return bridgeErr
+			}
+			oclog.Printf("Warning: collect cross-major bridge releases: %v\n", bridgeErr)
+			carryOverByOriginAndSigWithLimit(currentState, newState, imagestate.OriginRelease, bridgeSig, bridgeOriginRef, mt.Spec.MaxNestedPaths)
+			res.hadError = true
+			return nil
+		}
+		if record != nil {
+			record(imagestate.OriginRelease, bridgeImages)
+		}
 		mergeIntoStateWithSig(newState, bridgeImages, imagestate.OriginRelease, bridgeSig, bridgeOriginRef, currentState)
 		m.downloadSignaturesForNodes(ctx, allVerifiedBridgeNodes)
 	}
@@ -720,6 +834,7 @@ func (m *MirrorManager) resolveCrossMajorBridge(
 		annotations[bridgeAnnoKey] = freshBridgeSig
 		res.annoChanged = true
 	}
+	return nil
 }
 
 // signatureConfigMapName returns the name of the ConfigMap that stores release
@@ -851,7 +966,23 @@ func extractDigest(imageRef string) string {
 // failed to probe/resolve (as opposed to a legitimate cache hit) and had to
 // fall back to carrying over its previous state — see resolveImageSet's doc
 // comment for why the caller needs this.
-func (m *MirrorManager) resolveOperatorSection( //nolint:unparam
+//
+//nolint:unparam
+func (m *MirrorManager) resolveOperatorSection(
+	ctx context.Context,
+	collector *mirror.Collector,
+	resolver *catalog.CatalogResolver,
+	is *mirrorv1alpha1.ImageSet,
+	mt *mirrorv1alpha1.MirrorTarget,
+	currentState imagestate.ImageState,
+	newState imagestate.ImageState,
+	annotations map[string]string,
+	recollect bool,
+) (annoChanged bool, hadError bool, err error) {
+	return m.resolveOperatorSectionWithRecorder(ctx, collector, resolver, is, mt, currentState, newState, annotations, recollect, nil)
+}
+
+func (m *MirrorManager) resolveOperatorSectionWithRecorder( //nolint:unparam
 	ctx context.Context,
 	_ *mirror.Collector,
 	resolver *catalog.CatalogResolver,
@@ -861,7 +992,9 @@ func (m *MirrorManager) resolveOperatorSection( //nolint:unparam
 	newState imagestate.ImageState,
 	annotations map[string]string,
 	recollect bool,
+	record func(imagestate.ImageOrigin, []mirror.TargetImage),
 ) (annoChanged bool, hadError bool, err error) { //nolint:unparam
+	policy := mirror.PolicyForTarget(mt)
 	for _, op := range is.Spec.Mirror.Operators {
 		sig := mirrorv1alpha1.OperatorEntrySignature(op)
 		annoKey := mirrorv1alpha1.CatalogDigestAnnotationKey(sig)
@@ -880,7 +1013,7 @@ func (m *MirrorManager) resolveOperatorSection( //nolint:unparam
 		freshDigest, err := resolver.GetCatalogDigest(ctx, op.Catalog)
 		if err != nil {
 			oclog.Printf("Warning: probe catalog %s: %v\n", op.Catalog, err)
-			carryOverByOriginAndSig(currentState, newState, imagestate.OriginOperator, sig, originRef)
+			carryOverByOriginAndSigWithLimit(currentState, newState, imagestate.OriginOperator, sig, originRef, mt.Spec.MaxNestedPaths)
 			hadError = true
 			continue
 		}
@@ -888,7 +1021,7 @@ func (m *MirrorManager) resolveOperatorSection( //nolint:unparam
 		if op.SignatureVerification != nil {
 			if err := m.verifyOperatorCatalogSignature(ctx, mt, op, freshDigest); err != nil {
 				oclog.Printf("Warning: signature verification failed for catalog %s: %v; skipping until signed\n", op.Catalog, err)
-				carryOverByOriginAndSig(currentState, newState, imagestate.OriginOperator, sig, originRef)
+				carryOverByOriginAndSigWithLimit(currentState, newState, imagestate.OriginOperator, sig, originRef, mt.Spec.MaxNestedPaths)
 				hadError = true
 				continue
 			}
@@ -907,7 +1040,10 @@ func (m *MirrorManager) resolveOperatorSection( //nolint:unparam
 		}
 
 		catSlug := resources.CatalogSlug(op.Catalog)
-		targetImage := resources.CatalogTargetImage(mt.Spec.Registry, op)
+		targetImage, _, targetErr := resources.CatalogTargetImageWithPolicy(policy, op)
+		if targetErr != nil {
+			return annoChanged, true, targetErr
+		}
 		catInfo := resources.CatalogInfo{
 			SourceCatalog: op.Catalog,
 			TargetImage:   targetImage,
@@ -916,7 +1052,7 @@ func (m *MirrorManager) resolveOperatorSection( //nolint:unparam
 
 		cacheToken := mirrorv1alpha1.OperatorCacheValue(freshDigest)
 		if !recollect && mirrorv1alpha1.OperatorCacheHit(cached, freshDigest) {
-			carryOverByOriginAndSig(currentState, newState, imagestate.OriginOperator, sig, originRef)
+			carryOverByOriginAndSigWithLimit(currentState, newState, imagestate.OriginOperator, sig, originRef, mt.Spec.MaxNestedPaths)
 			// Ensure upstream packages CM exists even on a cache hit. This handles
 			// the first run after the feature was added (existing clusters).
 			if err := m.ensureUpstreamCatalogPackages(ctx, resolver, catSlug, catInfo, pinnedCatalog); err != nil {
@@ -928,19 +1064,27 @@ func (m *MirrorManager) resolveOperatorSection( //nolint:unparam
 		images, filtered, upstream, err := resolver.ResolveCatalogFull(ctx, pinnedCatalog, op.Packages)
 		if err != nil {
 			oclog.Printf("Warning: collect catalog %s: %v\n", op.Catalog, err)
-			carryOverByOriginAndSig(currentState, newState, imagestate.OriginOperator, sig, originRef)
+			carryOverByOriginAndSigWithLimit(currentState, newState, imagestate.OriginOperator, sig, originRef, mt.Spec.MaxNestedPaths)
 			hadError = true
 			continue
 		}
 
 		targetImages := make([]mirror.TargetImage, 0, len(images))
 		for img, info := range images {
+			dest, unconstrained, mapErr := mirror.ComponentDestinationWithPolicy(policy, img)
+			if mapErr != nil {
+				return annoChanged, true, mapErr
+			}
 			targetImages = append(targetImages, mirror.TargetImage{
-				Source:        img,
-				BundleRef:     info.Label,
-				IsBundleImage: info.IsBundleImage,
-				Destination:   mirror.ComponentDestination(mt.Spec.Registry, img),
+				Source:            img,
+				BundleRef:         info.Label,
+				IsBundleImage:     info.IsBundleImage,
+				Destination:       dest,
+				UnconstrainedRepo: unconstrained,
 			})
+		}
+		if record != nil {
+			record(imagestate.OriginOperator, targetImages)
 		}
 		mergeIntoStateWithSig(newState, targetImages, imagestate.OriginOperator, sig, originRef, currentState)
 		for _, ti := range targetImages {
@@ -1051,12 +1195,15 @@ func mergeIntoStateWithSig(dst imagestate.ImageState, images []mirror.TargetImag
 // not dropped. Used when a chart fails to resolve, so a transient repository
 // outage neither orphans its already-mirrored entries (the cleanup Job would
 // delete them from the target registry) nor resets their state.
-func carryOverHelmEntries(src, dst imagestate.ImageState, origin imagestate.ImageOrigin, originRef string) {
+func carryOverHelmEntriesWithLimit(src, dst imagestate.ImageState, origin imagestate.ImageOrigin, originRef string, maxNestedPaths int) {
 	for dest, entry := range src {
 		if entry == nil || entry.Origin != origin {
 			continue
 		}
 		if entry.OriginRef != "" && !strings.HasPrefix(entry.OriginRef, originRef) {
+			continue
+		}
+		if maxNestedPaths > 0 && destpath.RepoDepth(dest) > maxNestedPaths {
 			continue
 		}
 		if _, exists := dst[dest]; exists {
@@ -1082,11 +1229,18 @@ func carryOverHelmEntries(src, dst imagestate.ImageState, origin imagestate.Imag
 // dropped on first migration. They will be re-tagged with a real sig the
 // next time their owning spec entry is re-resolved.
 func carryOverByOriginAndSig(src, dst imagestate.ImageState, origin imagestate.ImageOrigin, sig, originRef string) {
+	carryOverByOriginAndSigWithLimit(src, dst, origin, sig, originRef, 0)
+}
+
+func carryOverByOriginAndSigWithLimit(src, dst imagestate.ImageState, origin imagestate.ImageOrigin, sig, originRef string, maxNestedPaths int) {
 	for dest, entry := range src {
 		if entry == nil || entry.Origin != origin {
 			continue
 		}
 		if entry.EntrySig != "" && entry.EntrySig != sig {
+			continue
+		}
+		if maxNestedPaths > 0 && destpath.RepoDepth(dest) > maxNestedPaths {
 			continue
 		}
 		if _, exists := dst[dest]; exists {
@@ -1305,6 +1459,9 @@ func shouldResolve(is *mirrorv1alpha1.ImageSet, mt *mirrorv1alpha1.MirrorTarget,
 		return true
 	}
 	if hasForeignDestinations(currentState, mt.Spec.Registry) {
+		return true
+	}
+	if maxNestedPathsChanged(is, mt, currentState) {
 		return true
 	}
 	if is.Annotations != nil {
