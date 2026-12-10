@@ -194,6 +194,79 @@ export interface ImageSetSettings {
   requireSignedImages: boolean;
 }
 
+export interface ExposeGatewayRef {
+  name: string;
+  namespace?: string;
+}
+
+export interface ExposeConfigWire {
+  type?: string;
+  host?: string;
+  ingressClassName?: string;
+  gatewayRef?: ExposeGatewayRef;
+}
+
+export interface ProxyConfigWire {
+  httpProxy?: string;
+  httpsProxy?: string;
+  noProxy?: string;
+  httpProxyHasCredentials?: boolean;
+  httpsProxyHasCredentials?: boolean;
+}
+
+export interface CABundleWire {
+  configMapName: string;
+  key?: string;
+}
+
+export interface ResourceQuantitiesWire {
+  cpu?: string;
+  memory?: string;
+}
+
+export interface ResourceRequirementsWire {
+  requests?: ResourceQuantitiesWire;
+  limits?: ResourceQuantitiesWire;
+  hasExtraFields?: boolean;
+}
+
+export interface TolerationWire {
+  key?: string;
+  operator?: string;
+  value?: string;
+  effect?: string;
+  tolerationSeconds?: number;
+}
+
+export interface PodConfigWire {
+  resources?: ResourceRequirementsWire | null;
+  nodeSelector?: Record<string, string> | null;
+  tolerations?: TolerationWire[] | null;
+}
+
+export interface WorkerStorageWire {
+  /** Omitted/undefined = node-local emptyDir; "" = ephemeral PVC with cluster default StorageClass; non-empty = named StorageClass. */
+  storageClassName?: string | null;
+  size?: string;
+}
+
+export interface MirrorTargetDefaultsWire {
+  defaultConcurrency: number;
+  defaultBatchSize: number;
+  defaultPollInterval: string;
+  defaultCheckExistInterval: string;
+  defaultMaxRetries: number;
+  defaultWorkerStorageSize: string;
+  defaultWorkerStorageMode: string;
+  defaultCABundleKey: string;
+  effectiveExposeType: string;
+  routeAvailable: boolean;
+  ingressAvailable: boolean;
+  gatewayAPISupported: boolean;
+  gatewayAPIReason: string;
+  noProxyClusterDefaults: string;
+}
+
 export interface MirrorTargetSpecWire {
   acsScannerDB?: { version?: string; versions?: string[] } | null;
   registry: string;
@@ -205,6 +278,56 @@ export interface MirrorTargetSpecWire {
   pollInterval?: string;
   /** Go duration string, e.g. "6h0m0s". Empty means "use the controller default". */
   checkExistInterval?: string;
+  maxRetries?: number;
+  expose?: ExposeConfigWire | null;
+  proxy?: ProxyConfigWire | null;
+  caBundle?: CABundleWire | null;
+  manager?: PodConfigWire | null;
+  worker?: PodConfigWire | null;
+  workerStorage?: WorkerStorageWire | null;
+  defaults?: MirrorTargetDefaultsWire;
+}
+
+export type MirrorTargetSpecPatch = {
+  acsScannerDB?: { version?: string; versions?: string[] } | null;
+  registry?: string;
+  insecure?: boolean;
+  authSecret?: string | null;
+  concurrency?: number | null;
+  batchSize?: number | null;
+  pollInterval?: string | null;
+  checkExistInterval?: string | null;
+  maxRetries?: number | null;
+  expose?: ExposeConfigWire | null;
+  proxy?: Omit<ProxyConfigWire, 'httpProxyHasCredentials' | 'httpsProxyHasCredentials'> | null;
+  caBundle?: CABundleWire | null;
+  manager?: PodConfigWire | null;
+  worker?: PodConfigWire | null;
+  workerStorage?: WorkerStorageWire | null;
+};
+
+export type CleanupPolicy = 'Retain' | 'Delete';
+
+export interface TargetCleanupJob {
+  name: string;
+  entry: string;
+  state: 'pending' | 'running' | 'succeeded' | 'failed';
+  active: number;
+  succeeded: number;
+  failed: number;
+  startTime?: string;
+  completionTime?: string;
+  consoleUrl: string;
+}
+
+export interface TargetCleanupResponse {
+  policy: CleanupPolicy;
+  rawAnnotation?: string;
+  pendingCleanup: string[];
+  knownImageSets: string[];
+  cleanupCondition?: ConditionSummary;
+  jobs: TargetCleanupJob[];
+  jobsAuthorized: boolean;
 }
 
 /** A single OCP/OKD release channel returned by GET /api/v1/releases/channels.

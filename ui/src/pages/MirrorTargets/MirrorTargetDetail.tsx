@@ -40,6 +40,9 @@ import type { TargetDetail, MirrorTargetSpecWire } from '../../api/types';
 import { StatusPill, computeStatus } from '../../components/StatusPill';
 import { ProgressBar } from '../../components/ProgressBar';
 import { ResourcesView } from '../../components/ResourcesView';
+import { TargetNetworkingSection } from './TargetNetworkingSection';
+import { TargetSchedulingSection } from './TargetSchedulingSection';
+import { TargetCleanupSection } from './TargetCleanupSection';
 import '../../components/plugin-styles.css';
 import { PageSection } from '../../components/ThemePageSection';
 
@@ -203,7 +206,7 @@ export const MirrorTargetDetail: React.FC = () => {
           <CatalogsTab target={target} />
         )}
         {activeTab === 'settings' && (
-          <SettingsTab target={target} />
+          <SettingsTab target={target} onReloadTarget={load} />
         )}
         {activeTab === 'conditions' && (
           <ConditionsTab target={target} />
@@ -509,7 +512,8 @@ const ConditionsTab: React.FC<{ target: TargetDetail }> = ({ target }) => {
 
 const emptyMirrorTargetSpec: MirrorTargetSpecWire = { registry: '', insecure: false };
 
-const SettingsTab: React.FC<{ target: TargetDetail }> = ({ target }) => {
+const SettingsTab: React.FC<{ target: TargetDetail; onReloadTarget: () => void }> = ({ target, onReloadTarget }) => {
+  const [persistedSpec, setPersistedSpec] = useState<MirrorTargetSpecWire>(emptyMirrorTargetSpec);
   const [spec, setSpec] = useState<MirrorTargetSpecWire>(emptyMirrorTargetSpec);
   const [scannerMode, setScannerMode] = useState('disabled');
   const [scannerVersion, setScannerVersion] = useState('');
@@ -518,26 +522,33 @@ const SettingsTab: React.FC<{ target: TargetDetail }> = ({ target }) => {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
 
-  useEffect(() => {
-    let active = true;
+  const applySpecToForm = useCallback((value: MirrorTargetSpecWire) => {
+    setPersistedSpec(value);
+    setSpec(value);
+    const db = value.acsScannerDB;
+    setScannerMode(!db ? 'disabled' : db.version || db.versions?.length ? 'v4' : 'legacy');
+    setScannerVersion(db?.version ?? '');
+    setScannerVersions((db?.versions ?? []).join('\n'));
+  }, []);
+
+  const loadSpec = useCallback(() => {
     setLoading(true);
-    setLoaded(false);
     setError(null);
     getMirrorTargetSpec(target.namespace, target.name)
       .then((value) => {
-        if (!active) return;
-        setSpec(value);
-        const db = value.acsScannerDB;
-        setScannerMode(!db ? 'disabled' : db.version || db.versions?.length ? 'v4' : 'legacy');
-        setScannerVersion(db?.version ?? '');
-        setScannerVersions((db?.versions ?? []).join('\n'));
+        applySpecToForm(value);
         setLoaded(true);
       })
-      .catch((e: Error) => { if (active) setError(e.message); })
-      .finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
-  }, [target.namespace, target.name]);
+      .catch((e: Error) => setError(e.message))
+      .finally(() => setLoading(false));
+  }, [target.namespace, target.name, applySpecToForm]);
+
+  useEffect(() => {
+    setLoaded(false);
+    loadSpec();
+  }, [loadSpec]);
 
   const versions = scannerVersions.split('\n').map((v) => v.trim()).filter(Boolean);
   const primary = scannerVersion.trim();
@@ -547,15 +558,34 @@ const SettingsTab: React.FC<{ target: TargetDetail }> = ({ target }) => {
       !/^[0-9]+\.[0-9]+(\.[0-9]+)?(-[A-Za-z0-9_.-]+)?$/.test(v)));
   const registryPrefix = spec.registry.trim().replace(/\/+$/, '');
   const previewTags = scannerMode === 'legacy' ? ['latest'] : scannerMode === 'v4' && !invalid ? effective : [];
+
+  const resetCore = () => {
+    applySpecToForm(persistedSpec);
+    setError(null);
+    setSuccess(null);
+  };
+
   const save = async () => {
     setSaving(true);
     setError(null);
+    setSuccess(null);
     try {
       const scanner = scannerMode === 'disabled' ? null : scannerMode === 'legacy' ? {} : {
         ...(primary && { version: primary }), ...(versions.length > 0 && { versions }),
       };
-      await patchMirrorTargetSpec(target.namespace, target.name, { ...spec, acsScannerDB: scanner });
-      setSpec((s) => ({ ...s, acsScannerDB: scanner }));
+      await patchMirrorTargetSpec(target.namespace, target.name, {
+        registry: spec.registry,
+        insecure: spec.insecure,
+        authSecret: spec.authSecret?.trim() ? spec.authSecret.trim() : null,
+        concurrency: spec.concurrency ?? null,
+        batchSize: spec.batchSize ?? null,
+        pollInterval: spec.pollInterval?.trim() ? spec.pollInterval.trim() : null,
+        checkExistInterval: spec.checkExistInterval?.trim() ? spec.checkExistInterval.trim() : null,
+        acsScannerDB: scanner,
+      });
+      setSuccess('Registry and mirroring settings saved.');
+      loadSpec();
+      onReloadTarget();
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -563,176 +593,216 @@ const SettingsTab: React.FC<{ target: TargetDetail }> = ({ target }) => {
     }
   };
 
-  if (loading) return <Spinner size="md" />;
+  if (loading && !loaded) return <Spinner size="md" />;
 
   return (
-    <Card>
-      <CardTitle>Settings</CardTitle>
-      <CardBody>
-        <p>
-          Fields not shown here (expose, proxy, CA bundle, worker storage, pod
-          resources/tolerations) remain editable via <code className="mirror-mono">kubectl</code> only.
-        </p>
-        {error && (
-          <Alert variant="danger" title="Failed to load or save settings" isInline style={{ marginBottom: 16 }}>
-            {error}
-          </Alert>
-        )}
-        <DescriptionList isCompact>
-          <DescriptionListGroup>
-            <DescriptionListTerm>Registry</DescriptionListTerm>
-            <DescriptionListDescription>
-              <TextInput
-                aria-label="Registry"
-                value={spec.registry}
-                onChange={(_e, v) => setSpec((s) => ({ ...s, registry: v }))}
-              />
-            </DescriptionListDescription>
-          </DescriptionListGroup>
-          <DescriptionListGroup>
-            <DescriptionListTerm>Insecure</DescriptionListTerm>
-            <DescriptionListDescription>
-              <Switch
-                aria-label="Insecure"
-                isChecked={spec.insecure}
-                onChange={(_e, checked) => setSpec((s) => ({ ...s, insecure: checked }))}
-                label="Allow non-TLS / self-signed connections to the target registry"
-              />
-            </DescriptionListDescription>
-          </DescriptionListGroup>
-          <DescriptionListGroup>
-            <DescriptionListTerm>Auth secret</DescriptionListTerm>
-            <DescriptionListDescription>
-              <TextInput
-                aria-label="Auth secret"
-                placeholder="(none)"
-                value={spec.authSecret ?? ''}
-                onChange={(_e, v) => setSpec((s) => ({ ...s, authSecret: v }))}
-              />
-            </DescriptionListDescription>
-          </DescriptionListGroup>
-          <DescriptionListGroup>
-            <DescriptionListTerm>Concurrency</DescriptionListTerm>
-            <DescriptionListDescription>
-              <TextInput
-                aria-label="Concurrency"
-                type="number"
-                placeholder="20 (default)"
-                value={spec.concurrency ?? ''}
-                onChange={(_e, v) => setSpec((s) => ({ ...s, concurrency: v === '' ? undefined : Number(v) }))}
-              />
-            </DescriptionListDescription>
-          </DescriptionListGroup>
-          <DescriptionListGroup>
-            <DescriptionListTerm>Batch size</DescriptionListTerm>
-            <DescriptionListDescription>
-              <TextInput
-                aria-label="Batch size"
-                type="number"
-                placeholder="10 (default)"
-                value={spec.batchSize ?? ''}
-                onChange={(_e, v) => setSpec((s) => ({ ...s, batchSize: v === '' ? undefined : Number(v) }))}
-              />
-            </DescriptionListDescription>
-          </DescriptionListGroup>
-          <DescriptionListGroup>
-            <DescriptionListTerm>Poll interval</DescriptionListTerm>
-            <DescriptionListDescription>
-              <TextInput
-                aria-label="Poll interval"
-                placeholder="24h (default); 0 disables polling"
-                value={spec.pollInterval ?? ''}
-                onChange={(_e, v) => setSpec((s) => ({ ...s, pollInterval: v }))}
-              />
-            </DescriptionListDescription>
-          </DescriptionListGroup>
-          <DescriptionListGroup>
-            <DescriptionListTerm>Check-exist interval</DescriptionListTerm>
-            <DescriptionListDescription>
-              <TextInput
-                aria-label="Check-exist interval"
-                placeholder="6h (default)"
-                value={spec.checkExistInterval ?? ''}
-                onChange={(_e, v) => setSpec((s) => ({ ...s, checkExistInterval: v }))}
-              />
-            </DescriptionListDescription>
-          </DescriptionListGroup>
-          <DescriptionListGroup>
-            <DescriptionListTerm>RHACS Scanner database</DescriptionListTerm>
-            <DescriptionListDescription>
-              <FormSelect
-                aria-label="RHACS Scanner database"
-                value={scannerMode}
-                onChange={(_e, v) => setScannerMode(v)}
-              >
-                <FormSelectOption value="disabled" label="Disabled" />
-                <FormSelectOption value="legacy" label="Legacy StackRox Scanner" />
-                <FormSelectOption value="v4" label="Scanner V4" />
-              </FormSelect>
-              {scannerMode === 'v4' && (
-                <Form onSubmit={(e) => e.preventDefault()} style={{ marginTop: 12 }}>
-                  <FormGroup label="Primary version" fieldId="scanner-primary-version">
-                    <TextInput
-                      id="scanner-primary-version"
-                      aria-label="Primary scanner version"
-                      placeholder="4.11.0"
-                      value={scannerVersion}
-                      onChange={(_e, v) => setScannerVersion(v)}
-                      validated={invalid ? 'error' : 'default'}
-                    />
-                  </FormGroup>
-                  <FormGroup label="Additional versions (one per line, up to 10)" fieldId="scanner-additional-versions">
-                    <TextArea
-                      id="scanner-additional-versions"
-                      aria-label="Additional scanner versions"
-                      value={scannerVersions}
-                      onChange={(_e, v) => setScannerVersions(v)}
-                      resizeOrientation="vertical"
-                      validated={invalid ? 'error' : 'default'}
-                    />
-                    {invalid && (
-                      <FormHelperText>
-                        <HelperText isLiveRegion>
-                          <HelperTextItem variant="error">
-                            Enter a supported version, such as 4.11.0. Use distinct entries in the additional list.
-                          </HelperTextItem>
-                        </HelperText>
-                      </FormHelperText>
-                    )}
-                  </FormGroup>
-                </Form>
-              )}
-              {previewTags.length > 0 && registryPrefix && (
-                <ul style={{ marginTop: 8 }}>
-                  {previewTags.map((tag) => (
-                    <li key={tag}>
-                      <code className="mirror-mono">{registryPrefix}/rhacs/scanner-db:{tag}</code>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {spec.acsScannerDB && scannerMode !== 'disabled' && (
-                <p style={{ marginTop: 8 }}>
-                  Refresh outcomes are in the publisher pod logs.{' '}
-                  <a href={`/k8s/ns/${encodeURIComponent(target.namespace)}/deployments/${encodeURIComponent(target.name)}-acs-scanner-db`}>
-                    Open publisher deployment
-                  </a>
-                </p>
-              )}
-            </DescriptionListDescription>
-          </DescriptionListGroup>
-        </DescriptionList>
+    <Flex direction={{ default: 'column' }} gap={{ default: 'gapMd' }}>
+      <FlexItem>
+        <Card>
+          <CardTitle>Registry, Polling &amp; Concurrency</CardTitle>
+          <CardBody>
+            {error && (
+              <Alert variant="danger" title="Failed to load or save settings" isInline style={{ marginBottom: 16 }}>
+                {error}
+              </Alert>
+            )}
+            {success && (
+              <Alert variant="success" title={success} isInline style={{ marginBottom: 16 }} />
+            )}
+            <DescriptionList isCompact>
+              <DescriptionListGroup>
+                <DescriptionListTerm>Registry</DescriptionListTerm>
+                <DescriptionListDescription>
+                  <TextInput
+                    aria-label="Registry"
+                    value={spec.registry}
+                    onChange={(_e, v) => setSpec((s) => ({ ...s, registry: v }))}
+                  />
+                </DescriptionListDescription>
+              </DescriptionListGroup>
+              <DescriptionListGroup>
+                <DescriptionListTerm>Insecure</DescriptionListTerm>
+                <DescriptionListDescription>
+                  <Switch
+                    aria-label="Insecure"
+                    isChecked={spec.insecure}
+                    onChange={(_e, checked) => setSpec((s) => ({ ...s, insecure: checked }))}
+                    label="Allow non-TLS / self-signed connections to the target registry"
+                  />
+                </DescriptionListDescription>
+              </DescriptionListGroup>
+              <DescriptionListGroup>
+                <DescriptionListTerm>Auth secret</DescriptionListTerm>
+                <DescriptionListDescription>
+                  <TextInput
+                    aria-label="Auth secret"
+                    placeholder="(none)"
+                    value={spec.authSecret ?? ''}
+                    onChange={(_e, v) => setSpec((s) => ({ ...s, authSecret: v }))}
+                  />
+                </DescriptionListDescription>
+              </DescriptionListGroup>
+              <DescriptionListGroup>
+                <DescriptionListTerm>Concurrency</DescriptionListTerm>
+                <DescriptionListDescription>
+                  <TextInput
+                    aria-label="Concurrency"
+                    type="number"
+                    placeholder={`${persistedSpec.defaults?.defaultConcurrency ?? 20} (default)`}
+                    value={spec.concurrency ?? ''}
+                    onChange={(_e, v) => setSpec((s) => ({ ...s, concurrency: v === '' ? undefined : Number(v) }))}
+                  />
+                </DescriptionListDescription>
+              </DescriptionListGroup>
+              <DescriptionListGroup>
+                <DescriptionListTerm>Batch size</DescriptionListTerm>
+                <DescriptionListDescription>
+                  <TextInput
+                    aria-label="Batch size"
+                    type="number"
+                    placeholder={`${persistedSpec.defaults?.defaultBatchSize ?? 10} (default)`}
+                    value={spec.batchSize ?? ''}
+                    onChange={(_e, v) => setSpec((s) => ({ ...s, batchSize: v === '' ? undefined : Number(v) }))}
+                  />
+                </DescriptionListDescription>
+              </DescriptionListGroup>
+              <DescriptionListGroup>
+                <DescriptionListTerm>Poll interval</DescriptionListTerm>
+                <DescriptionListDescription>
+                  <TextInput
+                    aria-label="Poll interval"
+                    placeholder={`${persistedSpec.defaults?.defaultPollInterval ?? '24h'} (default); 0 disables polling`}
+                    value={spec.pollInterval ?? ''}
+                    onChange={(_e, v) => setSpec((s) => ({ ...s, pollInterval: v }))}
+                  />
+                </DescriptionListDescription>
+              </DescriptionListGroup>
+              <DescriptionListGroup>
+                <DescriptionListTerm>Check-exist interval</DescriptionListTerm>
+                <DescriptionListDescription>
+                  <TextInput
+                    aria-label="Check-exist interval"
+                    placeholder={`${persistedSpec.defaults?.defaultCheckExistInterval ?? '6h'} (default)`}
+                    value={spec.checkExistInterval ?? ''}
+                    onChange={(_e, v) => setSpec((s) => ({ ...s, checkExistInterval: v }))}
+                  />
+                </DescriptionListDescription>
+              </DescriptionListGroup>
+              <DescriptionListGroup>
+                <DescriptionListTerm>RHACS Scanner database</DescriptionListTerm>
+                <DescriptionListDescription>
+                  <FormSelect
+                    aria-label="RHACS Scanner database"
+                    value={scannerMode}
+                    onChange={(_e, v) => setScannerMode(v)}
+                  >
+                    <FormSelectOption value="disabled" label="Disabled" />
+                    <FormSelectOption value="legacy" label="Legacy StackRox Scanner" />
+                    <FormSelectOption value="v4" label="Scanner V4" />
+                  </FormSelect>
+                  {scannerMode === 'v4' && (
+                    <Form onSubmit={(e) => e.preventDefault()} style={{ marginTop: 12 }}>
+                      <FormGroup label="Primary version" fieldId="scanner-primary-version">
+                        <TextInput
+                          id="scanner-primary-version"
+                          aria-label="Primary scanner version"
+                          placeholder="4.11.0"
+                          value={scannerVersion}
+                          onChange={(_e, v) => setScannerVersion(v)}
+                          validated={invalid ? 'error' : 'default'}
+                        />
+                      </FormGroup>
+                      <FormGroup label="Additional versions (one per line, up to 10)" fieldId="scanner-additional-versions">
+                        <TextArea
+                          id="scanner-additional-versions"
+                          aria-label="Additional scanner versions"
+                          value={scannerVersions}
+                          onChange={(_e, v) => setScannerVersions(v)}
+                          resizeOrientation="vertical"
+                          validated={invalid ? 'error' : 'default'}
+                        />
+                        {invalid && (
+                          <FormHelperText>
+                            <HelperText isLiveRegion>
+                              <HelperTextItem variant="error">
+                                Enter a supported version, such as 4.11.0. Use distinct entries in the additional list.
+                              </HelperTextItem>
+                            </HelperText>
+                          </FormHelperText>
+                        )}
+                      </FormGroup>
+                    </Form>
+                  )}
+                  {previewTags.length > 0 && registryPrefix && (
+                    <ul style={{ marginTop: 8 }}>
+                      {previewTags.map((tag) => (
+                        <li key={tag}>
+                          <code className="mirror-mono">{registryPrefix}/rhacs/scanner-db:{tag}</code>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {spec.acsScannerDB && scannerMode !== 'disabled' && (
+                    <p style={{ marginTop: 8 }}>
+                      Refresh outcomes are in the publisher pod logs.{' '}
+                      <a href={`/k8s/ns/${encodeURIComponent(target.namespace)}/deployments/${encodeURIComponent(target.name)}-acs-scanner-db`}>
+                        Open publisher deployment
+                      </a>
+                    </p>
+                  )}
+                </DescriptionListDescription>
+              </DescriptionListGroup>
+            </DescriptionList>
 
-        <Button
-          variant="primary"
-          style={{ marginTop: 16 }}
-          onClick={save}
-          isDisabled={!loaded || saving || invalid || !spec.registry.trim()}
-          isLoading={saving}
-        >
-          Save
-        </Button>
-      </CardBody>
-    </Card>
+            <Flex gap={{ default: 'gapSm' }} style={{ marginTop: 16 }}>
+              <FlexItem>
+                <Button
+                  variant="primary"
+                  onClick={save}
+                  isDisabled={!loaded || saving || invalid || !spec.registry.trim()}
+                  isLoading={saving}
+                >
+                  Save
+                </Button>
+              </FlexItem>
+              <FlexItem>
+                <Button variant="secondary" onClick={resetCore} isDisabled={!loaded || saving}>
+                  Reset
+                </Button>
+              </FlexItem>
+            </Flex>
+          </CardBody>
+        </Card>
+      </FlexItem>
+
+      {loaded && (
+        <>
+          <FlexItem>
+            <TargetNetworkingSection
+              namespace={target.namespace}
+              targetName={target.name}
+              spec={persistedSpec}
+              onSaved={loadSpec}
+            />
+          </FlexItem>
+          <FlexItem>
+            <TargetSchedulingSection
+              namespace={target.namespace}
+              targetName={target.name}
+              spec={persistedSpec}
+              onSaved={loadSpec}
+            />
+          </FlexItem>
+        </>
+      )}
+
+      <FlexItem>
+        <TargetCleanupSection
+          namespace={target.namespace}
+          targetName={target.name}
+          onPolicyChanged={onReloadTarget}
+        />
+      </FlexItem>
+    </Flex>
   );
 };

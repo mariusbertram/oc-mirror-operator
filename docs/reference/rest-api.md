@@ -26,7 +26,8 @@ All paths are relative to the base URL, e.g.
 | GET | `/api/v1/targets/{mt}/catalogs/{slug}/packages.json` | Packages, channels and bundle versions of the **filtered** catalog |
 | GET | `/api/v1/targets/{mt}/catalogs/{slug}/upstream-packages.json` | Packages, channels and channel heads of the **upstream** catalog; per channel all `versions` and, where a bundle is not named `<package>.v<version>`, its name in `bundleNames` (for bundle pinning) |
 | GET | `/api/v1/targets/{mt}/signatures.yaml` | ConfigMaps with the verified GPG signatures of all mirrored release payloads (OpenShift signature-store format) |
-| GET | `/api/v1/targets/{namespace}/{name}/spec` | Editable subset of the MirrorTarget spec |
+| GET | `/api/v1/targets/{namespace}/{name}/spec` | Editable MirrorTarget spec (`registry`, `insecure`, `authSecret`, `concurrency`, `batchSize`, `pollInterval`, `checkExistInterval`, `maxRetries`, `acsScannerDB`, `expose`, `proxy`, `caBundle`, `manager`, `worker`, `workerStorage`) plus read-only `defaults` (effective defaults and cluster exposure capabilities). Proxy credentials are redacted in responses; ConfigMap contents for `caBundle` are never read. |
+| GET | `/api/v1/targets/{namespace}/{name}/cleanup` | Caller-scoped cleanup policy (`Retain` or `Delete`), `pendingCleanup`, read-only `knownImageSets`, `Cleanup` condition, and cleanup `batch/v1` Jobs (when caller is authorized to list Jobs). Requires caller bearer token (`401` without one, `403` on RBAC denial). |
 | GET | `/api/v1/imagesets/{namespace}/{name}/operators` | Catalog entries (`catalog`, `targetCatalog`, `targetTag`, `full`, `skipDependencies`) |
 | GET | `/api/v1/imagesets/{namespace}/{name}/catalogs/{slug}/packages` | Package filters of one catalog entry |
 | GET | `/api/v1/imagesets/{namespace}/{name}/releases` | `platform` section |
@@ -49,7 +50,8 @@ resource. Bodies are JSON; a successful call returns `204 No Content`.
 
 | Method | Path | Body |
 |---|---|---|
-| PATCH | `/api/v1/targets/{namespace}/{name}/spec` | `{registry, insecure, authSecret, concurrency, batchSize, pollInterval, checkExistInterval}` — JSON merge patch (RFC 7396): absent fields stay unchanged, `null` resets a field to its default, other values replace it; `registry`, if present, must not be empty |
+| PATCH | `/api/v1/targets/{namespace}/{name}/spec` | JSON merge patch (RFC 7396) for MirrorTarget spec fields: `{registry, insecure, authSecret, concurrency, batchSize, pollInterval, checkExistInterval, maxRetries, acsScannerDB, expose, proxy, caBundle, manager, worker, workerStorage}`. Absent fields stay unchanged, `null` resets a field to its default. `expose.type: GatewayAPI` is rejected (`400`) as HTTPRoute creation is not implemented. `workerStorage.storageClassName` preserves omitted (`null` → `emptyDir`) vs explicit `""` (ephemeral PVC with cluster default StorageClass). Non-CPU/memory resource keys and `claims` on `manager`/`worker` are preserved. |
+| PATCH | `/api/v1/targets/{namespace}/{name}/cleanup` | `{policy: "Retain" \| "Delete"}` — updates only the `mirror.openshift.io/cleanup-policy` annotation using the caller's RBAC (`401`/`403`). Never triggers an immediate registry deletion. |
 | PATCH | `/api/v1/imagesets/{namespace}/{name}/operators` | List of catalog entries; package filters and `signatureVerification` of kept entries are preserved |
 | PATCH | `/api/v1/imagesets/{namespace}/{name}/catalogs/{slug}/packages` | `{packages: [{name, minVersion, maxVersion, channels: [{name, minVersion, maxVersion}], bundles: [name]}], exclude: […]}` — a package without `bundles` and without version constraints keeps its current bundle selection |
 | PATCH | `/api/v1/imagesets/{namespace}/{name}/releases` | `{graph, architectures, channels: [{name, type, minVersion, maxVersion, shortestPath, full}]}` |
