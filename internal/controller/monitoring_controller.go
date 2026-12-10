@@ -19,19 +19,19 @@ package controller
 import (
 	"context"
 	_ "embed"
+	"maps"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -83,12 +83,19 @@ var consolePluginGVK = schema.GroupVersionKind{
 // user-facing CRD.
 type MonitoringReconciler struct {
 	client.Client
+	// APIReader bypasses the namespace-scoped informer cache when checking the
+	// optional dashboard ConfigMap in openshift-config-managed so the operator
+	// never needs cross-namespace ConfigMap list/watch permissions. Falls back
+	// to Client when nil (unit tests).
+	APIReader client.Reader
 	Scheme    *runtime.Scheme
 	Namespace string
 }
 
-// +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=monitoring.coreos.com,resources=servicemonitors;prometheusrules,verbs=get;list;watch;create;update;patch;delete
+// RBAC for optional monitoring integration is intentionally kept out of the
+// generated manager-role and lives in explicit roles in config/rbac/monitoring_role.yaml:
+//   - Role/monitoring-role: monitoring.coreos.com servicemonitors & prometheusrules in the operator namespace
+//   - ClusterRole/monitoring-dashboard-role: create + resourceNames-scoped get/update/patch for oc-mirror-dashboard
 
 func (r *MonitoringReconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	l := log.FromContext(ctx)
@@ -101,7 +108,11 @@ func (r *MonitoringReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 	if _, err := r.RESTMapper().RESTMapping(consolePluginGVK.GroupKind(), consolePluginGVK.Version); err != nil {
 		l.Info("OpenShift console API unavailable, skipping the dashboard ConfigMap (non-OpenShift cluster)")
 	} else if err := r.ensureDashboardConfigMap(ctx); err != nil {
-		return reconcile.Result{}, err
+		if apierrors.IsForbidden(err) {
+			l.Info("lacks optional permission to manage dashboard ConfigMap in openshift-config-managed, skipping", "error", err)
+		} else {
+			return reconcile.Result{}, err
+		}
 	}
 
 	// ServiceMonitor and PrometheusRule require prometheus-operator CRDs.
@@ -111,12 +122,24 @@ func (r *MonitoringReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 	}
 
 	if err := r.ensureControllerServiceMonitor(ctx); err != nil {
+		if apierrors.IsForbidden(err) {
+			l.Info("lacks optional monitoring permissions for ServiceMonitor/PrometheusRule, skipping", "error", err)
+			return reconcile.Result{RequeueAfter: monitoringReconcileInterval}, nil
+		}
 		return reconcile.Result{}, err
 	}
 	if err := r.ensureManagerServiceMonitor(ctx); err != nil {
+		if apierrors.IsForbidden(err) {
+			l.Info("lacks optional monitoring permissions for ServiceMonitor/PrometheusRule, skipping", "error", err)
+			return reconcile.Result{RequeueAfter: monitoringReconcileInterval}, nil
+		}
 		return reconcile.Result{}, err
 	}
 	if err := r.ensurePrometheusRule(ctx); err != nil {
+		if apierrors.IsForbidden(err) {
+			l.Info("lacks optional monitoring permissions for ServiceMonitor/PrometheusRule, skipping", "error", err)
+			return reconcile.Result{RequeueAfter: monitoringReconcileInterval}, nil
+		}
 		return reconcile.Result{}, err
 	}
 
@@ -128,26 +151,60 @@ func (r *MonitoringReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 // in the openshift-config-managed namespace. The OpenShift monitoring console
 // plugin discovers ConfigMaps with console.openshift.io/dashboard: "true" in
 // that namespace and exposes them under Observe > Dashboards in the web console.
+//
+// Reads use APIReader (when set) instead of the cached client so the controller
+// only needs resourceNames-scoped get/update/patch + create rather than
+// cluster-wide ConfigMap list/watch permissions.
 func (r *MonitoringReconciler) ensureDashboardConfigMap(ctx context.Context) error {
-	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      dashboardConfigMapName,
-			Namespace: dashboardConfigMapNamespace,
-		},
+	desiredLabels := map[string]string{
+		"app.kubernetes.io/name":         "oc-mirror",
+		"app.kubernetes.io/managed-by":   "oc-mirror-operator",
+		"console.openshift.io/dashboard": "true",
 	}
-	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, cm, func() error {
-		if cm.Labels == nil {
-			cm.Labels = map[string]string{}
+	desiredData := map[string]string{
+		"oc-mirror-dashboard.json": string(dashboardJSON),
+	}
+
+	reader := r.APIReader
+	if reader == nil {
+		reader = r.Client
+	}
+
+	key := client.ObjectKey{
+		Name:      dashboardConfigMapName,
+		Namespace: dashboardConfigMapNamespace,
+	}
+	cm := &corev1.ConfigMap{}
+	err := reader.Get(ctx, key, cm)
+	if apierrors.IsNotFound(err) {
+		return r.Create(ctx, &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      dashboardConfigMapName,
+				Namespace: dashboardConfigMapNamespace,
+				Labels:    desiredLabels,
+			},
+			Data: desiredData,
+		})
+	}
+	if err != nil {
+		return err
+	}
+
+	if cm.Labels == nil {
+		cm.Labels = map[string]string{}
+	}
+	labelsChanged := false
+	for k, v := range desiredLabels {
+		if cm.Labels[k] != v {
+			cm.Labels[k] = v
+			labelsChanged = true
 		}
-		cm.Labels["app.kubernetes.io/name"] = "oc-mirror"
-		cm.Labels["app.kubernetes.io/managed-by"] = "oc-mirror-operator"
-		cm.Labels["console.openshift.io/dashboard"] = "true"
-		cm.Data = map[string]string{
-			"oc-mirror-dashboard.json": string(dashboardJSON),
-		}
+	}
+	if !labelsChanged && maps.Equal(cm.Data, desiredData) {
 		return nil
-	})
-	return err
+	}
+	cm.Data = desiredData
+	return r.Update(ctx, cm)
 }
 
 // ensureControllerServiceMonitor creates or updates the ServiceMonitor for the
@@ -325,26 +382,13 @@ func (r *MonitoringReconciler) ensurePrometheusRule(ctx context.Context) error {
 
 // SetupWithManager registers the MonitoringReconciler. The operator Namespace
 // is used as the initial trigger — identical to ConsolePluginReconciler.
+// Subsequent reconciliations run on monitoringReconcileInterval so the
+// controller does not need a cross-namespace ConfigMap watch.
 func (r *MonitoringReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("monitoring").
 		For(&corev1.Namespace{}, builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
 			return obj.GetName() == r.Namespace
 		}))).
-		Watches(
-			&corev1.ConfigMap{},
-			handler.EnqueueRequestsFromMapFunc(r.enqueueForDashboardConfigMap),
-		).
 		Complete(r)
-}
-
-// enqueueForDashboardConfigMap re-enqueues the singleton reconcile request
-// when the dashboard ConfigMap is changed or deleted.
-func (r *MonitoringReconciler) enqueueForDashboardConfigMap(_ context.Context, obj client.Object) []reconcile.Request {
-	if obj.GetName() != dashboardConfigMapName || obj.GetNamespace() != dashboardConfigMapNamespace {
-		return nil
-	}
-	return []reconcile.Request{
-		{NamespacedName: types.NamespacedName{Name: r.Namespace}},
-	}
 }

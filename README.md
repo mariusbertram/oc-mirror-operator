@@ -123,7 +123,8 @@ network and metrics references.
 | Cleanup of images no longer needed | ✗ | ✅ |
 | Console plugin, REST API, Prometheus metrics | ✗ | ✅ |
 | Mirror-to-disk / disk-to-mirror archives | ✅ | partial — `MirrorExport` renders artifacts, the copy itself is out of scope |
-| Helm local charts, samples, UpdateService CR | ✅ | ✗ |
+| UpdateService manifest for the mirrored graph data | ✅ | ✅ |
+| Helm local charts, samples | ✅ | ✗ |
 
 Known limitations and open issues are tracked on
 [GitHub](https://github.com/mariusbertram/oc-mirror-operator/issues).
