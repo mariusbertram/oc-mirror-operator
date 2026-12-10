@@ -56,7 +56,7 @@ export interface CatalogSummary {
 }
 
 export interface TargetDetail extends TargetSummary {
-  resourceVersion?: string;
+  generation?: number;
   resourceLookupIncomplete?: boolean;
   conditions: ConditionSummary[];
   deleteOnDetach?: boolean;

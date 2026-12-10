@@ -292,7 +292,8 @@ func TestAttachImageSet(t *testing.T) {
 		path           string
 		token          string
 		body           any
-		intercept      interceptor.Funcs
+		setup          func(t *testing.T, f *inventoryFixture)
+		intercept      func() interceptor.Funcs
 		wantStatus     int
 		wantBodySubstr string
 		verify         func(t *testing.T, f *inventoryFixture)
@@ -326,18 +327,31 @@ func TestAttachImageSet(t *testing.T) {
 			name:  "caller RBAC forbidden returns 403",
 			path:  "/api/v1/targets/owned/first/imagesets/unbound/attach",
 			token: testAllowedToken,
-			intercept: interceptor.Funcs{
-				Update: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.UpdateOption) error {
-					return apierrors.NewForbidden(mirrorv1alpha1.GroupVersion.WithResource("mirrortargets").GroupResource(), obj.GetName(), nil)
-				},
+			intercept: func() interceptor.Funcs {
+				return interceptor.Funcs{
+					Update: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.UpdateOption) error {
+						return apierrors.NewForbidden(mirrorv1alpha1.GroupVersion.WithResource("mirrortargets").GroupResource(), obj.GetName(), nil)
+					},
+				}
 			},
 			wantStatus: http.StatusForbidden,
 		},
 		{
-			name:           "stale resourceVersion returns 409 without overwriting",
-			path:           "/api/v1/targets/owned/first/imagesets/unbound/attach",
-			token:          testAllowedToken,
-			body:           map[string]any{"resourceVersion": "stale-rv"},
+			name:  "stale expectedGeneration returns 409 without overwriting",
+			path:  "/api/v1/targets/owned/first/imagesets/unbound/attach",
+			token: testAllowedToken,
+			setup: func(t *testing.T, f *inventoryFixture) {
+				t.Helper()
+				mt := &mirrorv1alpha1.MirrorTarget{}
+				if err := f.c.Get(context.Background(), client.ObjectKeyFromObject(f.first), mt); err != nil {
+					t.Fatalf("get MirrorTarget: %v", err)
+				}
+				mt.Generation = 3
+				if err := f.c.Update(context.Background(), mt); err != nil {
+					t.Fatalf("set generation: %v", err)
+				}
+			},
+			body:           map[string]any{"expectedGeneration": 2},
 			wantStatus:     http.StatusConflict,
 			wantBodySubstr: "refresh and try again",
 			verify: func(t *testing.T, f *inventoryFixture) {
@@ -345,13 +359,71 @@ func TestAttachImageSet(t *testing.T) {
 			},
 		},
 		{
-			name:  "concurrent update conflict returns 409 without overwriting",
+			name:  "status update changes resourceVersion with same generation and attach succeeds",
 			path:  "/api/v1/targets/owned/first/imagesets/unbound/attach",
 			token: testAllowedToken,
-			intercept: interceptor.Funcs{
-				Update: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.UpdateOption) error {
-					return apierrors.NewConflict(mirrorv1alpha1.GroupVersion.WithResource("mirrortargets").GroupResource(), obj.GetName(), nil)
-				},
+			setup: func(t *testing.T, f *inventoryFixture) {
+				t.Helper()
+				mt := &mirrorv1alpha1.MirrorTarget{}
+				if err := f.c.Get(context.Background(), client.ObjectKeyFromObject(f.first), mt); err != nil {
+					t.Fatalf("get MirrorTarget: %v", err)
+				}
+				mt.Generation = 3
+				if err := f.c.Update(context.Background(), mt); err != nil {
+					t.Fatalf("seed generation: %v", err)
+				}
+				beforeRV := mt.ResourceVersion
+				// Simulate a status update bumping resourceVersion while generation stays 3.
+				mt.Status.MirroredImages++
+				if err := f.c.Update(context.Background(), mt); err != nil {
+					t.Fatalf("update status: %v", err)
+				}
+				if mt.ResourceVersion == beforeRV {
+					t.Fatalf("expected resourceVersion to change after status update, stayed %q", beforeRV)
+				}
+				if mt.Generation != 3 {
+					t.Fatalf("expected generation to stay 3, got %d", mt.Generation)
+				}
+			},
+			body:       map[string]any{"expectedGeneration": 3},
+			wantStatus: http.StatusNoContent,
+			verify: func(t *testing.T, f *inventoryFixture) {
+				assertRefs(t, f.c, f.first, inventoryShared, inventoryPending, "unbound")
+				assertRefs(t, f.c, f.second, inventoryShared)
+			},
+		},
+		{
+			name:  "transient update conflict retries and succeeds while preserving bindings",
+			path:  "/api/v1/targets/owned/first/imagesets/unbound/attach",
+			token: testAllowedToken,
+			intercept: func() interceptor.Funcs {
+				attempts := 0
+				return interceptor.Funcs{
+					Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+						attempts++
+						if attempts == 1 {
+							return apierrors.NewConflict(mirrorv1alpha1.GroupVersion.WithResource("mirrortargets").GroupResource(), obj.GetName(), nil)
+						}
+						return c.Update(ctx, obj, opts...)
+					},
+				}
+			},
+			wantStatus: http.StatusNoContent,
+			verify: func(t *testing.T, f *inventoryFixture) {
+				assertRefs(t, f.c, f.first, inventoryShared, inventoryPending, "unbound")
+				assertRefs(t, f.c, f.second, inventoryShared)
+			},
+		},
+		{
+			name:  "persistent concurrent update conflict returns 409 without overwriting",
+			path:  "/api/v1/targets/owned/first/imagesets/unbound/attach",
+			token: testAllowedToken,
+			intercept: func() interceptor.Funcs {
+				return interceptor.Funcs{
+					Update: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.UpdateOption) error {
+						return apierrors.NewConflict(mirrorv1alpha1.GroupVersion.WithResource("mirrortargets").GroupResource(), obj.GetName(), nil)
+					},
+				}
 			},
 			wantStatus:     http.StatusConflict,
 			wantBodySubstr: "refresh and try again",
@@ -363,14 +435,16 @@ func TestAttachImageSet(t *testing.T) {
 			name:  "admission Invalid error surfaces 400 without saving",
 			path:  "/api/v1/targets/owned/first/imagesets/unbound/attach",
 			token: testAllowedToken,
-			intercept: interceptor.Funcs{
-				Update: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.UpdateOption) error {
-					return apierrors.NewInvalid(
-						schema.GroupKind{Group: mirrorv1alpha1.GroupVersion.Group, Kind: "MirrorTarget"},
-						obj.GetName(),
-						field.ErrorList{field.Invalid(field.NewPath("spec", "imageSets"), "unbound", "webhook rejected binding")},
-					)
-				},
+			intercept: func() interceptor.Funcs {
+				return interceptor.Funcs{
+					Update: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.UpdateOption) error {
+						return apierrors.NewInvalid(
+							schema.GroupKind{Group: mirrorv1alpha1.GroupVersion.Group, Kind: "MirrorTarget"},
+							obj.GetName(),
+							field.ErrorList{field.Invalid(field.NewPath("spec", "imageSets"), "unbound", "webhook rejected binding")},
+						)
+					},
+				}
 			},
 			wantStatus:     http.StatusBadRequest,
 			wantBodySubstr: "webhook rejected binding",
@@ -412,10 +486,13 @@ func TestAttachImageSet(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newInventoryFixture(t)
+			if tt.setup != nil {
+				tt.setup(t, f)
+			}
 			if tt.token == testAllowedToken {
 				caller := f.c
-				if tt.intercept.Update != nil {
-					caller = interceptor.NewClient(f.c.(client.WithWatch), tt.intercept)
+				if tt.intercept != nil {
+					caller = interceptor.NewClient(f.c.(client.WithWatch), tt.intercept())
 				}
 				f.seedCaller(testAllowedToken, caller)
 			}

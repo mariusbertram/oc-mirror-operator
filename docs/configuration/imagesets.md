@@ -74,7 +74,58 @@ spec:
 Use `shortestPath: true` to prepare an upgrade from a known starting version: it mirrors
 the intermediate releases the cluster will actually step through and nothing else.
 
-Several channels can be listed; each is resolved independently.
+Several channels can be listed; each is resolved independently, with one exception for
+explicit cross-major upgrades described below.
+
+### Cross-major upgrades (4.x to 5.x)
+
+When an `ImageSet` (or `MirrorExport`) lists OCP channels that span major versions — for
+example a `4.22` channel alongside a `5.0` channel — the operator resolves the shortest
+supported **unconditional** upgrade path per configured architecture from the lowest
+selected release to the highest selected release:
+
+```yaml
+spec:
+  mirror:
+    platform:
+      architectures: [amd64, arm64]
+      channels:
+        - name: stable-4.22
+          minVersion: "4.22.0"
+          maxVersion: "4.22.5"
+        - name: stable-5.0
+          minVersion: "5.0.0"
+          maxVersion: "5.0.2"
+```
+
+- **Bridge discovery per architecture**: For each architecture independently, the resolver
+  searches the target channel's Cincinnati graph first, then the merged target and source
+  graphs (and any configured channels tied on the same start or target version). With
+  three or more OCP channels, the graphs of all of them are merged as a last step. Any
+  required intermediate patch releases missing from the individual channel selections (for
+  example `4.22.7` on `amd64` or `4.22.8` on `arm64`) are added once along with their
+  component images.
+- **Unconditional GA edges only**: Conditional update edges are never followed, and
+  pre-release versions (such as `5.0.0-rc.1`) are skipped when both the start and target
+  releases are generally available.
+- **Signature verification & cache invalidation**: Discovered bridge releases go through
+  the same GPG signature verification pipeline as normal channel releases (skipping
+  verification only when both participating channels set `skipSignatureVerification: true`).
+  In live mirroring, the resolved bridge plan is cached separately and automatically
+  invalidated on poll or recollect whenever upstream Cincinnati graphs change the required
+  bridge path.
+- **Visible `NoUpgradePath` warning**: If no qualifying unconditional path connects the
+  selected major versions for an architecture, the individually selected releases are still
+  mirrored, and a visible `NoUpgradePath` warning is reported rather than claiming the
+  mirror is upgrade-ready:
+  - **Live mirroring (`ImageSet`)**: Sets `UpgradePathReady=False` (`reason: NoUpgradePath`)
+    and `Ready` reason `CollectedWithWarnings` with the warning message (also logged by the
+    manager). `MirrorComplete` stays False until a path is found or the channel selection
+    changes. If a channel cannot be fetched, the previous result is kept.
+  - **Offline export (`MirrorExport`)**: Records the warning in `manifest.json` under
+    `warnings`, logs it in the export Job, and sets `UpgradePathReady=False`
+    (`reason: NoUpgradePath`) and `Ready` reason `RenderedWithWarnings` on the
+    `MirrorExport`.
 
 ### Architectures
 
@@ -259,8 +310,10 @@ its own filtered image, and its own `CatalogSource`.
 
 ### Verifying the catalog signature
 
-Third-party catalogs can be pinned to a cosign public key. A catalog whose signature does
-not verify is skipped on that resolution pass (its previously mirrored state is kept) and
+Third-party catalogs can be pinned to a cosign public key. Both cosign v3 Sigstore
+bundle referrers (OCI 1.1 referrers API and `sha256-<digest>` fallback index tags) and
+legacy `sha256-<digest>.sig` tags are verified. A catalog whose signature does not
+verify is skipped on that resolution pass (its previously mirrored state is kept) and
 retried on the next poll.
 
 ```bash
@@ -367,24 +420,6 @@ Charts are re-rendered on every poll; there is no per-chart digest cache. Local 
 
 ## Blocked images
 
-Literal rules (the default) match a repository across registries and optionally
-narrow it by tag or digest. Set `matchMode: Regex` to use a Go/RE2 regular
-expression against the source reference as recorded by the resolver, including
-registry, tag and digest when present. Matching is unanchored by default. For
-example, this excludes only version 1 tags from one registry:
-
-```yaml
-blockedImages:
-  - name: '^quay\.io/team/app:v1([.-].*)?$'
-    matchMode: Regex
-```
-
-When importing oc-mirror v2 exclusion expressions, explicitly select Regex and
-use RE2-compatible syntax. Both live mirroring and offline export reject malformed
-expressions before resolving the plan. In the console, use **Blocked Images →
-Regular expressions** for regex rules and the name list for literal rules.
-
-
 ```yaml
 spec:
   mirror:
@@ -395,9 +430,32 @@ spec:
 ```
 
 Blocked images are removed from the resolved set regardless of which section produced
-them. Matching ignores the registry host. An image that was already mirrored becomes an
+them. Matching these literal rules ignores the registry host. An image that was already mirrored becomes an
 orphan and is deleted only if the `MirrorTarget` has
 [`cleanup-policy: Delete`](mirrortarget.md#cleanup-policy).
+
+### Regular expressions
+
+The rules above are literal. Set `matchMode: Regex` to use a Go/RE2 regular
+expression against the source reference as recorded by the resolver, including
+registry, tag and digest when present. Matching is unanchored by default. For
+example, this excludes only version 1 tags from one registry:
+
+```yaml
+spec:
+  mirror:
+    blockedImages:
+      - name: '^quay\.io/team/app:v1([.-].*)?$'
+        matchMode: Regex
+```
+
+When importing oc-mirror v2 exclusion expressions, explicitly select Regex and
+use RE2-compatible syntax. Both live mirroring and offline export reject malformed
+expressions before resolving the plan. In the console, use **Blocked Images →
+Regular expressions** for regex rules and the name list for literal rules.
+
+In an ImageSet, a malformed expression sets the target's `Ready=False` with reason
+`InvalidBlockedImages`; the last saved plan and counts remain until you fix it.
 
 ## Requiring signed images
 
@@ -408,17 +466,16 @@ spec:
 ```
 
 During the drift check, every mirrored image of the `ImageSet` must carry a well-formed
-cosign signature at its destination (digest-bound; self-consistent with an embedded
-certificate when present). Images without one are marked `Failed` with a descriptive
+cosign signature at its destination — either a cosign v3 Sigstore bundle attached as an
+OCI referrer or a legacy `sha256-<digest>.sig` tag (digest-bound; self-consistent with
+an embedded certificate when present; attestation-only bundles such as SBOMs or OpenVEX
+do not satisfy the check). Images without one are marked `Failed` with a descriptive
 error and go through the normal retry cycle. This is a **presence check**, not trust
 verification — use `operators[].signatureVerification` to pin a specific key, and note
 that release component images are trusted through the GPG-verified payload rather than
 individual signatures.
 
 ## Limiting architectures
-
-In the console, use **ImageSet → Overview → OCI image architectures** for manifest-list children and click **Save** to apply your selection. Clear every selection to copy all architectures. The release editor controls release payload selection separately. MirrorExport resolves references without copying manifest-list children.
-
 
 ```yaml
 spec:
@@ -462,6 +519,10 @@ one of them sets none), and missing entries are skipped if any of them sets
 Signatures and attachments are mirrored as for any other image: the cosign
 `sha256-<digest>.sig`, `.att` and `.sbom` tags and the OCI referrers (signatures, attestations, SBOMs) are
 attached to the manifest list digest, which stays the same.
+
+In the console, select the architectures under **ImageSet → Overview → OCI image
+architectures** and click **Save**; clearing every selection copies all of them. The
+release editor selects the release payloads separately.
 
 ### Changing `architectures` later
 
@@ -527,8 +588,6 @@ an operator catalog; cleanup is scoped per `ImageSet`. Images referenced by seve
 
 On OpenShift the [console plugin](../consuming-results.md#openshift-console-plugin)
 edits most of this spec through the Resource API: catalogs, package filters and
-bundle pins (**Operators**, **Catalogs** tabs), release channels (**Releases**), Helm repositories,
-additional images, blocked images and `requireSignedImages`. `signatureVerification`
-remains YAML-only.
-
-A malformed exclusion sets the affected target’s ImageSet condition to `Ready=False` with reason `InvalidBlockedImages`. The last saved plan and counts remain available. Edit the expression to resume resolution.
+bundle pins (**Operators**, **Catalogs** tabs), release channels (**Releases**), Helm repositories and
+image paths, additional images, blocked images, architectures and `requireSignedImages`.
+`signatureVerification` and `catalogSource` remain YAML-only.

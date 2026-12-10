@@ -118,11 +118,11 @@ export const attachImageSet = (
   namespace: string,
   targetName: string,
   imageSetName: string,
-  resourceVersion?: string,
+  expectedGeneration?: number,
 ) =>
   patch<void>(
     `/api/v1/targets/${encodeURIComponent(namespace)}/${encodeURIComponent(targetName)}/imagesets/${encodeURIComponent(imageSetName)}/attach`,
-    resourceVersion ? { resourceVersion } : {},
+    expectedGeneration !== undefined ? { expectedGeneration } : {},
   );
 
 export const detachImageSet = (namespace: string, targetName: string, imageSetName: string) =>

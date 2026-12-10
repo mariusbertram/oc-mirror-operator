@@ -264,7 +264,7 @@ type TargetDetail struct {
 	ResourceLookupIncomplete bool                  `json:"resourceLookupIncomplete,omitempty"`
 	Namespace                string                `json:"namespace"`
 	Name                     string                `json:"name"`
-	ResourceVersion          string                `json:"resourceVersion,omitempty"`
+	Generation               int64                 `json:"generation,omitempty"`
 	Registry                 string                `json:"registry"`
 	TotalImages              int                   `json:"totalImages"`
 	MirroredImages           int                   `json:"mirroredImages"`
@@ -755,7 +755,7 @@ func (s *Server) handleTargetDetail(w http.ResponseWriter, r *http.Request) {
 		ResourceLookupIncomplete: incomplete,
 		Namespace:                ns,
 		Name:                     mt.Name,
-		ResourceVersion:          mt.ResourceVersion,
+		Generation:               mt.Generation,
 		Registry:                 mt.Spec.Registry,
 		TotalImages:              mt.Status.TotalImages,
 		MirroredImages:           mt.Status.MirroredImages,

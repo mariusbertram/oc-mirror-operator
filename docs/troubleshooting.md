@@ -12,6 +12,8 @@ meaning of conditions see [Operations → Reading status](operations.md#reading-
 - [Images fail with registry errors](#images-fail-with-registry-errors)
 - [CatalogReady stays False](#catalogready-stays-false)
 - [Releases are skipped](#releases-are-skipped)
+- [No upgrade path between major versions](#no-upgrade-path-between-major-versions)
+- [The operator does not upgrade through OLM](#the-operator-does-not-upgrade-through-olm)
 - [Mirrored images disappear or come back](#mirrored-images-disappear-or-come-back)
 - [Resource API / console plugin problems](#resource-api--console-plugin-problems)
 - [Proxy problems](#proxy-problems)
@@ -108,6 +110,28 @@ have a GPG signature on `mirror.openshift.com` signed by the Red Hat release key
 Unpublished, nightly, CI and OKD payloads do not; set `skipSignatureVerification: true`
 on that channel.
 
+## No upgrade path between major versions
+
+`UpgradePathReady=False`/`NoUpgradePath` means an ImageSet lists OCP channels of several
+major versions, but Cincinnati has no unconditional path from the lowest to the highest
+selected release. The selected releases are mirrored, `MirrorComplete` stays False. The
+message names the versions, channels and architecture.
+
+- Raise `maxVersion` of the newer channel, or choose a later `minVersion` in the older one,
+  so that a supported path exists.
+- Add the channels in between, e.g. `stable-4.22` between `stable-4.21` and `stable-5.0`.
+- If the message says a release `failed signature verification`, see
+  [Releases are skipped](#releases-are-skipped).
+
+Details: [Cross-major upgrades](configuration/imagesets.md#cross-major-upgrades-4x-to-5x).
+
+## The operator does not upgrade through OLM
+
+If the operator is installed in a global OperatorGroup, such as the one in
+`openshift-operators`, OLM rejects newer versions: they support the `OwnNamespace` install
+mode only. Move the installation to its own namespace as described in
+[Upgrading](upgrades.md#migrating-an-existing-global-allnamespaces-olm-installation).
+
 ## Mirrored images disappear or come back
 
 - **Images deleted from the registry get re-mirrored** — that is the drift check doing
@@ -154,7 +178,8 @@ kubectl get imageset $IS -n $NS -o yaml > is.yaml
 kubectl logs deployment/$MT-manager -n $NS --tail=2000 > manager.log
 kubectl logs deployment/oc-mirror-operator-controller-manager -n oc-mirror-operator --tail=2000 > controller.log
 kubectl get events -n $NS --sort-by=.lastTimestamp > events.txt
-kubectl get cm $IS-images -n $NS -o jsonpath='{.binaryData.images\.json\.gz}' | base64 -d | gunzip > state.json
+CM=$(kubectl get cm -n $NS -o name | grep -E "/$MT-$IS-[0-9a-f]{8}-imagestate$")
+kubectl get $CM -n $NS -o jsonpath='{.binaryData.images\.json\.gz}' | base64 -d | gunzip > state.json
 ```
 
 Redact registry hosts and credentials before attaching them to an

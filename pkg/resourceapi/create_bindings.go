@@ -16,6 +16,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -61,8 +62,10 @@ type createImageSetResponse struct {
 }
 
 type attachImageSetRequest struct {
-	ResourceVersion string `json:"resourceVersion,omitempty"`
+	ExpectedGeneration *int64 `json:"expectedGeneration,omitempty"`
 }
+
+var errTargetGenerationMismatch = errors.New("mirror target generation changed")
 
 func (s *Server) resolveCreateNamespace(raw string) (string, int, string) {
 	ns := strings.TrimSpace(raw)
@@ -341,34 +344,28 @@ func (s *Server) handleAttachImageSet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	mt := &mirrorv1alpha1.MirrorTarget{}
-	if err := c.Get(r.Context(), client.ObjectKey{Namespace: namespace, Name: name}, mt); err != nil {
-		if apierrors.IsNotFound(err) {
-			http.Error(w, "MirrorTarget not found", http.StatusNotFound)
-			return
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		mt := &mirrorv1alpha1.MirrorTarget{}
+		if err := c.Get(r.Context(), client.ObjectKey{Namespace: namespace, Name: name}, mt); err != nil {
+			return err
 		}
-		writeWriteK8sError(w, "get MirrorTarget", err)
-		return
-	}
-
-	if req.ResourceVersion != "" && mt.ResourceVersion != req.ResourceVersion {
-		http.Error(w, "MirrorTarget changed; refresh and try again", http.StatusConflict)
-		return
-	}
-
-	if slices.Contains(mt.Spec.ImageSets, imageSet) {
+		if req.ExpectedGeneration != nil && mt.Generation != *req.ExpectedGeneration {
+			return errTargetGenerationMismatch
+		}
+		if slices.Contains(mt.Spec.ImageSets, imageSet) {
+			return nil
+		}
+		mt.Spec.ImageSets = append(mt.Spec.ImageSets, imageSet)
+		return c.Update(r.Context(), mt)
+	})
+	switch {
+	case err == nil:
 		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-
-	mt.Spec.ImageSets = append(mt.Spec.ImageSets, imageSet)
-	if err := c.Update(r.Context(), mt); err != nil {
-		if apierrors.IsConflict(err) {
-			http.Error(w, "MirrorTarget changed; refresh and try again", http.StatusConflict)
-			return
-		}
+	case errors.Is(err, errTargetGenerationMismatch), apierrors.IsConflict(err):
+		http.Error(w, "MirrorTarget changed; refresh and try again", http.StatusConflict)
+	case apierrors.IsNotFound(err):
+		http.Error(w, "MirrorTarget not found", http.StatusNotFound)
+	default:
 		writeWriteK8sError(w, "attach ImageSet", err)
-		return
 	}
-	w.WriteHeader(http.StatusNoContent)
 }

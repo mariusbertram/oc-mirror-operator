@@ -1,7 +1,5 @@
 # Setup: Install the Operator and Registry Credentials
 
-For Prometheus to verify the controller metrics endpoint on Kubernetes, provision the serving certificate and CA in the operator namespace. OpenShift provisions both automatically. See [Controller metrics certificates](reference/metrics.md#controller-metrics-certificates).
-
 This is the **canonical setup guide** — every quickstart and the
 getting-started guide link here instead of repeating the steps. Do this once,
 then follow the guide for your specific use case.
@@ -18,6 +16,12 @@ watches.
 Choose one installation method.
 
 ### Option A: OLM (recommended for OpenShift)
+
+The operator supports **`OwnNamespace` install mode only** — install it into a
+dedicated namespace whose `OperatorGroup` targets only that namespace (do not install
+into a global `OperatorGroup` such as `openshift-operators`). If you previously
+installed in `AllNamespaces` mode, follow the
+[migration guide](upgrades.md#unreleased--ownnamespace-only-olm-install-mode-and-scoped-rbac).
 
 ```bash
 # 1. Create namespace
@@ -80,6 +84,10 @@ cd oc-mirror-operator
 make install                                   # CRDs
 make deploy IMG=ghcr.io/mariusbertram/oc-mirror-operator-controller:<version>
 ```
+
+On clusters other than OpenShift, Prometheus can only scrape the controller after
+you provision its serving certificate; see
+[Controller metrics certificates](reference/metrics.md#controller-metrics-certificates).
 
 ### Verify
 

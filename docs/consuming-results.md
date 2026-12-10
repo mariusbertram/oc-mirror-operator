@@ -34,6 +34,30 @@ that is not there yet. Release payload signatures live in the `<target>-signatur
 ConfigMap; catalog package listings in `oc-mirror-<target>-<slug>-packages` and
 `…-upstream-packages`.
 
+### Configuring generated CatalogSources
+
+Set options on the corresponding entry in `spec.mirror.operators` of an
+ImageSet or MirrorExport. For example:
+
+```yaml
+operators:
+  - catalog: registry.redhat.io/redhat/redhat-operator-index:v4.20
+    catalogSource:
+      pollIntervalMinutes: 30
+      securityContextConfig: restricted
+```
+
+The downloaded CatalogSource uses the resolved mirror image. OLM Classic
+polls it at the configured interval and applies the security mode to its
+gRPC pod. Omit both options for the default ten-minute polling interval and
+OLM-selected security context. These settings apply only to the OLM Classic manifest.
+
+When multiple ImageSets on one target select the same catalog, the manager
+renders one CatalogSource for that source. Use identical consumer options in
+each ImageSet: the last entry visited by the manager supplies the options.
+The ImageSet console marks catalogs with configured CatalogSource options
+and preserves those options when editing the operator list.
+
 ## Resource API
 
 The Resource API (`oc-mirror-resource-api` Deployment, port 8081) serves those
@@ -117,10 +141,11 @@ with **your** console token, so cluster RBAC decides what you may edit.
 
 | Page | What you can do |
 |---|---|
-| **MirrorTargets** | Progress per target and ImageSet; **Settings** tab to edit registry, credentials, concurrency, batch size and intervals |
-| **ImageSet detail** | Counters and conditions; per-tab editing of **Operators** (catalog list), **Catalogs** (package/channel/version filters via the catalog browser), **Releases**, **Helm**, **Additional Images**, **Blocked Images**; the `requireSignedImages` switch; **Recollect** and **Force Resync** buttons; download links for IDMS/ITMS/CatalogSource |
+| **MirrorTargets** | Progress per target and ImageSet; **Settings** tab to edit registry, credentials, concurrency, batch size, intervals and the RHACS scanner database; **Detach from target** to stop mirroring an ImageSet without deleting it |
+| **ImageSets** | All ImageSets with their targets, including those no target lists |
+| **ImageSet detail** | Counters and conditions per target; per-tab editing of **Operators** (catalog list), **Catalogs** (package/channel/version filters via the catalog browser), **Releases**, **Helm**, **Additional Images**, **Blocked Images**; architectures and the `requireSignedImages` switch; **Recollect** and **Force Resync** buttons; **Resources** with IDMS/ITMS, release signatures and catalog manifests |
 | **Catalog browser** | Upstream packages and channels on the left, your selection on the right; add whole packages or single channels, set `minVersion`/`maxVersion` per channel, save |
-| **Pending & Failed Images** | Pending and failed images, including permanently failed images that are not actively queued, with their state, registry error (if any), retry count and owning ImageSet |
+| **Pending & Failed Images** | Queued, retry-scheduled and permanently failed images with their registry error (if any), retry count, next retry and owning ImageSet; filter by target, ImageSet, state or text |
 
 The cross-target page is **Pending & Failed Images**; a target-scoped page is
 **Pending & Failed Images — &lt;target&gt;**. The existing `/oc-mirror/failed` and
@@ -129,6 +154,16 @@ State-specific **Failed** labels still identify genuinely failed images.
 
 The plugin is removed together with its resources when the operator is uninstalled
 (finalizer `mirror.openshift.io/plugin-cleanup` on the `ConsolePlugin` CR).
+
+### Finding resources from an ImageSet
+
+Open **ImageSets → ImageSet → Resources**. Mirror sets and release signatures
+apply to the whole selected target, including its other ImageSets. The catalog
+section lists generated OLM manifests for catalogs configured by this ImageSet.
+A configured catalog can be waiting for its manifests; an ImageSet without
+operators has no catalog manifests. Preview, copy and download use the caller's
+permissions. With `platform.graph`, the target-wide resources include the
+`UpdateService` manifest, or the reason it is missing.
 
 ## MirrorExport: resolve without copying
 
@@ -173,7 +208,7 @@ and writes the ConfigMap `<name>-artifacts`:
 
 | Key | Content |
 |---|---|
-| `manifest.json` | `{"images": [{"source", "destination", "origin", "bundleRef"}]}` — every image to copy, with its destination under `destination.registry` |
+| `manifest.json` | `{"images": [{"source", "destination", "origin", "bundleRef"}], "warnings": [...]}` — every image to copy, with its destination under `destination.registry`; `warnings` only appears when the selected major versions have [no supported upgrade path](configuration/imagesets.md#cross-major-upgrades-4x-to-5x) |
 | `buildspec.json` | Catalogs to build (`sourceCatalog`, `targetRef`, `packages`/`full`) and whether a graph-data image is wanted — content that must be **built**, not copied |
 | `idms.yaml`, `itms.yaml` | Mirror rules for the destination |
 | `update-service.yaml` | `UpdateService` manifest for the destination when `platform.graph: true` and the export plan resolves a single unambiguous release payload repository (omitted with a diagnostic otherwise; never auto-applied) |
@@ -195,36 +230,3 @@ the operator's scope — `catalog-builder` and `oc-mirror` can do both.
 `MirrorExport` status: `Ready=False/ExportBuildRunning` while the Job runs,
 `Ready=True/Rendered` when the artifacts are written, `Ready=False/ExportBuildFailed`
 with the Job's log holding the reason.
-
-### Configuring generated CatalogSources
-
-Set options on the corresponding entry in `spec.mirror.operators` of an
-ImageSet or MirrorExport. For example:
-
-```yaml
-operators:
-  - catalog: registry.redhat.io/redhat/redhat-operator-index:v4.20
-    catalogSource:
-      pollIntervalMinutes: 30
-      securityContextConfig: restricted
-```
-
-The downloaded CatalogSource uses the resolved mirror image. OLM Classic
-polls it at the configured interval and applies the security mode to its
-gRPC pod. Omit both options for the default ten-minute polling interval and
-OLM-selected security context. These settings apply only to the OLM Classic manifest.
-
-When multiple ImageSets on one target select the same catalog, the manager
-renders one CatalogSource for that source. Use identical consumer options in
-each ImageSet: the last entry visited by the manager supplies the options.
-The ImageSet console marks catalogs with configured CatalogSource options
-and preserves those options when editing the operator list.
-
-### Finding resources from an ImageSet
-
-Open **ImageSets → ImageSet → Resources**. Mirror sets and release signatures
-apply to the whole selected target, including its other ImageSets. The catalog
-section lists generated OLM manifests for catalogs configured by this ImageSet.
-A configured catalog can be waiting for its manifests; an ImageSet without
-operators has no catalog manifests. Preview, copy and download use the caller's
-permissions. Generated UpdateService support is tracked in [#322](https://github.com/mariusbertram/oc-mirror-operator/issues/322).

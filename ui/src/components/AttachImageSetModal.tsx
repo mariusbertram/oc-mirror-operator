@@ -93,7 +93,7 @@ export const AttachImageSetModal: React.FC<AttachImageSetModalProps> = ({
         target.namespace,
         target.name,
         selectedCandidate.name,
-        target.resourceVersion,
+        target.generation,
       );
       onAttached(selectedCandidate.name, selectedCandidate.otherTargets);
     } catch (e: unknown) {
