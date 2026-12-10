@@ -241,8 +241,8 @@ removed on upgrade.
 
 | Field | Type | Description |
 |---|---|---|
-| `targets[]` | list | One entry per MirrorTarget listing the ImageSet (key `mirrorTarget`): `registry`, `conditions` (`Ready` and `GraphReady` from its manager, `CatalogReady` and `MirrorComplete` from the controller), the counts, `failedImageDetails`, `observedGeneration`, `lastSuccessfulPollTime`, and trigger/catalog-build bookkeeping. |
-| `conditions` | []Condition | `Ready`, `CatalogReady`, `MirrorComplete` — summarised over `targets[]` (see below). |
+| `targets[]` | list | One entry per MirrorTarget listing the ImageSet (key `mirrorTarget`): `registry`, `conditions` (`Ready`, `GraphReady` and `UpgradePathReady` from its manager, `CatalogReady` and `MirrorComplete` from the controller), the counts, `failedImageDetails`, `observedGeneration`, `lastSuccessfulPollTime`, and trigger/catalog-build bookkeeping. |
+| `conditions` | []Condition | `Ready`, `CatalogReady`, `MirrorComplete`, `UpgradePathReady` — summarised over `targets[]` (see below). |
 | `totalImages`, `mirroredImages`, `pendingImages`, `failedImages` | int | Sum over `targets[]` (`failedImages` = permanently failed). With two MirrorTargets each image counts twice. |
 | `failedImageDetails[]` | list | Up to 20 permanently failed images: `source`, `destination`, `error`, `origin`. |
 | `observedGeneration` | int64 | Lowest spec generation any target has resolved without upstream errors. |
@@ -256,6 +256,7 @@ target.
 | Condition | Status | Reason | Meaning |
 |---|---|---|---|
 | `Ready` | True | `Collected` | Resolved (counts in the message). |
+| `Ready` | True | `CollectedWithWarnings` | Resolved, but there is an upgrade path warning (in the message). |
 | `Ready` | False | `Empty` | Nothing resolved yet. |
 | `Ready` | False | `Unbound` | No MirrorTarget lists this ImageSet. |
 | `Ready` | False | `Resolving` | Listed by a MirrorTarget whose manager has not resolved it yet. |
@@ -266,6 +267,8 @@ target.
 | `CatalogReady` | False | `CatalogBuildRunning` | Job running. |
 | `CatalogReady` | False | `CatalogBuildFailed` | Job failed. |
 | `GraphReady` | True / False | `GraphPublished` / `GraphPending` | Per target only, with `platform.graph`: whether the OSUS graph image is published. |
+| `UpgradePathReady` | True | `UpgradePathResolved` | Only with OCP channels of several major versions: the upgrade path between them is mirrored. |
+| `UpgradePathReady` | False | `NoUpgradePath` | No supported upgrade path between the selected major versions, or a required release failed signature verification. |
 | `MirrorComplete` | True | `MirroringComplete` | Every image is mirrored and the requested catalogs and graph image are ready. |
 | `MirrorComplete` | True | `EmptyPlan` | The current generation resolved to no images. |
 | `MirrorComplete` | False | `Unbound` | No MirrorTarget lists this ImageSet. |
@@ -274,6 +277,7 @@ target.
 | `MirrorComplete` | False | `CopiesPending` | Copies or retries are outstanding. |
 | `MirrorComplete` | False | `ImagesFailed` | Images failed permanently. |
 | `MirrorComplete` | False | `ArtifactsPending` | A catalog or the graph image is not ready. |
+| `MirrorComplete` | False | `NoUpgradePath` | Everything else is done, but `UpgradePathReady` is False. |
 | `MirrorComplete` | False | other | The reason of the target's `Ready=False`, e.g. `StateSaveFailed`. |
 
 ### Generated objects
@@ -306,7 +310,7 @@ Resolve content into downloadable artifacts without copying images. See
 
 | Field | Type | Description |
 |---|---|---|
-| `conditions` | []Condition | `Ready`: `ExportBuildRunning`, `Rendered` (True), `ExportBuildFailed`, `RBACFailed`, `ConfigMapFailed`. |
+| `conditions` | []Condition | `Ready`: `ExportBuildRunning`, `Rendered` (True), `RenderedWithWarnings` (True), `ExportBuildFailed`, `RBACFailed`, `ConfigMapFailed`. `UpgradePathReady=False`/`NoUpgradePath` when the selected major versions have no supported upgrade path; otherwise absent. |
 | `observedGeneration` | int64 | |
 | `totalImages` | int | Images in the rendered manifest. |
 | `artifactsConfigMap` | string | `<name>-artifacts`. |

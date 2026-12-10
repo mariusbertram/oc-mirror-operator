@@ -17,6 +17,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   generated per MirrorTarget and in MirrorExports with `platform.graph` (#322).
   It is never applied automatically; when the release repository is missing or
   ambiguous it is left out and the reason is reported.
+- Upgrades across major versions: when an ImageSet or MirrorExport lists OCP
+  channels of several majors (e.g. `stable-4.22` and `stable-5.0`), the
+  intermediate releases the upgrade needs are found per architecture and
+  mirrored as well (#366). Without a supported path the selected releases are
+  still mirrored, with `UpgradePathReady=False`/`NoUpgradePath`;
+  `MirrorComplete` then stays False.
+- `signatureVerification` and `requireSignedImages` recognise cosign v3
+  signatures (Sigstore bundles attached as OCI referrers) in addition to `.sig`
+  tags (#364).
 - `blockedImages[].matchMode: Regex` excludes images by an RE2 expression on the
   full source reference, in ImageSets and MirrorExports (#323). An invalid
   expression reports `Ready=False`/`InvalidBlockedImages` and keeps the last
@@ -39,6 +48,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PATCH /api/v1/targets/{namespace}/{name}/imagesets/{imageSet}/detach`.
 
 ### Changed
+- **Breaking:** the OLM bundle supports the `OwnNamespace` install mode only
+  (#363). OLM does not upgrade an installation in a global OperatorGroup such as
+  `openshift-operators`; move it to its own namespace first, see
+  [Upgrading](docs/upgrades.md#unreleased--ownnamespace-only-olm-install-mode-and-scoped-rbac).
+- `oc-mirror-manager-role` is a Role instead of a ClusterRole (#363).
+  Manifest-based installations delete the old RoleBinding and ClusterRole once
+  before upgrading, see
+  [Upgrading](docs/upgrades.md#manifest-based-upgrades-make-deploy--oc-mirror-operatoryaml).
 - The controller ServiceMonitor verifies the metrics certificate (#328).
   OpenShift provisions it; on other clusters the scrape fails until you do, see
   [Upgrading](docs/upgrades.md#unreleased--verified-controller-metrics-tls).
@@ -58,6 +75,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [Upgrading](docs/upgrades.md#unreleased--legacy-worker-rbac).
 
 ### Security
+- The controller no longer gets cluster-wide access to Secrets under a global
+  OperatorGroup, and outside its namespace its ConfigMap access is limited to
+  the console dashboard (plus `create`) (#363).
 - Worker and catalog-builder pods no longer mount a Kubernetes API token (#332).
 - Release workflows pin external actions to full commit SHAs, checked in CI
   (#321).
