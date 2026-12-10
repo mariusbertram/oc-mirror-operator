@@ -123,14 +123,23 @@ target registry stay intact and are not re-copied.
    Note the Secret names referenced by `spec.authSecret` (and any `spec.caBundle`
    ConfigMaps or `spec.proxy` Secrets) on your `MirrorTarget` and `MirrorExport` CRs.
 
-2. **Uninstall the global OLM Subscription and CSV** (OLM keeps CRDs intact, so
-   existing CRs and registry contents are preserved):
+2. **Uninstall the global OLM Subscription and CSV, and stop the old managers** (OLM
+   keeps CRDs intact, so existing CRs and registry contents are preserved):
    ```bash
    kubectl -n "$OLD_NS" delete subscription oc-mirror --ignore-not-found
    kubectl -n "$OLD_NS" delete csv -l operators.coreos.com/oc-mirror."$OLD_NS" --ignore-not-found
+   kubectl -n "$OLD_NS" wait --for=delete pod \
+     -l app.kubernetes.io/name=oc-mirror,control-plane=controller-manager --timeout=120s
    ```
-   Wait until the old controller pod terminates so two controllers never reconcile the
-   same target registry at once.
+   The `<target>-manager` Deployments are owned by their `MirrorTarget` CRs, so they
+   survive CSV deletion. Once the old controller pod is gone (so it will not scale them
+   back up), scale the old manager Deployments to zero and remove any remaining worker
+   pods so the old and new managers never write to the same target registry at once:
+   ```bash
+   kubectl -n "$OLD_NS" scale deployment -l app=oc-mirror-manager --replicas=0
+   kubectl -n "$OLD_NS" wait --for=delete pod -l app=oc-mirror-manager --timeout=120s
+   kubectl -n "$OLD_NS" delete pod -l app=oc-mirror-worker --ignore-not-found
+   ```
 
 3. **Install the operator in a dedicated `OwnNamespace` namespace** (see also
    [Setup](setup.md#option-a-olm-recommended-for-openshift)):
@@ -174,11 +183,17 @@ target registry stay intact and are not re-copied.
      images that are already present.
 
 5. **Clean up the old CRs in `$OLD_NS`** once `$NEW_NS` reports `Ready`:
-   If any old CR in `$OLD_NS` still holds the `mirror.openshift.io/cleanup` finalizer
-   from the uninstalled controller, verify that `$NEW_NS` is healthy and then clear the
-   stale finalizer before deleting the old CR (without triggering registry deletion):
+   Each old `MirrorTarget` still carries the `mirror.openshift.io/cleanup` finalizer
+   from the uninstalled controller, so deleting it without clearing the finalizer first
+   would leave it stuck in `Terminating`. Verify that `$NEW_NS` is healthy, then clear
+   the stale finalizer and delete the old CRs (this does not delete images from the
+   target registry, and Kubernetes garbage-collects the owned manager Deployments and
+   state ConfigMaps in `$OLD_NS`):
    ```bash
-   kubectl -n "$OLD_NS" get mirrortargets,imagesets,mirrorexports
+   for mt in $(kubectl -n "$OLD_NS" get mirrortargets -o jsonpath='{.items[*].metadata.name}'); do
+     kubectl -n "$OLD_NS" patch mirrortarget "$mt" --type=merge -p '{"metadata":{"finalizers":null}}'
+   done
+   kubectl -n "$OLD_NS" delete mirrortargets,imagesets,mirrorexports --all
    ```
 
 #### Manifest-based upgrades (`make deploy` / `oc-mirror-operator.yaml`)
