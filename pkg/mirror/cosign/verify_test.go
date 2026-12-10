@@ -28,11 +28,17 @@ import (
 	mirrorclient "github.com/mariusbertram/oc-mirror-operator/pkg/mirror/client"
 )
 
-const testImageDigest = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+const (
+	testImageDigest      = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	testOtherImageDigest = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+)
 
-// v2PingPath is the registry v2 API base path used as a liveness ping by
-// both regclient and the fake registries below.
-const v2PingPath = "/v2/"
+// v2PingPath and v2BasePath are the registry v2 API base paths used as a
+// liveness ping by both regclient and the fake registries below.
+const (
+	v2PingPath = "/v2/"
+	v2BasePath = "/v2"
+)
 
 func generateTestKeyPair(t *testing.T) (*ecdsa.PrivateKey, []byte) {
 	t.Helper()
@@ -164,7 +170,7 @@ func fakeSignatureRegistry(t *testing.T, imageDigest string, layers []signatureL
 	mux.HandleFunc(v2PingPath, func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
 		switch {
-		case path == v2PingPath || path == "/v2":
+		case path == v2PingPath || path == v2BasePath:
 			w.WriteHeader(http.StatusOK)
 		case strings.Contains(path, "/manifests/"+sigTag):
 			w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
@@ -210,7 +216,7 @@ func fakeManifestListSignatureRegistry(t *testing.T, imageDigest string) string 
 	mux.HandleFunc(v2PingPath, func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
 		switch {
-		case path == v2PingPath || path == "/v2":
+		case path == v2PingPath || path == v2BasePath:
 			w.WriteHeader(http.StatusOK)
 		case strings.Contains(path, "/manifests/"+sigTag):
 			w.Header().Set("Content-Type", "application/vnd.oci.image.index.v1+json")
@@ -331,11 +337,10 @@ func TestVerifyImageSignature_WrongKey(t *testing.T) {
 
 func TestVerifyImageSignature_TamperedPayloadDigest(t *testing.T) {
 	priv, pubPEM := generateTestKeyPair(t)
-	otherDigest := "sha256:2222222222222222222222222222222222222222222222222222222222222222"
 	// Payload is validly signed, but attests to a *different* image digest
 	// than the one we're asking to verify — must be rejected even though
 	// the cryptographic signature itself is valid.
-	payload := buildPayload(t, otherDigest)
+	payload := buildPayload(t, testOtherImageDigest)
 	sigB64 := base64.StdEncoding.EncodeToString(signPayload(t, priv, payload))
 
 	host := fakeSignatureRegistry(t, testImageDigest, []signatureLayer{{payload: payload, sigB64: sigB64}})
@@ -491,8 +496,7 @@ func TestHasValidSignature_KeylessWithMismatchedCert(t *testing.T) {
 
 func TestHasValidSignature_TamperedPayloadDigest(t *testing.T) {
 	priv, _ := generateTestKeyPair(t)
-	otherDigest := "sha256:2222222222222222222222222222222222222222222222222222222222222222"
-	payload := buildPayload(t, otherDigest)
+	payload := buildPayload(t, testOtherImageDigest)
 	sigB64 := base64.StdEncoding.EncodeToString(signPayload(t, priv, payload))
 
 	host := fakeSignatureRegistry(t, testImageDigest, []signatureLayer{{payload: payload, sigB64: sigB64}})

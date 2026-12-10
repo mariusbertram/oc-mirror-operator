@@ -138,10 +138,9 @@ see [Controller metrics certificates](reference/metrics.md#controller-metrics-ce
 Release images are now signed with cosign v3. Signatures, SBOM and OpenVEX
 attestations are stored in the Sigstore bundle format as OCI referrers. There
 are no longer `sha256-<digest>.sig` and `.att` tags. To verify a release, use
-cosign v3 or later; cosign v2 reports `no signatures found`. When you mirror
-the operator's own images, `requireSignedImages` and catalog
-`signatureVerification` do not yet recognise referrer-based signatures
-([#362](https://github.com/mariusbertram/oc-mirror-operator/issues/362)).
+cosign v3 or later; cosign v2 reports `no signatures found`. Both
+`requireSignedImages` and catalog `signatureVerification` recognise cosign v3
+Sigstore bundle referrers in addition to legacy `.sig` tags.
 
 ### v0.1.14 — one ImageSet, several MirrorTargets
 
