@@ -644,7 +644,7 @@ func (s *Server) handleTargetDetail(w http.ResponseWriter, r *http.Request) {
 	if err := c.List(r.Context(), &isList, client.InNamespace(ns)); err != nil {
 		incomplete = true
 	}
-	catalogToISes, iseToCatalogs := buildCatalogOwnershipMaps(isList.Items, mt, preCatalogCMs.Items)
+	catalogToISes, iseToCatalogs, iseToConfigured := buildCatalogOwnershipMaps(isList.Items, mt, preCatalogCMs.Items)
 
 	// Discover per-catalog ConfigMaps to build catalog summaries (reuse the already-fetched list).
 	catalogs := make([]CatalogSummary, 0)
@@ -697,7 +697,10 @@ func (s *Server) handleTargetDetail(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	hasPlatformMap := make(map[string]bool, len(mt.Spec.ImageSets))
+	// Index every observed ImageSet in the namespace (not only this target's).
+	// Key presence is also used below to determine entry.Found for ImageSets
+	// that are still awaiting their first reconciliation.
+	hasPlatformMap := make(map[string]bool, len(isList.Items))
 	for _, is := range isList.Items {
 		hasPlatformMap[is.Name] = len(is.Spec.Mirror.Platform.Channels) > 0
 	}
@@ -714,8 +717,7 @@ func (s *Server) handleTargetDetail(w http.ResponseWriter, r *http.Request) {
 	for _, name := range mt.Spec.ImageSets {
 		entry := summaryForImageSet(name, statusByName)
 		entry.HasPlatform = hasPlatformMap[name]
-		entry.ConfiguredCatalogs = iseToCatalogs[name]
-		entry.Resources = catalogLinksForImageSet(resources, entry.ConfiguredCatalogs)
+		entry.Resources, entry.ConfiguredCatalogs = catalogResourcesForImageSet(resources, iseToConfigured[name])
 		// Before the first reconciliation, an observed CR is already editable.
 		if entry.AwaitingReconcile {
 			_, entry.Found = hasPlatformMap[name]
@@ -747,12 +749,24 @@ func (s *Server) handleTargetDetail(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, detail)
 }
 
+// configuredCatalog tracks both slug forms for a single configured operator
+// catalog: cmSlug from the packages ConfigMap label (which can be a legacy
+// format) and currentSlug from mirrorresources.CatalogSlug(source), which
+// saveGlobalResources uses for keys in the resources ConfigMap.
+type configuredCatalog struct {
+	cmSlug      string
+	currentSlug string
+}
+
 // buildCatalogOwnershipMaps derives the catalog↔ImageSet association from the
 // already-fetched packages ConfigMap list and the ImageSet operator specs.
-// It returns two maps: slug→[]imageSetName and imageSetName→[]slug.
-func buildCatalogOwnershipMaps(sets []mirrorv1alpha1.ImageSet, mt *mirrorv1alpha1.MirrorTarget, cms []corev1.ConfigMap) (map[string][]string, map[string][]string) {
+// It returns three maps: slug→[]imageSetName, imageSetName→[]slug (keyed to
+// packages ConfigMap slugs), and imageSetName→[]configuredCatalog (carrying
+// both the packages label slug and the current CatalogSlug).
+func buildCatalogOwnershipMaps(sets []mirrorv1alpha1.ImageSet, mt *mirrorv1alpha1.MirrorTarget, cms []corev1.ConfigMap) (map[string][]string, map[string][]string, map[string][]configuredCatalog) {
 	catalogToISes := make(map[string][]string)
 	iseToCatalogs := make(map[string][]string)
+	iseToConfigured := make(map[string][]configuredCatalog)
 
 	sourceCatalogToSlug := make(map[string]string)
 	for _, pcm := range cms {
@@ -773,15 +787,20 @@ func buildCatalogOwnershipMaps(sets []mirrorv1alpha1.ImageSet, mt *mirrorv1alpha
 			continue
 		}
 		for _, op := range is.Spec.Mirror.Operators {
+			currentSlug := mirrorresources.CatalogSlug(op.Catalog)
 			slug := sourceCatalogToSlug[op.Catalog]
 			if slug == "" {
-				slug = mirrorresources.CatalogSlug(op.Catalog)
+				slug = currentSlug
 			}
 			catalogToISes[slug] = append(catalogToISes[slug], is.Name)
 			iseToCatalogs[is.Name] = append(iseToCatalogs[is.Name], slug)
+			iseToConfigured[is.Name] = append(iseToConfigured[is.Name], configuredCatalog{
+				cmSlug:      slug,
+				currentSlug: currentSlug,
+			})
 		}
 	}
-	return catalogToISes, iseToCatalogs
+	return catalogToISes, iseToCatalogs, iseToConfigured
 }
 
 func (s *Server) handleImageFailures(w http.ResponseWriter, r *http.Request) {
@@ -1096,14 +1115,54 @@ func (s *Server) serveConfigMapResource(w http.ResponseWriter, r *http.Request, 
 
 // --- helpers ---
 
-func catalogLinksForImageSet(resources []ResourceLink, slugs []string) []ResourceLink {
+// catalogResourcesForImageSet returns the catalog manifest links belonging to
+// an ImageSet and the resolved configured catalog slugs matching them. Both the
+// packages ConfigMap label slug and the current CatalogSlug(source) are matched
+// so legacy-format packages labels still resolve manifests written under the
+// current slug format (and vice versa).
+func catalogResourcesForImageSet(resources []ResourceLink, configured []configuredCatalog) ([]ResourceLink, []string) {
+	resourceSlugs := make(map[string]bool)
+	for _, link := range resources {
+		if link.CatalogSlug != "" {
+			resourceSlugs[link.CatalogSlug] = true
+		}
+	}
+
+	allowed := make(map[string]bool, len(configured)*2)
+	resolvedSlugs := make([]string, 0, len(configured))
+	for _, cat := range configured {
+		if cat.currentSlug != "" {
+			allowed[cat.currentSlug] = true
+		}
+		if cat.cmSlug != "" {
+			allowed[cat.cmSlug] = true
+		}
+		var chosen string
+		switch {
+		case cat.currentSlug != "" && resourceSlugs[cat.currentSlug]:
+			chosen = cat.currentSlug
+		case cat.cmSlug != "" && resourceSlugs[cat.cmSlug]:
+			chosen = cat.cmSlug
+		case cat.currentSlug != "":
+			chosen = cat.currentSlug
+		case cat.cmSlug != "":
+			chosen = cat.cmSlug
+		}
+		if chosen != "" && !slices.Contains(resolvedSlugs, chosen) {
+			resolvedSlugs = append(resolvedSlugs, chosen)
+		}
+	}
+
 	out := []ResourceLink{}
 	for _, link := range resources {
-		if link.CatalogSlug != "" && slices.Contains(slugs, link.CatalogSlug) {
+		if link.CatalogSlug != "" && allowed[link.CatalogSlug] {
 			out = append(out, link)
 		}
 	}
-	return out
+	if len(resolvedSlugs) == 0 {
+		return out, nil
+	}
+	return out, resolvedSlugs
 }
 
 func buildResourceLinks(mtName string, cm *corev1.ConfigMap) []ResourceLink {

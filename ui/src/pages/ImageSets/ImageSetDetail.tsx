@@ -413,8 +413,7 @@ export const ImageSetDetail: React.FC = () => {
   if (!is || !target) return null;
 
   const status = computeStatus(is.total, is.mirrored, is.pending, is.failed);
-  const targetResources = target.resources.filter((r) => r.type === 'yaml' && !r.catalogSlug &&
-    !r.name.startsWith('CatalogSource') && !r.name.startsWith('ClusterCatalog'));
+  const targetResources = target.resources.filter((r) => r.type === 'yaml' && !r.catalogSlug);
   const configuredCatalogs = is.configuredCatalogs ?? is.catalogs;
   const targetCatalogs = target.catalogs;
   const imageSetCatalogs = targetCatalogs.filter((c) => is.catalogs.includes(c.slug));
