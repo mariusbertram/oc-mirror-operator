@@ -363,6 +363,7 @@ func summarizeTargets(is *mirrorv1alpha1.ImageSet) {
 		setCondition(&st.Conditions, conditionTypeReady, metav1.ConditionFalse, reasonUnbound,
 			fmt.Sprintf("no MirrorTarget references ImageSet %s", is.Name), is.Generation)
 		apimeta.RemoveStatusCondition(&st.Conditions, conditionCatalogReady)
+		apimeta.RemoveStatusCondition(&st.Conditions, conditionTypeUpgradePathReady)
 		return
 	}
 
@@ -398,6 +399,7 @@ func summarizeTargets(is *mirrorv1alpha1.ImageSet) {
 
 	summarizeCondition(is, conditionTypeReady, true)
 	summarizeCondition(is, conditionCatalogReady, false)
+	summarizeCondition(is, conditionTypeUpgradePathReady, false)
 }
 
 // summarizeCondition sets the top-level condition condType from the targets'

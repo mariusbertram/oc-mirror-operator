@@ -20,12 +20,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -179,18 +181,29 @@ func (r *MirrorExportReconciler) recordSuccess(ctx context.Context, me *mirrorv1
 	}
 
 	total := 0
+	var warnings []string
 	if raw, ok := cm.Data["manifest.json"]; ok {
 		var manifest export.Manifest
 		if err := json.Unmarshal([]byte(raw), &manifest); err == nil {
 			total = len(manifest.Images)
+			warnings = manifest.Warnings
 		}
 	}
 
 	me.Status.ArtifactsConfigMap = cmName
 	me.Status.LastRenderedSignature = sig
 	me.Status.TotalImages = total
-	setCondition(&me.Status.Conditions, conditionTypeReady, metav1.ConditionTrue,
-		"Rendered", "content resolved and artifacts published", me.Generation)
+	if len(warnings) > 0 {
+		warnMsg := strings.Join(warnings, "; ")
+		setCondition(&me.Status.Conditions, conditionTypeUpgradePathReady, metav1.ConditionFalse,
+			"NoUpgradePath", warnMsg, me.Generation)
+		setCondition(&me.Status.Conditions, conditionTypeReady, metav1.ConditionTrue,
+			"RenderedWithWarnings", fmt.Sprintf("content resolved and artifacts published with warnings: %s", warnMsg), me.Generation)
+	} else {
+		apimeta.RemoveStatusCondition(&me.Status.Conditions, conditionTypeUpgradePathReady)
+		setCondition(&me.Status.Conditions, conditionTypeReady, metav1.ConditionTrue,
+			"Rendered", "content resolved and artifacts published", me.Generation)
+	}
 	return r.Status().Update(ctx, me)
 }
 

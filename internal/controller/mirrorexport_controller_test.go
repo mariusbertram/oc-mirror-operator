@@ -162,6 +162,44 @@ var _ = Describe("MirrorExport Controller", func() {
 				return false
 			}, meTimeout, meInterval).Should(BeTrue())
 		})
+
+		It("surfaces manifest NoUpgradePath warnings via UpgradePathReady=False and RenderedWithWarnings", func() {
+			reconciler := newMirrorExportReconciler()
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: namespacedName})
+			Expect(err).NotTo(HaveOccurred())
+
+			cm := &corev1.ConfigMap{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: ArtifactsConfigMapName(exportName), Namespace: "default"}, cm)).To(Succeed())
+			cm.Data = map[string]string{
+				"manifest.json": `{"images":[{"source":"a","destination":"b"}],"warnings":["NoUpgradePath: no path from 4.22.0 to 5.0.0 for amd64"]}`,
+			}
+			Expect(k8sClient.Update(ctx, cm)).To(Succeed())
+
+			job := &batchv1.Job{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: exportbuilder.JobName(exportName), Namespace: "default"}, job)).To(Succeed())
+			job.Status.Succeeded = 1
+			Expect(k8sClient.Status().Update(ctx, job)).To(Succeed())
+
+			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: namespacedName})
+			Expect(err).NotTo(HaveOccurred())
+
+			me := &mirrorv1alpha1.MirrorExport{}
+			Eventually(func() bool {
+				if err := k8sClient.Get(ctx, namespacedName, me); err != nil {
+					return false
+				}
+				var hasReadyWarn, hasNoPath bool
+				for _, c := range me.Status.Conditions {
+					if c.Type == conditionTypeReady && c.Status == metav1.ConditionTrue && c.Reason == "RenderedWithWarnings" {
+						hasReadyWarn = true
+					}
+					if c.Type == conditionTypeUpgradePathReady && c.Status == metav1.ConditionFalse && c.Reason == "NoUpgradePath" {
+						hasNoPath = true
+					}
+				}
+				return hasReadyWarn && hasNoPath
+			}, meTimeout, meInterval).Should(BeTrue())
+		})
 	})
 
 	Context("When the MirrorExport no longer exists", func() {

@@ -176,10 +176,33 @@ func (m *MirrorManager) writeCatalogPackagesCM(ctx context.Context, slug string,
 // transient upstream hiccup would have its ObservedGeneration/
 // LastSuccessfulPollTime advanced anyway, and the newly-added content would
 // not be picked up again until the next scheduled poll.
+type releaseResolveResult struct {
+	annoChanged   bool
+	hadError      bool
+	hasCrossMajor bool
+	warnings      []string
+}
+
+type imageSetResolveResult struct {
+	state         imagestate.ImageState
+	stateChanged  bool
+	hadError      bool
+	hasCrossMajor bool
+	warnings      []string
+}
+
 func (m *MirrorManager) resolveImageSet(ctx context.Context, is *mirrorv1alpha1.ImageSet, mt *mirrorv1alpha1.MirrorTarget, currentState imagestate.ImageState) (newState imagestate.ImageState, stateChanged bool, hadError bool, err error) {
+	res, err := m.resolveImageSetWithResult(ctx, is, mt, currentState)
+	if err != nil {
+		return nil, false, res.hadError, err
+	}
+	return res.state, res.stateChanged, res.hadError, nil
+}
+
+func (m *MirrorManager) resolveImageSetWithResult(ctx context.Context, is *mirrorv1alpha1.ImageSet, mt *mirrorv1alpha1.MirrorTarget, currentState imagestate.ImageState) (imageSetResolveResult, error) {
 	matches, err := mirror.CompileBlockedImages(is.Spec.Mirror.BlockedImages)
 	if err != nil {
-		return nil, false, true, err
+		return imageSetResolveResult{hadError: true}, err
 	}
 	if currentState == nil {
 		currentState = make(imagestate.ImageState)
@@ -198,7 +221,7 @@ func (m *MirrorManager) resolveImageSet(ctx context.Context, is *mirrorv1alpha1.
 	forceCollect := recollect || hasForeignDestinations(currentState, mt.Spec.Registry)
 	newAnnotations := copyMap(annotations)
 
-	newState = make(imagestate.ImageState, len(currentState))
+	newState := make(imagestate.ImageState, len(currentState))
 	// Pre-populate with entries this method does NOT own (legacy / unknown
 	// origins) so we don't accidentally drop them.
 	for dest, entry := range currentState {
@@ -211,22 +234,22 @@ func (m *MirrorManager) resolveImageSet(ctx context.Context, is *mirrorv1alpha1.
 		}
 	}
 
-	_, releaseHadError, err := m.resolveReleaseSection(ctx, collector, is, mt, currentState, newState, newAnnotations, forceCollect)
+	relRes, err := m.resolveReleaseSectionWithResult(ctx, collector, is, mt, currentState, newState, newAnnotations, forceCollect)
 	if err != nil {
-		return nil, false, false, fmt.Errorf("resolve releases: %w", err)
+		return imageSetResolveResult{}, fmt.Errorf("resolve releases: %w", err)
 	}
-	hadError = hadError || releaseHadError
+	hadError := relRes.hadError
 
 	_, operatorHadError, err := m.resolveOperatorSection(ctx, collector, resolver, is, mt, currentState, newState, newAnnotations, forceCollect)
 	if err != nil {
-		return nil, false, false, fmt.Errorf("resolve operators: %w", err)
+		return imageSetResolveResult{}, fmt.Errorf("resolve operators: %w", err)
 	}
 	hadError = hadError || operatorHadError
 
 	// Additional images are cheap to enumerate; always re-collected.
 	additional, err := collector.CollectAdditional(ctx, &is.Spec, mt, nil)
 	if err != nil {
-		return nil, false, false, fmt.Errorf("collect additional images: %w", err)
+		return imageSetResolveResult{}, fmt.Errorf("collect additional images: %w", err)
 	}
 	mergeIntoStateWithSig(newState, additional, imagestate.OriginAdditional, "", "additional", currentState)
 
@@ -259,8 +282,14 @@ func (m *MirrorManager) resolveImageSet(ctx context.Context, is *mirrorv1alpha1.
 	// ImageSet itself. Recollect bookkeeping is the caller's as well.
 	is.Annotations = newAnnotations
 
-	stateChanged = !equalState(currentState, newState)
-	return newState, stateChanged, hadError, nil
+	stateChanged := !equalState(currentState, newState)
+	return imageSetResolveResult{
+		state:         newState,
+		stateChanged:  stateChanged,
+		hadError:      hadError,
+		hasCrossMajor: relRes.hasCrossMajor,
+		warnings:      relRes.warnings,
+	}, nil
 }
 
 // buildCollector returns a Collector + CatalogResolver pair using
@@ -435,7 +464,9 @@ func (m *MirrorManager) resolveGraphImage(ctx context.Context, is *mirrorv1alpha
 // probe/collect (as opposed to a legitimate cache hit or an empty match set)
 // and had to fall back to carrying over its previous state — see
 // resolveImageSet's doc comment for why the caller needs this.
-func (m *MirrorManager) resolveReleaseSection( //nolint:unparam
+//
+//nolint:unparam
+func (m *MirrorManager) resolveReleaseSection(
 	ctx context.Context,
 	collector *mirror.Collector,
 	is *mirrorv1alpha1.ImageSet,
@@ -444,25 +475,46 @@ func (m *MirrorManager) resolveReleaseSection( //nolint:unparam
 	newState imagestate.ImageState,
 	annotations map[string]string,
 	recollect bool,
-) (annoChanged bool, hadError bool, err error) { //nolint:unparam
+) (annoChanged bool, hadError bool, err error) {
+	res, err := m.resolveReleaseSectionWithResult(ctx, collector, is, mt, currentState, newState, annotations, recollect)
+	return res.annoChanged, res.hadError, err
+}
+
+//nolint:unparam
+func (m *MirrorManager) resolveReleaseSectionWithResult(
+	ctx context.Context,
+	collector *mirror.Collector,
+	is *mirrorv1alpha1.ImageSet,
+	mt *mirrorv1alpha1.MirrorTarget,
+	currentState imagestate.ImageState,
+	newState imagestate.ImageState,
+	annotations map[string]string,
+	recollect bool,
+) (res releaseResolveResult, err error) {
 	arch := is.Spec.Mirror.Platform.Architectures
 	if len(arch) == 0 {
 		arch = []string{"amd64"}
 	}
+
+	resolutionsByArch := make(map[string][]release.ChannelResolution, len(arch))
+	channelByName := make(map[string]mirrorv1alpha1.ReleaseChannel, len(is.Spec.Mirror.Platform.Channels))
+	anyOCPChannelFailed := false
 
 	for _, ch := range is.Spec.Mirror.Platform.Channels {
 		sig := mirrorv1alpha1.ReleaseChannelSignature(ch, arch, is.Spec.Mirror.Platform.KubeVirtContainer)
 		annoKey := mirrorv1alpha1.ReleaseDigestAnnotationKey(sig)
 		cached := annotations[annoKey]
 		originRef := fmt.Sprintf("%s [%s]", ch.Name, strings.Join(arch, ","))
+		isOCP := ch.Type == "" || ch.Type == mirrorv1alpha1.TypeOCP
 
 		// Every architecture has its own Cincinnati graph and payloads.
 		nodesByArch := make(map[string][]release.Node, len(arch))
+		graphsByArch := make(map[string]*release.Graph, len(arch))
 		var verifiedNodes []release.Node
 		var probeErr error
 		rejected := false
 		for _, a := range arch {
-			payloadNodes, resolveErr := collector.ResolveReleasePayloadNodes(ctx, ch, a)
+			payloadNodes, g, resolveErr := collector.ResolveReleasePayloadNodesWithGraph(ctx, ch, a)
 			if resolveErr != nil {
 				probeErr = fmt.Errorf("%s: %w", a, resolveErr)
 				break
@@ -473,12 +525,16 @@ func (m *MirrorManager) resolveReleaseSection( //nolint:unparam
 				break
 			}
 			nodesByArch[a] = verified
+			graphsByArch[a] = g
 			verifiedNodes = append(verifiedNodes, verified...)
 		}
 		if probeErr != nil {
 			oclog.Printf("Warning: probe release channel %s: %v\n", ch.Name, probeErr)
 			carryOverByOriginAndSig(currentState, newState, imagestate.OriginRelease, sig, originRef)
-			hadError = true
+			res.hadError = true
+			if isOCP {
+				anyOCPChannelFailed = true
+			}
 			continue
 		}
 		if rejected || len(verifiedNodes) == 0 {
@@ -488,8 +544,20 @@ func (m *MirrorManager) resolveReleaseSection( //nolint:unparam
 			// than the next poll when nodes were actually found and rejected
 			// by verification — no nodes at all (no versions in the
 			// configured range yet) is a legitimate, stable outcome.
-			hadError = hadError || rejected
+			res.hadError = res.hadError || rejected
+			if rejected && isOCP {
+				anyOCPChannelFailed = true
+			}
 			continue
+		}
+
+		channelByName[ch.Name] = ch
+		for _, a := range arch {
+			resolutionsByArch[a] = append(resolutionsByArch[a], release.ChannelResolution{
+				Channel: mirror.ReleaseChannelSpec(ch),
+				Nodes:   nodesByArch[a],
+				Graph:   graphsByArch[a],
+			})
 		}
 
 		freshSig := release.ResolvedSignature(release.NodeImages(verifiedNodes))
@@ -498,11 +566,11 @@ func (m *MirrorManager) resolveReleaseSection( //nolint:unparam
 			continue
 		}
 
-		images, err := collector.CollectReleasesForChannel(ctx, &is.Spec, mt, ch, nodesByArch)
-		if err != nil {
-			oclog.Printf("Warning: collect release channel %s: %v\n", ch.Name, err)
+		images, collectErr := collector.CollectReleasesForChannel(ctx, &is.Spec, mt, ch, nodesByArch)
+		if collectErr != nil {
+			oclog.Printf("Warning: collect release channel %s: %v\n", ch.Name, collectErr)
 			carryOverByOriginAndSig(currentState, newState, imagestate.OriginRelease, sig, originRef)
-			hadError = true
+			res.hadError = true
 			continue
 		}
 		mergeIntoStateWithSig(newState, images, imagestate.OriginRelease, sig, originRef, currentState)
@@ -514,10 +582,119 @@ func (m *MirrorManager) resolveReleaseSection( //nolint:unparam
 
 		if annotations[annoKey] != freshSig {
 			annotations[annoKey] = freshSig
-			annoChanged = true
+			res.annoChanged = true
 		}
 	}
-	return annoChanged, hadError, nil
+
+	if len(is.Spec.Mirror.Platform.Channels) > 1 {
+		m.resolveCrossMajorBridge(ctx, collector, is, mt, arch, resolutionsByArch, channelByName, anyOCPChannelFailed, currentState, newState, annotations, recollect, &res)
+	}
+
+	return res, nil
+}
+
+// resolveCrossMajorBridge resolves required intermediate bridge releases across
+// explicit cross-major OCP channel selections (e.g. 4.x -> 5.x) per
+// architecture, reusing the graphs already fetched by resolveReleaseSection.
+// Bridge releases are verified through the same GPG signature pipeline as
+// normal channel releases and tracked under a dedicated bridge cache entry so
+// any upstream change in the required bridge path invalidates the cached plan.
+func (m *MirrorManager) resolveCrossMajorBridge(
+	ctx context.Context,
+	collector *mirror.Collector,
+	is *mirrorv1alpha1.ImageSet,
+	mt *mirrorv1alpha1.MirrorTarget,
+	arch []string,
+	resolutionsByArch map[string][]release.ChannelResolution,
+	channelByName map[string]mirrorv1alpha1.ReleaseChannel,
+	anyOCPChannelFailed bool,
+	currentState imagestate.ImageState,
+	newState imagestate.ImageState,
+	annotations map[string]string,
+	recollect bool,
+	res *releaseResolveResult,
+) {
+	bridgeSig := mirrorv1alpha1.ReleaseBridgeSignature(is.Spec.Mirror.Platform.Channels, arch, is.Spec.Mirror.Platform.KubeVirtContainer)
+	bridgeAnnoKey := mirrorv1alpha1.ReleaseDigestAnnotationKey(bridgeSig)
+	bridgeOriginRef := fmt.Sprintf("cross-major bridge [%s]", strings.Join(arch, ","))
+
+	if anyOCPChannelFailed {
+		// Preserve previously mirrored bridge images across a transient probe or
+		// signature error on one of the participating channels.
+		carryOverByOriginAndSig(currentState, newState, imagestate.OriginRelease, bridgeSig, bridgeOriginRef)
+		return
+	}
+
+	bridgeNodesByArch := make(map[string][]release.Node, len(arch))
+	var allVerifiedBridgeNodes []release.Node
+	var bridgeWarnings []release.CrossMajorWarning
+	bridgeRejected := false
+
+	for _, a := range arch {
+		plan := release.ResolveCrossMajorForArch(a, resolutionsByArch[a])
+		if plan == nil {
+			continue
+		}
+		res.hasCrossMajor = true
+		if plan.Warning != nil {
+			oclog.Printf("Warning: %s\n", plan.Warning.Message)
+			bridgeWarnings = append(bridgeWarnings, *plan.Warning)
+			res.warnings = append(res.warnings, plan.Warning.Message)
+		}
+		if len(plan.BridgeNodes) == 0 {
+			continue
+		}
+		srcCh := channelByName[plan.SourceChannel]
+		tgtCh := channelByName[plan.TargetChannel]
+		bridgeCh := mirrorv1alpha1.ReleaseChannel{
+			Name:                      fmt.Sprintf("%s->%s bridge", plan.SourceChannel, plan.TargetChannel),
+			Type:                      mirrorv1alpha1.TypeOCP,
+			SkipSignatureVerification: srcCh.SkipSignatureVerification && tgtCh.SkipSignatureVerification,
+		}
+		verified := m.verifyReleaseNodes(ctx, bridgeCh, plan.BridgeNodes)
+		if len(verified) < len(plan.BridgeNodes) {
+			bridgeRejected = true
+			msg := fmt.Sprintf("%s: required cross-major bridge release(s) from %s to %s for architecture %s failed signature verification and were skipped",
+				release.ReasonNoUpgradePath, plan.FromVersion, plan.ToVersion, a)
+			oclog.Printf("Warning: %s\n", msg)
+			res.warnings = append(res.warnings, msg)
+			continue
+		}
+		bridgeNodesByArch[a] = verified
+		allVerifiedBridgeNodes = append(allVerifiedBridgeNodes, verified...)
+	}
+
+	if !res.hasCrossMajor {
+		if _, exists := annotations[bridgeAnnoKey]; exists {
+			delete(annotations, bridgeAnnoKey)
+			res.annoChanged = true
+		}
+		return
+	}
+
+	if bridgeRejected {
+		carryOverByOriginAndSig(currentState, newState, imagestate.OriginRelease, bridgeSig, bridgeOriginRef)
+		res.hadError = true
+		return
+	}
+
+	freshBridgeSig := release.ResolvedBridgeSignature(bridgeNodesByArch, bridgeWarnings)
+	cachedBridge := annotations[bridgeAnnoKey]
+	if !recollect && cachedBridge != "" && cachedBridge == freshBridgeSig {
+		carryOverByOriginAndSig(currentState, newState, imagestate.OriginRelease, bridgeSig, bridgeOriginRef)
+		return
+	}
+
+	if len(allVerifiedBridgeNodes) > 0 {
+		bridgeImages := collector.CollectReleasesForNodes(ctx, &is.Spec, mt, bridgeNodesByArch)
+		mergeIntoStateWithSig(newState, bridgeImages, imagestate.OriginRelease, bridgeSig, bridgeOriginRef, currentState)
+		m.downloadSignaturesForNodes(ctx, allVerifiedBridgeNodes)
+	}
+
+	if annotations[bridgeAnnoKey] != freshBridgeSig {
+		annotations[bridgeAnnoKey] = freshBridgeSig
+		res.annoChanged = true
+	}
 }
 
 // signatureConfigMapName returns the name of the ConfigMap that stores release
@@ -931,6 +1108,9 @@ func pruneObsoleteCacheAnnotations(annotations map[string]string, is *mirrorv1al
 	}
 	for _, ch := range is.Spec.Mirror.Platform.Channels {
 		desired[mirrorv1alpha1.ReleaseDigestAnnotationKey(mirrorv1alpha1.ReleaseChannelSignature(ch, arch, is.Spec.Mirror.Platform.KubeVirtContainer))] = true
+	}
+	if len(is.Spec.Mirror.Platform.Channels) > 1 {
+		desired[mirrorv1alpha1.ReleaseDigestAnnotationKey(mirrorv1alpha1.ReleaseBridgeSignature(is.Spec.Mirror.Platform.Channels, arch, is.Spec.Mirror.Platform.KubeVirtContainer))] = true
 	}
 	for _, op := range is.Spec.Mirror.Operators {
 		desired[mirrorv1alpha1.CatalogDigestAnnotationKey(mirrorv1alpha1.OperatorEntrySignature(op))] = true

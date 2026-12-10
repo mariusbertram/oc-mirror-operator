@@ -18,12 +18,17 @@ package export
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	mirrorv1alpha1 "github.com/mariusbertram/oc-mirror-operator/api/v1alpha1"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror"
 	mirrorclient "github.com/mariusbertram/oc-mirror-operator/pkg/mirror/client"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/imagestate"
+	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/release"
 )
 
 // TestBuildManifest_AdditionalImages exercises BuildManifest end-to-end using
@@ -167,5 +172,98 @@ func TestManifestToImageState(t *testing.T) {
 	}
 	if entry.Origin != imagestate.OriginRelease {
 		t.Errorf("Origin = %q, want %q", entry.Origin, imagestate.OriginRelease)
+	}
+}
+
+func TestBuildManifest_CrossMajorBridgeAndWarnings(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		ch := r.URL.Query().Get("channel")
+		arch := r.URL.Query().Get("arch")
+		switch ch + ":" + arch {
+		case "stable-4.22:amd64":
+			_ = json.NewEncoder(w).Encode(release.Graph{
+				Nodes: []release.Node{
+					{Version: "4.22.0", Image: "quay.io/ocp/release@sha256:amd4220"},
+					{Version: "4.22.7", Image: "quay.io/ocp/release@sha256:amd4227"},
+				},
+				Edges: [][]int{{0, 1}},
+			})
+		case "stable-5.0:amd64":
+			_ = json.NewEncoder(w).Encode(release.Graph{
+				Nodes: []release.Node{
+					{Version: "4.22.7", Image: "quay.io/ocp/release@sha256:amd4227"},
+					{Version: "5.0.0", Image: "quay.io/ocp/release@sha256:amd5000"},
+				},
+				Edges: [][]int{{0, 1}},
+			})
+		case "stable-4.22:arm64":
+			_ = json.NewEncoder(w).Encode(release.Graph{
+				Nodes: []release.Node{{Version: "4.22.0", Image: "quay.io/ocp/release@sha256:arm4220"}},
+			})
+		case "stable-5.0:arm64":
+			_ = json.NewEncoder(w).Encode(release.Graph{
+				Nodes: []release.Node{{Version: "5.0.0", Image: "quay.io/ocp/release@sha256:arm5000"}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	origURL := release.OcpUpdateURL
+	release.OcpUpdateURL = srv.URL
+	defer func() { release.OcpUpdateURL = origURL }()
+
+	spec := &mirrorv1alpha1.ImageSetSpec{
+		Mirror: mirrorv1alpha1.Mirror{
+			Platform: mirrorv1alpha1.Platform{
+				Architectures: []string{"amd64", "arm64"},
+				Channels: []mirrorv1alpha1.ReleaseChannel{
+					{Name: "stable-4.22", MaxVersion: "4.22.0"},
+					{Name: "stable-5.0", MaxVersion: "5.0.0"},
+				},
+			},
+		},
+	}
+
+	c := mirror.NewCollector(mirrorclient.NewMirrorClient(nil, ""))
+	manifest, err := BuildManifest(context.Background(), c, spec, "registry.example.com/mirror")
+	if err != nil {
+		t.Fatalf("BuildManifest() error = %v", err)
+	}
+
+	dests := make(map[string]int, len(manifest.Images))
+	for _, img := range manifest.Images {
+		dests[img.Destination]++
+		if img.Origin != imagestate.OriginRelease {
+			t.Errorf("unexpected origin %q for %s", img.Origin, img.Destination)
+		}
+	}
+	for _, want := range []string{
+		"registry.example.com/mirror/openshift/release-images:4.22.0-x86_64",
+		"registry.example.com/mirror/openshift/release-images:4.22.7-x86_64",
+		"registry.example.com/mirror/openshift/release-images:5.0.0-x86_64",
+		"registry.example.com/mirror/openshift/release-images:4.22.0-aarch64",
+		"registry.example.com/mirror/openshift/release-images:5.0.0-aarch64",
+	} {
+		if dests[want] != 1 {
+			t.Errorf("destination %s count = %d, want 1", want, dests[want])
+		}
+	}
+	if len(manifest.Warnings) != 1 || !strings.Contains(manifest.Warnings[0], release.ReasonNoUpgradePath) || !strings.Contains(manifest.Warnings[0], "arm64") {
+		t.Fatalf("Warnings = %v, want 1 NoUpgradePath warning for arm64", manifest.Warnings)
+	}
+
+	raw, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatalf("marshal manifest: %v", err)
+	}
+	var decoded Manifest
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal manifest: %v", err)
+	}
+	if len(decoded.Warnings) != 1 || decoded.Warnings[0] != manifest.Warnings[0] {
+		t.Errorf("round-tripped warnings = %v, want %v", decoded.Warnings, manifest.Warnings)
 	}
 }
