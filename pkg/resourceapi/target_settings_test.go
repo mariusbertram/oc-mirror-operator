@@ -285,6 +285,33 @@ func TestTargetProxyRedaction(t *testing.T) {
 			t.Fatalf("credentials not preserved on noProxy edit: %+v", stored.Spec.Proxy)
 		}
 
+		// Changing only the proxy host/port while keeping the redacted password placeholder must preserve
+		// the stored password and must never overwrite it with "xxxxx".
+		hostChangeBody := `{"proxy":{"httpProxy":"http://alice:xxxxx@newproxy.corp:9090","httpsProxy":"https://bob:xxxxx@newproxy.corp:9443","noProxy":"10.0.0.0/8,172.30.0.0/16"}}`
+		if rr := doAuthedJSON(r, http.MethodPatch, specURL, "admin", hostChangeBody); rr.Code != http.StatusNoContent {
+			t.Fatalf("update proxy host status = %d: %s", rr.Code, rr.Body.String())
+		}
+		_ = c.Get(context.Background(), client.ObjectKey{Namespace: "ns", Name: "prod"}, &stored)
+		if stored.Spec.Proxy.HTTPProxy != "http://alice:s3cr3t@newproxy.corp:9090" {
+			t.Fatalf("httpProxy password lost or overwritten on host change: got %q", stored.Spec.Proxy.HTTPProxy)
+		}
+		if stored.Spec.Proxy.HTTPSProxy != "https://bob:p4ss@newproxy.corp:9443" {
+			t.Fatalf("httpsProxy password lost or overwritten on host change: got %q", stored.Spec.Proxy.HTTPSProxy)
+		}
+
+		// Explicitly replacing the password updates it, and removing userinfo clears credentials.
+		replacePassBody := `{"proxy":{"httpProxy":"http://alice:n3wp4ss@newproxy.corp:9090","httpsProxy":"https://newproxy.corp:9443"}}`
+		if rr := doAuthedJSON(r, http.MethodPatch, specURL, "admin", replacePassBody); rr.Code != http.StatusNoContent {
+			t.Fatalf("replace password status = %d: %s", rr.Code, rr.Body.String())
+		}
+		_ = c.Get(context.Background(), client.ObjectKey{Namespace: "ns", Name: "prod"}, &stored)
+		if stored.Spec.Proxy.HTTPProxy != "http://alice:n3wp4ss@newproxy.corp:9090" {
+			t.Fatalf("httpProxy password not updated: got %q", stored.Spec.Proxy.HTTPProxy)
+		}
+		if stored.Spec.Proxy.HTTPSProxy != "https://newproxy.corp:9443" {
+			t.Fatalf("httpsProxy credentials not cleared: got %q", stored.Spec.Proxy.HTTPSProxy)
+		}
+
 		// Invalid proxy URL returns 400.
 		if rr := doAuthedJSON(r, http.MethodPatch, specURL, "admin", `{"proxy":{"httpProxy":"not-a-url"}}`); rr.Code != http.StatusBadRequest {
 			t.Fatalf("expected 400 for invalid proxy URL, got %d", rr.Code)

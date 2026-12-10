@@ -16,6 +16,7 @@ All paths are relative to the base URL, e.g.
 |---|---|---|
 | GET | `/api/v1/targets` | All MirrorTargets in the namespace with counters and ImageSets |
 | GET | `/api/v1/targets/{mt}` | One MirrorTarget: counters, conditions, ImageSets with resource links, `resourceDiagnostics` (if any optional resource was omitted), catalogs with slugs |
+| GET | `/api/v1/targets/{mt}/progress` | Counts and percentage per ImageSet and in total, an ETA and recent errors |
 | GET | `/api/v1/image-queue` | Caller-scoped queue with `rows`, matching `total`, per-state `counts` (`queued`, `retry`, `permanent`, scoped by `target`, `imageSet` and `q`), and `unavailable` target/ImageSet partitions. Filter by `target`, `imageSet`, `state` (queued, retry or permanent) and `q`. Page with `offset` and `limit` (1–100, default 50). |
 | GET | `/api/v1/targets/{mt}/image-failures` | Failed and pending images across the target's ImageSets, with error, retry count, owning ImageSet and, for images waiting on their backoff, `nextRetryAt` |
 | GET | `/api/v1/targets/{mt}/update-service.yaml` | OpenShift `UpdateService` (`updateservice.operator.openshift.io/v1`) YAML when `platform.graph` is enabled, the graph image is built, and the release repository is unambiguous (`404` with a diagnostic message if omitted). Never auto-applied |
@@ -28,6 +29,7 @@ All paths are relative to the base URL, e.g.
 | GET | `/api/v1/targets/{mt}/signatures.yaml` | ConfigMaps with the verified GPG signatures of all mirrored release payloads (OpenShift signature-store format) |
 | GET | `/api/v1/targets/{namespace}/{name}/spec` | Editable MirrorTarget spec (`registry`, `insecure`, `authSecret`, `concurrency`, `batchSize`, `pollInterval`, `checkExistInterval`, `maxRetries`, `acsScannerDB`, `expose`, `proxy`, `caBundle`, `manager`, `worker`, `workerStorage`) plus read-only `defaults` (effective defaults and cluster exposure capabilities). Proxy credentials are redacted in responses; ConfigMap contents for `caBundle` are never read. |
 | GET | `/api/v1/targets/{namespace}/{name}/cleanup` | Caller-scoped cleanup policy (`Retain` or `Delete`), `pendingCleanup`, read-only `knownImageSets`, `Cleanup` condition, and cleanup `batch/v1` Jobs (when caller is authorized to list Jobs). Requires caller bearer token (`401` without one, `403` on RBAC denial). |
+| GET | `/api/v1/imagesets` | ImageSet inventory: one row per (ImageSet, MirrorTarget) pair; an ImageSet no target lists has a row without `targetName` |
 | GET | `/api/v1/imagesets/{namespace}/{name}/operators` | Catalog entries (`catalog`, `targetCatalog`, `targetTag`, `full`, `skipDependencies`) |
 | GET | `/api/v1/imagesets/{namespace}/{name}/catalogs/{slug}/packages` | Package filters of one catalog entry |
 | GET | `/api/v1/imagesets/{namespace}/{name}/releases` | `platform` section |
@@ -51,10 +53,11 @@ resource. Bodies are JSON; a successful call returns `204 No Content`.
 | Method | Path | Body |
 |---|---|---|
 | PATCH | `/api/v1/targets/{namespace}/{name}/spec` | JSON merge patch (RFC 7396) for MirrorTarget spec fields: `{registry, insecure, authSecret, concurrency, batchSize, pollInterval, checkExistInterval, maxRetries, acsScannerDB, expose, proxy, caBundle, manager, worker, workerStorage}`. Absent fields stay unchanged, `null` resets a field to its default. `expose.type: GatewayAPI` is rejected (`400`) as HTTPRoute creation is not implemented. `workerStorage.storageClassName` preserves omitted (`null` → `emptyDir`) vs explicit `""` (ephemeral PVC with cluster default StorageClass). Non-CPU/memory resource keys and `claims` on `manager`/`worker` are preserved. |
-| PATCH | `/api/v1/targets/{namespace}/{name}/cleanup` | `{policy: "Retain" \| "Delete"}` — updates only the `mirror.openshift.io/cleanup-policy` annotation using the caller's RBAC (`401`/`403`). Never triggers an immediate registry deletion. |
+| PATCH | `/api/v1/targets/{namespace}/{name}/cleanup` | `{policy: "Retain" \| "Delete"}` — updates only the `mirror.openshift.io/cleanup-policy` annotation using the caller's RBAC (`401`/`403`). Does not immediately launch a cleanup Job for detached ImageSets, but enabling `Delete` activates architecture pruning on the next manager reconcile (surplus architectures from previously narrowed architecture selections will be deleted). |
+| PATCH | `/api/v1/targets/{namespace}/{name}/imagesets/{imageSet}/detach` | none — removes the ImageSet from `MirrorTarget.spec.imageSets`; the ImageSet itself stays. Needs `update` on the MirrorTarget; succeeds if it is already detached |
 | PATCH | `/api/v1/imagesets/{namespace}/{name}/operators` | List of catalog entries; package filters and `signatureVerification` of kept entries are preserved |
 | PATCH | `/api/v1/imagesets/{namespace}/{name}/catalogs/{slug}/packages` | `{packages: [{name, minVersion, maxVersion, channels: [{name, minVersion, maxVersion}], bundles: [name]}], exclude: […]}` — a package without `bundles` and without version constraints keeps its current bundle selection |
-| PATCH | `/api/v1/imagesets/{namespace}/{name}/releases` | `{graph, architectures, channels: [{name, type, minVersion, maxVersion, shortestPath, full}]}` |
+| PATCH | `/api/v1/imagesets/{namespace}/{name}/releases` | `{graph, kubeVirtContainer, architectures, channels: [{name, type, minVersion, maxVersion, shortestPath, full, skipSignatureVerification}]}` — `kubeVirtContainer`, `architectures` and `skipSignatureVerification` keep their value when absent |
 | PATCH | `/api/v1/imagesets/{namespace}/{name}/helm` | Helm repositories and charts, including each chart’s additional Kubernetes JSONPath expressions; newly added or modified `imagePaths` must be brace-enclosed, valid JSONPath (unchanged existing paths from YAML are preserved) |
 | PATCH | `/api/v1/imagesets/{namespace}/{name}/additional-images` | `additionalImages` list |
 | PATCH | `/api/v1/imagesets/{namespace}/{name}/blocked-images` | `blockedImages` list |

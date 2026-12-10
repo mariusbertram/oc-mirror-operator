@@ -115,6 +115,32 @@ func ReleaseChannelSignature(rc ReleaseChannel, architectures []string, kubeVirt
 	return hashJSON(payload)
 }
 
+// ReleaseBridgeSignature returns a stable, content-derived hash identifying
+// the cross-major bridge resolution across a set of configured release
+// channels, architectures, and KubeVirt setting. Slice order does not affect
+// the signature.
+func ReleaseBridgeSignature(channels []ReleaseChannel, architectures []string, kubeVirt bool) string {
+	arch := append([]string(nil), architectures...)
+	sort.Strings(arch)
+	chSigs := make([]string, 0, len(channels))
+	for _, ch := range channels {
+		chSigs = append(chSigs, ReleaseChannelSignature(ch, arch, kubeVirt))
+	}
+	sort.Strings(chSigs)
+	payload := struct {
+		Kind     string   `json:"k"`
+		Channels []string `json:"c"`
+		Arch     []string `json:"a,omitempty"`
+		KubeVirt bool     `json:"kv,omitempty"`
+	}{
+		Kind:     "cross-major-bridge",
+		Channels: chSigs,
+		Arch:     arch,
+		KubeVirt: kubeVirt,
+	}
+	return hashJSON(payload)
+}
+
 // CatalogDigestAnnotationKey returns the full annotation key for a given
 // operator-entry signature. Use OperatorEntrySignature() to produce sig.
 // Kubernetes annotation name parts must be ≤63 chars; since the prefix

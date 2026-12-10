@@ -72,7 +72,7 @@ export const TargetCleanupSection: React.FC<TargetCleanupSectionProps> = ({
       setConfirmDeleteOpen(false);
       setSaveSuccess(
         policy === 'Delete'
-          ? 'Cleanup policy updated to Delete. No immediate registry deletion was triggered; future detachments or spec narrowing will schedule cleanup Jobs.'
+          ? 'Cleanup policy updated to Delete. Future detachments or spec narrowing will schedule cleanup Jobs, and architecture pruning is now active for the next reconcile.'
           : 'Cleanup policy updated to Retain. Future detachments or spec narrowing will leave images in the registry.',
       );
       load();
@@ -166,7 +166,7 @@ export const TargetCleanupSection: React.FC<TargetCleanupSectionProps> = ({
                   <FormHelperText>
                     <HelperText>
                       <HelperTextItem>
-                        Changing this policy never triggers an immediate registry deletion. It only controls whether future ImageSet detachments or spec narrowing schedule registry cleanup Jobs.
+                        Controls whether ImageSet detachments or spec narrowing schedule registry cleanup Jobs. Switching to Delete also enables architecture pruning on the next reconcile: if any ImageSet&apos;s architecture selection was narrowed while set to Retain, surplus architectures of already-mirrored images will be deleted.
                       </HelperTextItem>
                     </HelperText>
                   </FormHelperText>
@@ -339,11 +339,16 @@ export const TargetCleanupSection: React.FC<TargetCleanupSectionProps> = ({
         >
           <p>
             Setting <code className="mirror-mono">mirror.openshift.io/cleanup-policy=Delete</code> on{' '}
-            <strong>{targetName}</strong> allows the operator to delete images from the target registry when an ImageSet is detached or its spec is narrowed.
+            <strong>{targetName}</strong> allows the operator to delete images from the target registry when an ImageSet is detached or its spec is narrowed. Shared images still referenced by other ImageSets on this target are preserved.
           </p>
-          <p>
-            Saving this policy will <strong>not</strong> run an immediate registry deletion. Shared images still referenced by other ImageSets on this target are preserved.
-          </p>
+          <Alert
+            variant="warning"
+            title="Architecture pruning can delete surplus architectures on the next reconcile"
+            isInline
+            style={{ marginTop: 12 }}
+          >
+            Switching to <strong>Delete</strong> does not launch a cleanup Job for previously detached ImageSets, but it enables architecture pruning on the next reconcile. If an ImageSet&apos;s architecture selection was narrowed while the policy was <code className="mirror-mono">Retain</code>, surplus architectures of already-mirrored images will be deleted from the target registry.
+          </Alert>
           {saveError && (
             <Alert variant="danger" title="Could not update cleanup policy" isInline>
               {saveError}

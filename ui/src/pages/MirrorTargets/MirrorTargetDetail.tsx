@@ -512,6 +512,8 @@ const ConditionsTab: React.FC<{ target: TargetDetail }> = ({ target }) => {
 
 const emptyMirrorTargetSpec: MirrorTargetSpecWire = { registry: '', insecure: false };
 
+type SpecSection = 'core' | 'networking' | 'storage' | 'manager' | 'worker';
+
 const SettingsTab: React.FC<{ target: TargetDetail; onReloadTarget: () => void }> = ({ target, onReloadTarget }) => {
   const [persistedSpec, setPersistedSpec] = useState<MirrorTargetSpecWire>(emptyMirrorTargetSpec);
   const [spec, setSpec] = useState<MirrorTargetSpecWire>(emptyMirrorTargetSpec);
@@ -524,8 +526,7 @@ const SettingsTab: React.FC<{ target: TargetDetail; onReloadTarget: () => void }
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
-  const applySpecToForm = useCallback((value: MirrorTargetSpecWire) => {
-    setPersistedSpec(value);
+  const applyCoreToForm = useCallback((value: MirrorTargetSpecWire) => {
     setSpec(value);
     const db = value.acsScannerDB;
     setScannerMode(!db ? 'disabled' : db.version || db.versions?.length ? 'v4' : 'legacy');
@@ -538,12 +539,61 @@ const SettingsTab: React.FC<{ target: TargetDetail; onReloadTarget: () => void }
     setError(null);
     getMirrorTargetSpec(target.namespace, target.name)
       .then((value) => {
-        applySpecToForm(value);
+        setPersistedSpec(value);
+        applyCoreToForm(value);
         setLoaded(true);
       })
       .catch((e: Error) => setError(e.message))
       .finally(() => setLoading(false));
-  }, [target.namespace, target.name, applySpecToForm]);
+  }, [target.namespace, target.name, applyCoreToForm]);
+
+  const refreshSection = useCallback((section: SpecSection) => {
+    getMirrorTargetSpec(target.namespace, target.name)
+      .then((value) => {
+        setPersistedSpec((prev) => {
+          switch (section) {
+            case 'core':
+              return {
+                ...prev,
+                registry: value.registry,
+                insecure: value.insecure,
+                authSecret: value.authSecret,
+                concurrency: value.concurrency,
+                batchSize: value.batchSize,
+                pollInterval: value.pollInterval,
+                checkExistInterval: value.checkExistInterval,
+                acsScannerDB: value.acsScannerDB,
+                defaults: value.defaults,
+              };
+            case 'networking':
+              return {
+                ...prev,
+                expose: value.expose,
+                proxy: value.proxy,
+                caBundle: value.caBundle,
+                defaults: value.defaults,
+              };
+            case 'storage':
+              return {
+                ...prev,
+                workerStorage: value.workerStorage,
+                maxRetries: value.maxRetries,
+                defaults: value.defaults,
+              };
+            case 'manager':
+              return { ...prev, manager: value.manager };
+            case 'worker':
+              return { ...prev, worker: value.worker };
+          }
+        });
+        if (section === 'core') {
+          applyCoreToForm(value);
+        }
+      })
+      .catch(() => {
+        // Keep current local state if background refresh fails after a successful PATCH.
+      });
+  }, [target.namespace, target.name, applyCoreToForm]);
 
   useEffect(() => {
     setLoaded(false);
@@ -560,7 +610,7 @@ const SettingsTab: React.FC<{ target: TargetDetail; onReloadTarget: () => void }
   const previewTags = scannerMode === 'legacy' ? ['latest'] : scannerMode === 'v4' && !invalid ? effective : [];
 
   const resetCore = () => {
-    applySpecToForm(persistedSpec);
+    applyCoreToForm(persistedSpec);
     setError(null);
     setSuccess(null);
   };
@@ -584,7 +634,7 @@ const SettingsTab: React.FC<{ target: TargetDetail; onReloadTarget: () => void }
         acsScannerDB: scanner,
       });
       setSuccess('Registry and mirroring settings saved.');
-      loadSpec();
+      refreshSection('core');
       onReloadTarget();
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
@@ -781,16 +831,23 @@ const SettingsTab: React.FC<{ target: TargetDetail; onReloadTarget: () => void }
             <TargetNetworkingSection
               namespace={target.namespace}
               targetName={target.name}
-              spec={persistedSpec}
-              onSaved={loadSpec}
+              expose={persistedSpec.expose}
+              proxy={persistedSpec.proxy}
+              caBundle={persistedSpec.caBundle}
+              defaults={persistedSpec.defaults}
+              onSaved={() => refreshSection('networking')}
             />
           </FlexItem>
           <FlexItem>
             <TargetSchedulingSection
               namespace={target.namespace}
               targetName={target.name}
-              spec={persistedSpec}
-              onSaved={loadSpec}
+              workerStorage={persistedSpec.workerStorage}
+              maxRetries={persistedSpec.maxRetries}
+              manager={persistedSpec.manager}
+              worker={persistedSpec.worker}
+              defaults={persistedSpec.defaults}
+              onSaved={refreshSection}
             />
           </FlexItem>
         </>

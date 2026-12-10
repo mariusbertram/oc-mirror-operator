@@ -35,8 +35,9 @@ const (
 	noProxyClusterDefaults          = "localhost,127.0.0.1,.svc,.svc.cluster.local"
 	gatewayAPIUnsupportedReason     = "GatewayAPI HTTPRoute creation is not implemented"
 
-	cleanupPolicyRetain = "Retain"
-	jsonNullLiteral     = "null"
+	cleanupPolicyRetain              = "Retain"
+	jsonNullLiteral                  = "null"
+	redactedProxyPasswordPlaceholder = "xxxxx"
 )
 
 func isJSONNull(v json.RawMessage) bool {
@@ -474,6 +475,30 @@ func parseExposePatch(v json.RawMessage, null bool) (func(*mirrorv1alpha1.Mirror
 	}, nil
 }
 
+// restoreRedactedProxyPassword restores the previously stored password when a
+// submitted proxy URL still carries the redaction placeholder ("xxxxx"), even
+// if the caller changed the host, port, scheme, or path.
+func restoreRedactedProxyPassword(submitted, existing string) string {
+	if submitted == "" || existing == "" {
+		return submitted
+	}
+	if existingRedacted, hasCreds := redactProxyURL(existing); hasCreds && submitted == existingRedacted {
+		return existing
+	}
+	subURL, subErr := url.Parse(submitted)
+	exURL, exErr := url.Parse(existing)
+	if subErr != nil || exErr != nil || subURL.User == nil || exURL.User == nil {
+		return submitted
+	}
+	subPass, subHasPass := subURL.User.Password()
+	exPass, exHasPass := exURL.User.Password()
+	if subHasPass && subPass == redactedProxyPasswordPlaceholder && exHasPass {
+		subURL.User = url.UserPassword(subURL.User.Username(), exPass)
+		return subURL.String()
+	}
+	return submitted
+}
+
 func parseProxyPatch(v json.RawMessage, null bool) (func(*mirrorv1alpha1.MirrorTargetSpec), error) {
 	if null {
 		return func(s *mirrorv1alpha1.MirrorTargetSpec) { s.Proxy = nil }, nil
@@ -497,12 +522,8 @@ func parseProxyPatch(v json.RawMessage, null bool) (func(*mirrorv1alpha1.MirrorT
 		resolvedHTTP := httpProxy
 		resolvedHTTPS := httpsProxy
 		if s.Proxy != nil {
-			if existingRedacted, hasCreds := redactProxyURL(s.Proxy.HTTPProxy); hasCreds && resolvedHTTP == existingRedacted {
-				resolvedHTTP = s.Proxy.HTTPProxy
-			}
-			if existingRedacted, hasCreds := redactProxyURL(s.Proxy.HTTPSProxy); hasCreds && resolvedHTTPS == existingRedacted {
-				resolvedHTTPS = s.Proxy.HTTPSProxy
-			}
+			resolvedHTTP = restoreRedactedProxyPassword(resolvedHTTP, s.Proxy.HTTPProxy)
+			resolvedHTTPS = restoreRedactedProxyPassword(resolvedHTTPS, s.Proxy.HTTPSProxy)
 		}
 		if resolvedHTTP == "" && resolvedHTTPS == "" && noProxy == "" {
 			s.Proxy = nil
@@ -922,8 +943,8 @@ func (s *Server) handleGetMirrorTargetCleanup(w http.ResponseWriter, r *http.Req
 }
 
 // handlePatchMirrorTargetCleanup updates only the mirror.openshift.io/cleanup-policy
-// annotation on the MirrorTarget. Changing the policy never triggers an immediate
-// registry deletion — it only governs future ImageSet detachments or spec narrowing.
+// annotation on the MirrorTarget. It does not directly create cleanup Jobs,
+// though enabling Delete activates architecture pruning on the next manager reconcile.
 func (s *Server) handlePatchMirrorTargetCleanup(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	namespace, name := vars["namespace"], vars["name"]

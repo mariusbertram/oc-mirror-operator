@@ -14,6 +14,7 @@ import (
 
 	"github.com/regclient/regclient"
 	"github.com/regclient/regclient/config"
+	"github.com/regclient/regclient/scheme"
 	"github.com/regclient/regclient/types/blob"
 	"github.com/regclient/regclient/types/descriptor"
 	"github.com/regclient/regclient/types/errs"
@@ -21,6 +22,7 @@ import (
 	"github.com/regclient/regclient/types/mediatype"
 	"github.com/regclient/regclient/types/platform"
 	"github.com/regclient/regclient/types/ref"
+	"github.com/regclient/regclient/types/referrer"
 )
 
 // MirrorClient handles image mirroring using regclient
@@ -837,6 +839,14 @@ func (c *MirrorClient) ManifestHead(ctx context.Context, r ref.Ref) (manifest.Ma
 func (c *MirrorClient) ManifestGet(ctx context.Context, r ref.Ref) (manifest.Manifest, error) {
 	return withFallback(ctx, c, func(rc *regclient.RegClient) (manifest.Manifest, error) {
 		return rc.ManifestGet(ctx, r)
+	})
+}
+
+// ReferrerList retrieves OCI 1.1 referrers (falling back to the sha256-<hex>
+// index tag when the registry does not support the referrers API) for r.
+func (c *MirrorClient) ReferrerList(ctx context.Context, r ref.Ref, opts ...scheme.ReferrerOpts) (referrer.ReferrerList, error) {
+	return withFallback(ctx, c, func(rc *regclient.RegClient) (referrer.ReferrerList, error) {
+		return rc.ReferrerList(ctx, r, opts...)
 	})
 }
 

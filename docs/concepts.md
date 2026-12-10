@@ -123,8 +123,8 @@ See [Architecture](architecture.md) for the internals of each.
 5. **Verify.** Every `checkExistInterval` the manager checks each `Mirrored` image with a
    `HEAD` request against the target registry. Missing images go back to `Pending`.
    Tag-referenced additional images are additionally compared against their upstream
-   digest, so a moved tag is re-mirrored. With `requireSignedImages`, a cosign signature
-   is required at the destination as well.
+   digest, so a moved tag is re-mirrored. With `requireSignedImages`, a cosign signature (v3
+   bundle or `.sig` tag) is required at the destination as well.
 6. **Build.** Once every image of an `ImageSet` is `Mirrored` or `PermanentlyFailed`, the
    controller starts a catalog-build Job per operator catalog, pinned to exactly the
    catalog digest the images were resolved from. A catalog never advertises a bundle

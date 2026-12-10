@@ -161,19 +161,23 @@ const PodConfigCard: React.FC<PodConfigCardProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
-  const resetForm = () => {
+  const syncFromInitial = () => {
     setReqCpu(initial?.resources?.requests?.cpu ?? '');
     setReqMem(initial?.resources?.requests?.memory ?? '');
     setLimCpu(initial?.resources?.limits?.cpu ?? '');
     setLimMem(initial?.resources?.limits?.memory ?? '');
     setNodeSelectorText(formatNodeSelector(initial?.nodeSelector));
     setTolerations(toTolerationDrafts(initial?.tolerations));
+  };
+
+  const resetForm = () => {
+    syncFromInitial();
     setError(null);
     setSuccess(null);
   };
 
   useEffect(() => {
-    resetForm();
+    syncFromInitial();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initial]);
 
@@ -413,8 +417,12 @@ const PodConfigCard: React.FC<PodConfigCardProps> = ({
 interface TargetSchedulingSectionProps {
   namespace: string;
   targetName: string;
-  spec: MirrorTargetSpecWire;
-  onSaved: () => void;
+  workerStorage?: MirrorTargetSpecWire['workerStorage'];
+  maxRetries?: MirrorTargetSpecWire['maxRetries'];
+  manager?: MirrorTargetSpecWire['manager'];
+  worker?: MirrorTargetSpecWire['worker'];
+  defaults?: MirrorTargetSpecWire['defaults'];
+  onSaved: (section: 'storage' | 'manager' | 'worker') => void;
 }
 
 type StorageMode = 'emptyDir' | 'pvc-default' | 'pvc-named';
@@ -429,37 +437,43 @@ function deriveStorageMode(ws?: MirrorTargetSpecWire['workerStorage']): StorageM
 export const TargetSchedulingSection: React.FC<TargetSchedulingSectionProps> = ({
   namespace,
   targetName,
-  spec,
+  workerStorage,
+  maxRetries: persistedMaxRetries,
+  manager,
+  worker,
+  defaults,
   onSaved,
 }) => {
-  const defaults = spec.defaults;
-
-  const [storageMode, setStorageMode] = useState<StorageMode>(deriveStorageMode(spec.workerStorage));
+  const [storageMode, setStorageMode] = useState<StorageMode>(deriveStorageMode(workerStorage));
   const [storageClassName, setStorageClassName] = useState<string>(
-    spec.workerStorage?.storageClassName ?? '',
+    workerStorage?.storageClassName ?? '',
   );
-  const [bufferSize, setBufferSize] = useState<string>(spec.workerStorage?.size ?? '');
+  const [bufferSize, setBufferSize] = useState<string>(workerStorage?.size ?? '');
   const [maxRetries, setMaxRetries] = useState<string>(
-    spec.maxRetries ? String(spec.maxRetries) : '',
+    persistedMaxRetries ? String(persistedMaxRetries) : '',
   );
 
   const [savingStorage, setSavingStorage] = useState(false);
   const [storageError, setStorageError] = useState<string | null>(null);
   const [storageSuccess, setStorageSuccess] = useState<string | null>(null);
 
+  const syncStorageFromProps = () => {
+    setStorageMode(deriveStorageMode(workerStorage));
+    setStorageClassName(workerStorage?.storageClassName ?? '');
+    setBufferSize(workerStorage?.size ?? '');
+    setMaxRetries(persistedMaxRetries ? String(persistedMaxRetries) : '');
+  };
+
   const resetStorage = () => {
-    setStorageMode(deriveStorageMode(spec.workerStorage));
-    setStorageClassName(spec.workerStorage?.storageClassName ?? '');
-    setBufferSize(spec.workerStorage?.size ?? '');
-    setMaxRetries(spec.maxRetries ? String(spec.maxRetries) : '');
+    syncStorageFromProps();
     setStorageError(null);
     setStorageSuccess(null);
   };
 
   useEffect(() => {
-    resetStorage();
+    syncStorageFromProps();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [spec]);
+  }, [workerStorage, persistedMaxRetries]);
 
   const namedClassInvalid = storageMode === 'pvc-named' && !storageClassName.trim();
   const retriesInvalid =
@@ -493,7 +507,7 @@ export const TargetSchedulingSection: React.FC<TargetSchedulingSectionProps> = (
         maxRetries: retriesPayload,
       });
       setStorageSuccess('Worker storage and retry settings saved.');
-      onSaved();
+      onSaved('storage');
     } catch (e: unknown) {
       setStorageError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -502,13 +516,13 @@ export const TargetSchedulingSection: React.FC<TargetSchedulingSectionProps> = (
   };
 
   const persistedStorageLabel =
-    spec.workerStorage?.storageClassName === undefined || spec.workerStorage?.storageClassName === null
-      ? spec.workerStorage?.size
-        ? `emptyDir (${spec.workerStorage.size})`
+    workerStorage?.storageClassName === undefined || workerStorage?.storageClassName === null
+      ? workerStorage?.size
+        ? `emptyDir (${workerStorage.size})`
         : 'unset'
-      : spec.workerStorage.storageClassName === ''
-        ? `PVC (cluster default StorageClass${spec.workerStorage.size ? `, ${spec.workerStorage.size}` : ''})`
-        : `PVC (${spec.workerStorage.storageClassName}${spec.workerStorage.size ? `, ${spec.workerStorage.size}` : ''})`;
+      : workerStorage.storageClassName === ''
+        ? `PVC (cluster default StorageClass${workerStorage.size ? `, ${workerStorage.size}` : ''})`
+        : `PVC (${workerStorage.storageClassName}${workerStorage.size ? `, ${workerStorage.size}` : ''})`;
 
   return (
     <Flex direction={{ default: 'column' }} gap={{ default: 'gapMd' }}>
@@ -528,7 +542,7 @@ export const TargetSchedulingSection: React.FC<TargetSchedulingSectionProps> = (
             <Flex gap={{ default: 'gapSm' }} alignItems={{ default: 'alignItemsCenter' }} style={{ marginBottom: 12 }}>
               <FlexItem>
                 <span>Persisted storage: </span>
-                <Label isCompact color={spec.workerStorage ? 'blue' : 'grey'}>{persistedStorageLabel}</Label>
+                <Label isCompact color={workerStorage ? 'blue' : 'grey'}>{persistedStorageLabel}</Label>
               </FlexItem>
               <FlexItem>
                 <span>Effective default: </span>
@@ -538,8 +552,8 @@ export const TargetSchedulingSection: React.FC<TargetSchedulingSectionProps> = (
               </FlexItem>
               <FlexItem>
                 <span>Persisted maxRetries: </span>
-                <Label isCompact color={spec.maxRetries ? 'blue' : 'grey'}>
-                  {spec.maxRetries ? String(spec.maxRetries) : 'unset'}
+                <Label isCompact color={persistedMaxRetries ? 'blue' : 'grey'}>
+                  {persistedMaxRetries ? String(persistedMaxRetries) : 'unset'}
                 </Label>
               </FlexItem>
               <FlexItem>
@@ -662,8 +676,8 @@ export const TargetSchedulingSection: React.FC<TargetSchedulingSectionProps> = (
           fieldKey="manager"
           namespace={namespace}
           targetName={targetName}
-          initial={spec.manager}
-          onSaved={onSaved}
+          initial={manager}
+          onSaved={() => onSaved('manager')}
         />
       </FlexItem>
 
@@ -675,8 +689,8 @@ export const TargetSchedulingSection: React.FC<TargetSchedulingSectionProps> = (
           fieldKey="worker"
           namespace={namespace}
           targetName={targetName}
-          initial={spec.worker}
-          onSaved={onSaved}
+          initial={worker}
+          onSaved={() => onSaved('worker')}
         />
       </FlexItem>
     </Flex>

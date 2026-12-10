@@ -411,8 +411,10 @@ this target — because an `ImageSet` was removed from `spec.imageSets`, a packa
 version range was narrowed, or an image was blocked — are deleted from the target
 registry by a cleanup Job. Without it nothing is ever deleted. In the OpenShift Console
 plugin, this policy can be switched between **Retain** and **Delete** under **Settings →
-Cleanup Policy & Ongoing Cleanup** (enabling **Delete** requires confirmation and never
-triggers an immediate registry deletion), alongside read-only status for
+Cleanup Policy & Ongoing Cleanup** (enabling **Delete** requires confirmation; while it
+does not immediately launch a cleanup Job for detached ImageSets, it enables architecture
+pruning on the next reconcile so surplus architectures of already-mirrored images from
+previously narrowed architecture selections will be deleted), alongside read-only status for
 `status.pendingCleanup`, the `Cleanup` condition, and links to cleanup Jobs when
 authorized. Details and caveats in [Operations → Cleanup](../operations.md#cleanup).
 

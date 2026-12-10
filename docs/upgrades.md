@@ -15,6 +15,10 @@
 Releases are published as OLM bundles in the `brtrm-dev-catalog` catalog; the CSVs form
 a linear upgrade graph, so OLM steps through intermediate versions automatically.
 
+> Installed in a global OperatorGroup such as `openshift-operators`? Follow the
+> [migration](#migrating-an-existing-global-allnamespaces-olm-installation) first; OLM
+> cannot upgrade that installation.
+
 1. **Before**: note the current version and make sure nothing is mid-flight that you
    would mind repeating.
    ```bash
@@ -49,6 +53,9 @@ make install                                                     # CRDs
 make deploy IMG=ghcr.io/mariusbertram/oc-mirror-operator-controller:<new tag>
 ```
 
+Before upgrading from v0.1.14 or earlier, delete the old RoleBinding and ClusterRole once,
+see [Manifest-based upgrades](#manifest-based-upgrades-make-deploy--oc-mirror-operatoryaml).
+
 `make deploy` sets `MANAGER_IMAGE`, `WORKER_IMAGE` and `PLUGIN_IMAGE` to the matching
 tags.
 
@@ -81,6 +88,155 @@ layout changed).
 
 Only versions with user-visible changes are listed; see [CHANGELOG.md](../CHANGELOG.md)
 for everything else.
+
+### Unreleased — OwnNamespace-only OLM install mode and scoped RBAC
+
+The OLM bundle now supports **`OwnNamespace` install mode only** (`SingleNamespace`,
+`MultiNamespace`, and `AllNamespaces` are disabled). The controller has always
+restricted its namespace-scoped informers to its own namespace (`OPERATOR_NAMESPACE`),
+so advertising `AllNamespaces` caused OLM under a global `OperatorGroup` (such as
+`openshift-operators`) to promote the CSV's namespaced permissions — including
+`Secrets` — into cluster-wide grants broader than reconciliation requires.
+
+RBAC is now split into explicit least-privilege roles:
+
+- `Role/oc-mirror-manager-role` (namespace-scoped): ordinary mirror credentials
+  (`Secrets`), CRDs (`MirrorTarget`, `ImageSet`, `MirrorExport`), and workload objects.
+- `Role/oc-mirror-monitoring-role` (namespace-scoped) and
+  `ClusterRole/oc-mirror-monitoring-dashboard-role`: optional monitoring integration
+  (`ServiceMonitor`/`PrometheusRule` in the operator namespace, plus `create` and
+  `resourceNames: [oc-mirror-dashboard]` `get`/`update`/`patch` for the OpenShift
+  console dashboard ConfigMap — no cluster-wide `list`/`watch` on ConfigMaps).
+- `ClusterRole/oc-mirror-manager-cluster-role`: cluster-scoped OpenShift console
+  plugin integration (`ConsolePlugin`, `ClusterOperator`) and `Namespace` trigger.
+- `ClusterRole/oc-mirror-metrics-auth-role`: `TokenReview`/`SubjectAccessReview` for
+  the authenticated controller metrics endpoint.
+
+#### Migrating an existing global (`AllNamespaces`) OLM installation
+
+OLM refuses to upgrade a `Subscription` in a global `OperatorGroup` (such as
+`openshift-operators`) to a bundle that only supports `OwnNamespace`. Migrate to a
+dedicated namespace with an `OwnNamespace` `OperatorGroup`; mirrored images in your
+target registry stay intact and are not re-copied.
+
+1. **Back up existing CRs and credential Secrets** from the old namespace (adjust
+   `OLD_NS` if you installed outside `openshift-operators`):
+   ```bash
+   export OLD_NS=openshift-operators
+   export NEW_NS=oc-mirror-operator
+
+   kubectl -n "$OLD_NS" get mirrortargets,imagesets,mirrorexports -o yaml > oc-mirror-crs-backup.yaml
+   ```
+   Note the Secret names referenced by `spec.authSecret` (and any `spec.caBundle`
+   ConfigMaps or `spec.proxy` Secrets) on your `MirrorTarget` and `MirrorExport` CRs.
+
+2. **Uninstall the global OLM Subscription and CSV, and stop the old managers** (OLM
+   keeps CRDs intact, so existing CRs and registry contents are preserved):
+   ```bash
+   kubectl -n "$OLD_NS" delete subscription oc-mirror --ignore-not-found
+   kubectl -n "$OLD_NS" delete csv -l operators.coreos.com/oc-mirror."$OLD_NS" --ignore-not-found
+   kubectl -n "$OLD_NS" wait --for=delete pod \
+     -l app.kubernetes.io/name=oc-mirror,control-plane=controller-manager --timeout=120s
+   ```
+   The `<target>-manager` Deployments are owned by their `MirrorTarget` CRs, so they
+   survive CSV deletion. Once the old controller pod is gone (so it will not scale them
+   back up), scale the old manager Deployments to zero and remove any remaining worker
+   pods so the old and new managers never write to the same target registry at once:
+   ```bash
+   kubectl -n "$OLD_NS" scale deployment -l app=oc-mirror-manager --replicas=0
+   kubectl -n "$OLD_NS" wait --for=delete pod -l app=oc-mirror-manager --timeout=120s
+   kubectl -n "$OLD_NS" delete pod -l app=oc-mirror-worker --ignore-not-found
+   ```
+
+3. **Install the operator in a dedicated `OwnNamespace` namespace** (see also
+   [Setup](setup.md#option-a-olm-recommended-for-openshift)):
+   ```bash
+   kubectl create namespace "$NEW_NS"
+   cat <<EOT | kubectl apply -f -
+   apiVersion: operators.coreos.com/v1
+   kind: OperatorGroup
+   metadata:
+     name: oc-mirror-operator
+     namespace: ${NEW_NS}
+   spec:
+     targetNamespaces:
+     - ${NEW_NS}
+   ---
+   apiVersion: operators.coreos.com/v1alpha1
+   kind: Subscription
+   metadata:
+     name: oc-mirror
+     namespace: ${NEW_NS}
+   spec:
+     name: oc-mirror
+     channel: alpha
+     source: brtrm-dev-catalog
+     sourceNamespace: openshift-marketplace
+   EOT
+   ```
+   Wait for the CSV to reach `Succeeded`:
+   ```bash
+   kubectl -n "$NEW_NS" get csv -w
+   ```
+
+4. **Recreate credentials and CRs in `$NEW_NS`**:
+   - Copy each referenced registry credential `Secret` (and any CA `ConfigMap`) into
+     `$NEW_NS`.
+   - Strip cluster metadata (`uid`, `resourceVersion`, `creationTimestamp`, `status`,
+     `finalizers`) and set `metadata.namespace: oc-mirror-operator` on your backed-up
+     `ImageSet`, `MirrorTarget`, and `MirrorExport` manifests, then apply them to
+     `$NEW_NS`.
+   - The manager resolves the specs against the existing target registry and skips
+     images that are already present.
+
+5. **Clean up the old CRs in `$OLD_NS`** once `$NEW_NS` reports `Ready`:
+   Each old `MirrorTarget` still carries the `mirror.openshift.io/cleanup` finalizer
+   from the uninstalled controller, so deleting it without clearing the finalizer first
+   would leave it stuck in `Terminating`. Verify that `$NEW_NS` is healthy, then clear
+   the stale finalizer and delete the old CRs (this does not delete images from the
+   target registry, and Kubernetes garbage-collects the owned manager Deployments and
+   state ConfigMaps in `$OLD_NS`):
+   ```bash
+   for mt in $(kubectl -n "$OLD_NS" get mirrortargets -o jsonpath='{.items[*].metadata.name}'); do
+     kubectl -n "$OLD_NS" patch mirrortarget "$mt" --type=merge -p '{"metadata":{"finalizers":null}}'
+   done
+   kubectl -n "$OLD_NS" delete mirrortargets,imagesets,mirrorexports --all
+   ```
+
+#### Manifest-based upgrades (`make deploy` / `oc-mirror-operator.yaml`)
+
+`oc-mirror-manager-role` changed from a `ClusterRole` to a namespace-scoped `Role`.
+Because Kubernetes `RoleBinding.roleRef` is immutable, delete the old binding and
+ClusterRole once before applying the new manifest:
+
+```bash
+export NS=oc-mirror-system
+kubectl -n "$NS" delete rolebinding oc-mirror-manager-rolebinding --ignore-not-found
+kubectl delete clusterrole oc-mirror-manager-role --ignore-not-found
+```
+
+#### Verifying install scope and least-privilege Secret isolation
+
+After installing or migrating, confirm OLM status, install-namespace mirroring, and
+that the controller ServiceAccount has **no** Secret (or arbitrary ConfigMap) access in
+unrelated namespaces:
+
+```bash
+export NS=oc-mirror-operator
+export SA="system:serviceaccount:${NS}:oc-mirror-controller-manager"
+
+# 1. Confirm CSV succeeded and OperatorGroup targets only $NS
+kubectl -n "$NS" get csv,operatorgroup
+
+# 2. Confirm mirroring works in the install namespace
+kubectl -n "$NS" get mirrortargets,imagesets
+kubectl auth can-i get secrets -n "$NS" --as="$SA"            # expected: yes
+
+# 3. Confirm absence of Secret and arbitrary ConfigMap access in unrelated namespaces
+kubectl auth can-i get secrets -n default --as="$SA"          # expected: no
+kubectl auth can-i list secrets -n kube-system --as="$SA"     # expected: no
+kubectl auth can-i get configmaps -n default --as="$SA"       # expected: no
+```
 
 ### Unreleased — legacy worker RBAC
 
@@ -138,10 +294,16 @@ see [Controller metrics certificates](reference/metrics.md#controller-metrics-ce
 Release images are now signed with cosign v3. Signatures, SBOM and OpenVEX
 attestations are stored in the Sigstore bundle format as OCI referrers. There
 are no longer `sha256-<digest>.sig` and `.att` tags. To verify a release, use
-cosign v3 or later; cosign v2 reports `no signatures found`. When you mirror
-the operator's own images, `requireSignedImages` and catalog
-`signatureVerification` do not yet recognise referrer-based signatures
-([#362](https://github.com/mariusbertram/oc-mirror-operator/issues/362)).
+cosign v3 or later; cosign v2 reports `no signatures found`. Both
+`requireSignedImages` and catalog `signatureVerification` recognise cosign v3
+Sigstore bundle referrers in addition to legacy `.sig` tags.
+
+### Unreleased — changing the registry
+
+Changing `MirrorTarget.spec.registry` now queues every image again at the new
+registry. If a target's registry was already changed under an older version, its
+images are copied to the current registry after the upgrade. Images in the old
+registry are not deleted.
 
 ### v0.1.14 — one ImageSet, several MirrorTargets
 

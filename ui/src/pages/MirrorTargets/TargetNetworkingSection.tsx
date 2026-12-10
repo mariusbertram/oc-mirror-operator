@@ -46,54 +46,63 @@ function redactProxyForPreview(raw: string): string {
 interface TargetNetworkingSectionProps {
   namespace: string;
   targetName: string;
-  spec: MirrorTargetSpecWire;
+  expose?: MirrorTargetSpecWire['expose'];
+  proxy?: MirrorTargetSpecWire['proxy'];
+  caBundle?: MirrorTargetSpecWire['caBundle'];
+  defaults?: MirrorTargetSpecWire['defaults'];
   onSaved: () => void;
 }
 
 export const TargetNetworkingSection: React.FC<TargetNetworkingSectionProps> = ({
   namespace,
   targetName,
-  spec,
+  expose,
+  proxy,
+  caBundle,
+  defaults,
   onSaved,
 }) => {
-  const defaults = spec.defaults;
-  const isLegacyGatewayAPI = spec.expose?.type === 'GatewayAPI';
+  const isLegacyGatewayAPI = expose?.type === 'GatewayAPI';
 
-  const [exposeType, setExposeType] = useState<string>(isLegacyGatewayAPI ? '' : (spec.expose?.type ?? ''));
-  const [exposeHost, setExposeHost] = useState<string>(spec.expose?.host ?? '');
-  const [ingressClassName, setIngressClassName] = useState<string>(spec.expose?.ingressClassName ?? '');
+  const [exposeType, setExposeType] = useState<string>(isLegacyGatewayAPI ? '' : (expose?.type ?? ''));
+  const [exposeHost, setExposeHost] = useState<string>(expose?.host ?? '');
+  const [ingressClassName, setIngressClassName] = useState<string>(expose?.ingressClassName ?? '');
   const [exposeTouched, setExposeTouched] = useState(false);
 
-  const [httpProxy, setHttpProxy] = useState<string>(spec.proxy?.httpProxy ?? '');
-  const [httpsProxy, setHttpsProxy] = useState<string>(spec.proxy?.httpsProxy ?? '');
-  const [noProxy, setNoProxy] = useState<string>(spec.proxy?.noProxy ?? '');
+  const [httpProxy, setHttpProxy] = useState<string>(proxy?.httpProxy ?? '');
+  const [httpsProxy, setHttpsProxy] = useState<string>(proxy?.httpsProxy ?? '');
+  const [noProxy, setNoProxy] = useState<string>(proxy?.noProxy ?? '');
 
-  const [caConfigMapName, setCaConfigMapName] = useState<string>(spec.caBundle?.configMapName ?? '');
-  const [caKey, setCaKey] = useState<string>(spec.caBundle?.key ?? '');
+  const [caConfigMapName, setCaConfigMapName] = useState<string>(caBundle?.configMapName ?? '');
+  const [caKey, setCaKey] = useState<string>(caBundle?.key ?? '');
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
-  const resetForm = () => {
-    const legacyGW = spec.expose?.type === 'GatewayAPI';
-    setExposeType(legacyGW ? '' : (spec.expose?.type ?? ''));
-    setExposeHost(spec.expose?.host ?? '');
-    setIngressClassName(spec.expose?.ingressClassName ?? '');
+  const syncFromProps = () => {
+    const legacyGW = expose?.type === 'GatewayAPI';
+    setExposeType(legacyGW ? '' : (expose?.type ?? ''));
+    setExposeHost(expose?.host ?? '');
+    setIngressClassName(expose?.ingressClassName ?? '');
     setExposeTouched(false);
-    setHttpProxy(spec.proxy?.httpProxy ?? '');
-    setHttpsProxy(spec.proxy?.httpsProxy ?? '');
-    setNoProxy(spec.proxy?.noProxy ?? '');
-    setCaConfigMapName(spec.caBundle?.configMapName ?? '');
-    setCaKey(spec.caBundle?.key ?? '');
+    setHttpProxy(proxy?.httpProxy ?? '');
+    setHttpsProxy(proxy?.httpsProxy ?? '');
+    setNoProxy(proxy?.noProxy ?? '');
+    setCaConfigMapName(caBundle?.configMapName ?? '');
+    setCaKey(caBundle?.key ?? '');
+  };
+
+  const resetForm = () => {
+    syncFromProps();
     setError(null);
     setSuccess(null);
   };
 
   useEffect(() => {
-    resetForm();
+    syncFromProps();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [spec]);
+  }, [expose, proxy, caBundle]);
 
   const routeAvailable = defaults?.routeAvailable ?? false;
   const ingressAvailable = defaults?.ingressAvailable ?? true;
@@ -177,8 +186,8 @@ export const TargetNetworkingSection: React.FC<TargetNetworkingSectionProps> = (
           <Flex gap={{ default: 'gapSm' }} alignItems={{ default: 'alignItemsCenter' }}>
             <FlexItem>
               <span>Persisted mode: </span>
-              <Label isCompact color={spec.expose?.type ? 'blue' : 'grey'}>
-                {spec.expose?.type ? spec.expose.type : 'Automatic (unset)'}
+              <Label isCompact color={expose?.type ? 'blue' : 'grey'}>
+                {expose?.type ? expose.type : 'Automatic (unset)'}
               </Label>
             </FlexItem>
             <FlexItem>
@@ -196,11 +205,11 @@ export const TargetNetworkingSection: React.FC<TargetNetworkingSectionProps> = (
               isInline
             >
               {defaults?.gatewayAPIReason ?? 'GatewayAPI HTTPRoute creation is not implemented.'}{' '}
-              {spec.expose?.gatewayRef?.name && (
+              {expose?.gatewayRef?.name && (
                 <>
                   Current gatewayRef: <code className="mirror-mono">
-                    {spec.expose.gatewayRef.namespace ? `${spec.expose.gatewayRef.namespace}/` : ''}
-                    {spec.expose.gatewayRef.name}
+                    {expose.gatewayRef.namespace ? `${expose.gatewayRef.namespace}/` : ''}
+                    {expose.gatewayRef.name}
                   </code>.{' '}
                 </>
               )}
@@ -295,11 +304,11 @@ export const TargetNetworkingSection: React.FC<TargetNetworkingSectionProps> = (
               value={httpProxy}
               onChange={(_e, v) => setHttpProxy(v)}
             />
-            {spec.proxy?.httpProxyHasCredentials && (
+            {proxy?.httpProxyHasCredentials && (
               <FormHelperText>
                 <HelperText>
                   <HelperTextItem>
-                    Stored credentials are redacted. Leave unchanged to keep the existing credentials, or enter a new URL.
+                    Stored credentials are redacted. Keep the <code className="mirror-mono">xxxxx</code> placeholder to preserve the stored password (even when changing host or port), or replace it with a new password.
                   </HelperTextItem>
                 </HelperText>
               </FormHelperText>
@@ -314,11 +323,11 @@ export const TargetNetworkingSection: React.FC<TargetNetworkingSectionProps> = (
               value={httpsProxy}
               onChange={(_e, v) => setHttpsProxy(v)}
             />
-            {spec.proxy?.httpsProxyHasCredentials && (
+            {proxy?.httpsProxyHasCredentials && (
               <FormHelperText>
                 <HelperText>
                   <HelperTextItem>
-                    Stored credentials are redacted. Leave unchanged to keep the existing credentials, or enter a new URL.
+                    Stored credentials are redacted. Keep the <code className="mirror-mono">xxxxx</code> placeholder to preserve the stored password (even when changing host or port), or replace it with a new password.
                   </HelperTextItem>
                 </HelperText>
               </FormHelperText>
