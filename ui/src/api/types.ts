@@ -184,6 +184,7 @@ export interface ImageSetSettings {
 }
 
 export interface MirrorTargetSpecWire {
+  acsScannerDB?: { version?: string; versions?: string[] } | null;
   registry: string;
   insecure: boolean;
   authSecret?: string;

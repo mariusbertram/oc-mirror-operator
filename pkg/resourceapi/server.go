@@ -1198,13 +1198,14 @@ func updateMirrorTargetWithRetry(ctx context.Context, c client.Client, namespace
 // config, proxy, caBundle, workerStorage) are more infrastructure-oriented
 // and intentionally left kubectl/YAML-only for now.
 type mirrorTargetSpecWire struct {
-	Registry           string `json:"registry"`
-	Insecure           bool   `json:"insecure"`
-	AuthSecret         string `json:"authSecret,omitempty"`
-	Concurrency        int    `json:"concurrency,omitempty"`
-	BatchSize          int    `json:"batchSize,omitempty"`
-	PollInterval       string `json:"pollInterval,omitempty"`
-	CheckExistInterval string `json:"checkExistInterval,omitempty"`
+	ACSScannerDB       *mirrorv1alpha1.ACSScannerDB `json:"acsScannerDB,omitempty"`
+	Registry           string                       `json:"registry"`
+	Insecure           bool                         `json:"insecure"`
+	AuthSecret         string                       `json:"authSecret,omitempty"`
+	Concurrency        int                          `json:"concurrency,omitempty"`
+	BatchSize          int                          `json:"batchSize,omitempty"`
+	PollInterval       string                       `json:"pollInterval,omitempty"`
+	CheckExistInterval string                       `json:"checkExistInterval,omitempty"`
 }
 
 // parseMirrorTargetSpecPatch parses a PATCH body for the editable
@@ -1222,6 +1223,13 @@ func parseMirrorTargetSpecPatch(body []byte) (func(*mirrorv1alpha1.MirrorTargetS
 	var steps []func(*mirrorv1alpha1.MirrorTargetSpec)
 	isNull := func(v json.RawMessage) bool { return string(v) == "null" }
 
+	if v, ok := raw["acsScannerDB"]; ok {
+		var scanner *mirrorv1alpha1.ACSScannerDB
+		if err := json.Unmarshal(v, &scanner); err != nil {
+			return nil, fmt.Errorf("acsScannerDB: %w", err)
+		}
+		steps = append(steps, func(s *mirrorv1alpha1.MirrorTargetSpec) { s.ACSScannerDB = scanner })
+	}
 	if v, ok := raw["registry"]; ok {
 		var registry string
 		if isNull(v) || json.Unmarshal(v, &registry) != nil || registry == "" {
@@ -1309,11 +1317,12 @@ func (s *Server) handleGetMirrorTargetSpec(w http.ResponseWriter, r *http.Reques
 	}
 
 	resp := mirrorTargetSpecWire{
-		Registry:    mt.Spec.Registry,
-		Insecure:    mt.Spec.Insecure,
-		AuthSecret:  mt.Spec.AuthSecret,
-		Concurrency: mt.Spec.Concurrency,
-		BatchSize:   mt.Spec.BatchSize,
+		ACSScannerDB: mt.Spec.ACSScannerDB,
+		Registry:     mt.Spec.Registry,
+		Insecure:     mt.Spec.Insecure,
+		AuthSecret:   mt.Spec.AuthSecret,
+		Concurrency:  mt.Spec.Concurrency,
+		BatchSize:    mt.Spec.BatchSize,
 	}
 	if mt.Spec.PollInterval != nil {
 		resp.PollInterval = mt.Spec.PollInterval.Duration.String()
