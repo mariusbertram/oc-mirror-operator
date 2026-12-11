@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -9,7 +10,7 @@ import (
 	"github.com/regclient/regclient/types/ref"
 )
 
-func TestCopyImage_CopiesCosignTags(t *testing.T) {
+func TestCopyImage_CopiesCosignSignatureOnly(t *testing.T) {
 	tests := []struct {
 		name     string
 		byDigest bool
@@ -36,13 +37,10 @@ func TestCopyImage_CopiesCosignTags(t *testing.T) {
 			if _, err := mc.CopyImage(context.Background(), src, host+"/dst:v1"); err != nil {
 				t.Fatalf("CopyImage: %v", err)
 			}
-			want := map[string]bool{}
-			for _, s := range tt.present {
-				want[s] = true
-			}
-			for _, s := range cosignTagSuffixes {
-				if got := hasManifest(reg, "dst", base+s); got != want[s] {
-					t.Errorf("%s copied = %v, want %v", s, got, want[s])
+			for _, s := range []string{".sig", ".att", ".sbom"} {
+				want := s == ".sig" && slices.Contains(tt.present, s)
+				if got := hasManifest(reg, "dst", base+s); got != want {
+					t.Errorf("%s copied = %v, want %v", s, got, want)
 				}
 			}
 		})
@@ -51,7 +49,7 @@ func TestCopyImage_CopiesCosignTags(t *testing.T) {
 
 // A failure to resolve the source digest or to check a tag only skips the
 // best-effort cosign copy.
-func TestCopyCosignTagsBestEffort_Errors(t *testing.T) {
+func TestCopyCosignSignatureBestEffort_Errors(t *testing.T) {
 	_, host := newFakeRegistryServer(t)
 	dead := reservedDeadAddr(t)
 	mc := httpOnlyClient(host)
@@ -65,7 +63,7 @@ func TestCopyCosignTagsBestEffort_Errors(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
-	mc.copyCosignTagsBestEffort(ctx, mc.rc, src, dst) // unresolvable tag source
+	mc.copyCosignSignatureBestEffort(ctx, mc.rc, src, dst) // unresolvable tag source
 	src = src.SetDigest("sha256:" + strings.Repeat("a", 64))
-	mc.copyCosignTagsBestEffort(ctx, mc.rc, src, dst) // tag checks fail with non-404 errors
+	mc.copyCosignSignatureBestEffort(ctx, mc.rc, src, dst) // tag checks fail with non-404 errors
 }

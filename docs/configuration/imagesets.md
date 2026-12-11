@@ -532,7 +532,7 @@ one of them sets none), and missing entries are skipped if any of them sets
 `skipMissingArchitectures`. `MirrorExport` ignores both fields.
 
 Signatures and attachments are mirrored as for any other image: the cosign
-`sha256-<digest>.sig`, `.att` and `.sbom` tags and the OCI referrers (signatures, attestations, SBOMs) are
+`sha256-<digest>.sig` tags and the OCI referrers (signatures, attestations, SBOMs) are
 attached to the manifest list digest, which stays the same.
 
 In the console, select the architectures under **ImageSet → Overview → OCI image

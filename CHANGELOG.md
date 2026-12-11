@@ -62,6 +62,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release images are signed with cosign v3, as OCI referrers instead of `.sig`
   and `.att` tags; verifying them needs cosign v3 or later (#359), see
   [Upgrading](docs/upgrades.md#unreleased--release-signatures-require-cosign-v3).
+- Tag-based cosign attestations (`.att`) and SBOMs (`.sbom`) are no longer
+  mirrored; signatures (`.sig`) and Sigstore bundles still are. Tags already
+  in the registry stay.
 - A failed graph image build is retried on its own with a backoff; it no longer
   makes the whole ImageSet resolve again on every tick (#360).
 - Empty optional objects (`platform`, `helm`, `manager`, `worker`, `resources`)
