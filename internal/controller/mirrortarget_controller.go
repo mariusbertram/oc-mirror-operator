@@ -1082,6 +1082,8 @@ func (r *MirrorTargetReconciler) liveDestinations(ctx context.Context, mt *mirro
 
 // createCleanupJob creates a Kubernetes Job that deletes all images listed in
 // the snapshot ConfigMap from the target registry and removes the snapshot.
+// The Job reaches the registry the same way the manager does: with its
+// credentials, proxy settings and CA bundle.
 func (r *MirrorTargetReconciler) createCleanupJob(ctx context.Context, mt *mirrorv1alpha1.MirrorTarget, imageSetName, snapshotCMName string) error {
 	l := log.FromContext(ctx)
 	jobName := cleanupJobName(mt.Name, imageSetName)
@@ -1121,33 +1123,6 @@ func (r *MirrorTargetReconciler) createCleanupJob(ctx context.Context, mt *mirro
 		args = append(args, "--insecure")
 	}
 
-	var env []corev1.EnvVar
-	var volumes []corev1.Volume
-	var volumeMounts []corev1.VolumeMount
-
-	if mt.Spec.AuthSecret != "" {
-		volumes = append(volumes, corev1.Volume{
-			Name: "registry-auth",
-			VolumeSource: corev1.VolumeSource{
-				Secret: &corev1.SecretVolumeSource{
-					SecretName: mt.Spec.AuthSecret,
-					Items: []corev1.KeyToPath{
-						{Key: ".dockerconfigjson", Path: "config.json"},
-					},
-				},
-			},
-		})
-		volumeMounts = append(volumeMounts, corev1.VolumeMount{
-			Name:      "registry-auth",
-			MountPath: "/docker-config",
-			ReadOnly:  true,
-		})
-		env = append(env, corev1.EnvVar{
-			Name:  "DOCKER_CONFIG",
-			Value: "/docker-config",
-		})
-	}
-
 	job := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      jobName,
@@ -1176,17 +1151,17 @@ func (r *MirrorTargetReconciler) createCleanupJob(ctx context.Context, mt *mirro
 							Name:  "cleanup",
 							Image: os.Getenv("WORKER_IMAGE"),
 							Args:  args,
-							Env:   env,
+							Env:   registryEnv(mt),
 							SecurityContext: &corev1.SecurityContext{
 								AllowPrivilegeEscalation: pointerTo(false),
 								Capabilities: &corev1.Capabilities{
 									Drop: []corev1.Capability{"ALL"},
 								},
 							},
-							VolumeMounts: volumeMounts,
+							VolumeMounts: managerContainerVolumeMounts(mt),
 						},
 					},
-					Volumes:      volumes,
+					Volumes:      managerPodVolumes(mt),
 					NodeSelector: mt.Spec.Worker.NodeSelector,
 					Tolerations:  mt.Spec.Worker.Tolerations,
 				},

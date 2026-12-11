@@ -2652,6 +2652,43 @@ var _ = Describe("Coverage tests", func() {
 			})
 		})
 
+		It("reaches the registry with the configured proxy and CA bundle", func() {
+			localCtx := context.Background()
+			mtName := "mt-cleanup-proxy-ca"
+			isName := "is-cleanup-proxy-ca"
+
+			mt := &mirrorv1alpha1.MirrorTarget{
+				ObjectMeta: metav1.ObjectMeta{Name: mtName, Namespace: ns},
+				Spec: mirrorv1alpha1.MirrorTargetSpec{
+					Registry: "reg.example.com",
+					Proxy:    &mirrorv1alpha1.ProxyConfig{HTTPSProxy: "http://proxy.example.com:3128"},
+					CABundle: &mirrorv1alpha1.CABundleRef{ConfigMapName: "my-ca", Key: "ca.pem"},
+				},
+			}
+			Expect(k8sClient.Create(localCtx, mt)).To(Succeed())
+			DeferCleanup(func() { cleanupMT(localCtx, mtName) })
+
+			r := &MirrorTargetReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			Expect(os.Setenv("WORKER_IMAGE", "test-worker:latest")).To(Succeed())
+			Expect(r.createCleanupJob(localCtx, mt, isName, cleanupSnapshotCMName(mtName, isName))).To(Succeed())
+
+			job := &batchv1.Job{}
+			Expect(k8sClient.Get(localCtx, types.NamespacedName{Name: cleanupJobName(mtName, isName), Namespace: ns}, job)).To(Succeed())
+			DeferCleanup(func() {
+				prop := metav1.DeletePropagationBackground
+				_ = k8sClient.Delete(localCtx, job, &client.DeleteOptions{PropagationPolicy: &prop})
+			})
+
+			pod := job.Spec.Template.Spec
+			Expect(pod.Containers[0].Env).To(ContainElements(
+				corev1.EnvVar{Name: "HTTPS_PROXY", Value: "http://proxy.example.com:3128"},
+				corev1.EnvVar{Name: "SSL_CERT_FILE", Value: "/run/secrets/ca/ca.pem"},
+			))
+			Expect(pod.Containers[0].VolumeMounts).To(ContainElement(HaveField("MountPath", "/run/secrets/ca")))
+			Expect(pod.Volumes).To(HaveLen(1))
+			Expect(pod.Volumes[0].ConfigMap.Name).To(Equal("my-ca"))
+		})
+
 		It("includes auth volume when AuthSecret is set", func() {
 			localCtx := context.Background()
 			mtName := "mt-cleanup-auth"
