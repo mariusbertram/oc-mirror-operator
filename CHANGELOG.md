@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking changes
+- In the public catalogs (operatorhub.io, community-operators-prod) the operator moves
+  from the `alpha` to the new `stable` channel. There is no upgrade from v0.1.x to it:
+  reinstall the operator, see [docs/upgrades.md](docs/upgrades.md).
+
 ### Changed
 - The image-state ConfigMaps use a normalized format (v3) that is about a quarter
   smaller, so more images fit into one (#392). Older ones are still read. Rolling back

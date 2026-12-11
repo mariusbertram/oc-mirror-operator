@@ -85,14 +85,25 @@ Downgrading across the v0.0.x → v0.1.0 boundary is not supported (state Config
 layout changed).
 
 Rolling back to v0.1.15 or earlier needs one more step, see
-[image state format v3](#after-v0115--image-state-format-v3).
+[image state format v3](#v020--image-state-format-v3).
 
 ## Version notes
 
 Only versions with user-visible changes are listed; see [CHANGELOG.md](../CHANGELOG.md)
 for everything else.
 
-### After v0.1.15 — image state format v3
+### v0.2.0 — new `stable` channel, no upgrade from v0.1.x
+
+The public catalogs (operatorhub.io and the OpenShift community catalog) offer v0.2.0 and
+later in the `stable` channel. v0.1.x stays in `alpha`, and OLM does not upgrade from one
+to the other: v0.2.0 only supports the `OwnNamespace` install mode, which an operator
+installed for all namespaces cannot be upgraded to. v0.1.15 was not published there.
+
+To move, uninstall v0.1.x and install v0.2.0 in its own namespace, as described in
+[Migrating an existing global installation](#migrating-an-existing-global-allnamespaces-olm-installation);
+use `channel: stable`. Images in the target registry are kept and not copied again.
+
+### v0.2.0 — image state format v3
 
 The image-state ConfigMaps (`…-imagestate`) use a more compact format. Existing ones
 are read as they are and rewritten the next time their state changes; nothing is
