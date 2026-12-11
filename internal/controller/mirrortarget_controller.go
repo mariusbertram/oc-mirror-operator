@@ -82,6 +82,7 @@ type MirrorTargetReconciler struct {
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes,verbs=get;list;watch;create;update;patch;delete,namespace=system
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;update;patch;delete,namespace=system
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete,namespace=system
+// +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch,namespace=system
 // persistentvolumeclaims: the operator must hold PVC verbs itself so that it
 // can grant them to the coordinator Role (Kubernetes RBAC anti-escalation).
 // Worker pods use generic ephemeral volumes which require PVC create on behalf
@@ -1222,12 +1223,12 @@ func (r *MirrorTargetReconciler) warnShortIntervals(mt *mirrorv1alpha1.MirrorTar
 	}
 	const minRecommended = time.Hour
 	if mt.Spec.PollInterval != nil && mt.Spec.PollInterval.Duration > 0 && mt.Spec.PollInterval.Duration < minRecommended {
-		r.Record.Eventf(mt, nil, corev1.EventTypeWarning, "ShortPollInterval",
+		r.Record.Eventf(mt, nil, corev1.EventTypeWarning, "ShortPollInterval", "ValidateIntervals",
 			"pollInterval %s is below the recommended 1h; upstream APIs (Cincinnati, catalogs) are re-queried that often. Intended for testing on Kind.",
 			mt.Spec.PollInterval.Duration.String())
 	}
 	if mt.Spec.CheckExistInterval != nil && mt.Spec.CheckExistInterval.Duration > 0 && mt.Spec.CheckExistInterval.Duration < minRecommended {
-		r.Record.Eventf(mt, nil, corev1.EventTypeWarning, "ShortCheckExistInterval",
+		r.Record.Eventf(mt, nil, corev1.EventTypeWarning, "ShortCheckExistInterval", "ValidateIntervals",
 			"checkExistInterval %s is below the recommended 1h; the target registry is swept that often. Intended for testing on Kind.",
 			mt.Spec.CheckExistInterval.Duration.String())
 	}
