@@ -274,6 +274,13 @@ async function contrastEvidence(page, scope, label) {
   }
 }
 
+// Wait until a control is enabled and no CSS transition is running anymore.
+async function settled(page, control) {
+  await page.waitForFunction((element) => !element.disabled
+    && !document.getAnimations().some((a) => a instanceof CSSTransition && a.playState === 'running'),
+  await control.elementHandle());
+}
+
 async function toolbarSpacing(page) {
   const section = page.locator('.mirror-filter-toolbar > [class*="toolbar__content-section"]');
   await visible(section);
@@ -731,11 +738,17 @@ async function checkPage(context, spec, theme) {
       const refresh = button(page, 'Refresh');
       await refresh.hover();
       await contrastEvidence(page, page.locator('.mirror-ui'), 'refresh hover');
-      await refresh.click();
+      // Refresh disables the button until its request returns; measuring in
+      // between, or during the colour transition back, reports a false contrast.
+      await Promise.all([
+        page.waitForResponse((r) => /\/resourceapi\//.test(r.url()) && r.request().method() === 'GET'),
+        refresh.click(),
+      ]);
       await text(page, spec.body);
-      await page.waitForFunction((element) => !element.disabled, await refresh.elementHandle());
+      await settled(page, refresh);
       await page.setViewportSize({ width: 760, height: 900 });
       await toolbarSpacing(page);
+      await settled(page, refresh);
       await contrastEvidence(page, page.locator('.mirror-ui'), 'narrow filter toolbar');
       await page.screenshot({ path: path.join(ARTIFACTS, `narrow-${spec.path.replace(/\W+/g, '_')}.png`), fullPage: true });
       await page.setViewportSize({ width: 1280, height: 720 });
