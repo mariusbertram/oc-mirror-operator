@@ -945,10 +945,8 @@ func (r *CatalogResolver) FilterFBC(_ context.Context, cfg *declcfg.DeclarativeC
 
 	// Build index of which packages exist in the full catalog.
 	catalogPkgs := make(map[string]bool, len(cfg.Packages))
-	defaultChannelByPkg := make(map[string]string, len(cfg.Packages))
 	for _, p := range cfg.Packages {
 		catalogPkgs[p.Name] = true
-		defaultChannelByPkg[p.Name] = p.DefaultChannel
 	}
 
 	// Build the set of explicitly requested packages and auto-discover companions.
@@ -1033,12 +1031,16 @@ func (r *CatalogResolver) FilterFBC(_ context.Context, cfg *declcfg.DeclarativeC
 	// Build per-package filter structs from the expanded include list.
 	explicitFilters := make(map[string]pkgIncludeFilter, len(allIncludes))
 	prevVersionsByPkg := make(map[string]int, len(allIncludes))
+	defaultChannelOverrideByPkg := make(map[string]string, len(allIncludes))
 	// selectedBundlesByPkg holds the bundles picked by name
 	// (IncludePackage.Bundles); such packages keep exactly these bundles.
 	selectedBundlesByPkg := make(map[string]map[string]bool)
 	for _, inc := range allIncludes {
 		explicitFilters[inc.Name] = buildPkgIncludeFilter(inc)
 		prevVersionsByPkg[inc.Name] = inc.PreviousVersions
+		if inc.DefaultChannel != "" {
+			defaultChannelOverrideByPkg[inc.Name] = inc.DefaultChannel
+		}
 		if len(inc.Bundles) == 0 {
 			continue
 		}
@@ -1283,12 +1285,20 @@ func (r *CatalogResolver) FilterFBC(_ context.Context, cfg *declcfg.DeclarativeC
 		if !pkgSet[p.Name] {
 			continue
 		}
+		survived := survivingChannelsByPkg[p.Name]
+		if override := defaultChannelOverrideByPkg[p.Name]; override != "" {
+			if len(survived) == 0 || survived[override] {
+				p.DefaultChannel = override
+			} else {
+				oclog.Printf("Package %s: requested defaultChannel %q not among surviving channels; keeping valid channel\n", p.Name, override)
+			}
+		}
 		// If the package's declared default channel did not survive
 		// filtering (or was never set upstream), operator-registry's model
 		// conversion synthesises an empty placeholder channel for it and
 		// fails validation ("channel must contain at least one bundle").
 		// Repoint DefaultChannel at a channel that actually survived.
-		if survived := survivingChannelsByPkg[p.Name]; len(survived) > 0 && !survived[p.DefaultChannel] {
+		if len(survived) > 0 && !survived[p.DefaultChannel] {
 			names := make([]string, 0, len(survived))
 			for name := range survived {
 				names = append(names, name)

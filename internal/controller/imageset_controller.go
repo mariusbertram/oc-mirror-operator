@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,6 +29,7 @@ import (
 	ocmetrics "github.com/mariusbertram/oc-mirror-operator/pkg/metrics"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/catalog"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/catalog/builder"
+	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/destpath"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/imagestate"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/resources"
 )
@@ -524,6 +526,33 @@ func (r *ImageSetReconciler) reconcileCatalogBuildJobs( //nolint:gocyclo
 		return nil
 	}
 
+	policy := destpath.Policy{Registry: mt.Spec.Registry, MaxNestedPaths: mt.Spec.MaxNestedPaths}
+	if err := policy.Validate(); err != nil {
+		return err
+	}
+	targetRefs := make(map[string]string, len(operators))
+	catalogValidator := destpath.NewValidator(policy)
+	for _, op := range operators {
+		if op.Catalog == "" {
+			continue
+		}
+		ref, unconstrained, err := resources.CatalogTargetImageWithPolicy(policy, op)
+		if err != nil {
+			return err
+		}
+		destRepo, _ := destpath.SplitRepoAndSuffix(ref)
+		if err := catalogValidator.Add(destpath.Entry{
+			Kind:              "catalog",
+			Source:            op.Catalog,
+			UnconstrainedRepo: unconstrained,
+			DestRepo:          destRepo,
+			DestRef:           ref,
+		}); err != nil {
+			return err
+		}
+		targetRefs[op.Catalog] = ref
+	}
+
 	// The entry is looked up afresh after every status write, which replaces
 	// is.Status.
 	ts := func() *mirrorv1alpha1.ImageSetTargetStatus { return is.Status.EnsureTargetStatus(mt.Name) }
@@ -559,7 +588,7 @@ func (r *ImageSetReconciler) reconcileCatalogBuildJobs( //nolint:gocyclo
 		return r.deferCatalogBuild(ctx, is, mt, snap, "building")
 	}
 
-	buildSig := r.CatalogBuildMgr.BuildSignature(operators)
+	buildSig := r.CatalogBuildMgr.BuildSignatureForTarget(operators, mt.Spec.MaxNestedPaths)
 	digestsFP := catalogDigestsFingerprint(snap.digests, operators)
 	recollectValue := ts().RecollectHonored
 	lastSig := ts().CatalogBuildSig
@@ -654,7 +683,7 @@ func (r *ImageSetReconciler) reconcileCatalogBuildJobs( //nolint:gocyclo
 			packages = op.Packages
 		}
 
-		targetRef := resources.CatalogTargetImage(mt.Spec.Registry, op)
+		targetRef := targetRefs[op.Catalog]
 		jobName := builder.JobName(mt.Name, is.Name, op.Catalog)
 		phase := phases[op.Catalog]
 
@@ -781,10 +810,15 @@ func loadMirrorSnapshot(ctx context.Context, c client.Client, is *mirrorv1alpha1
 		}
 	}
 
-	// After a change of the MirrorTarget's registry the state still lists
-	// the old destinations until the manager has resolved it again (#297);
-	// those count as pending, so no catalog is built from them.
+	// After a change of the MirrorTarget's registry or maxNestedPaths the state
+	// still lists the old destinations until the manager has resolved it again
+	// (#297, #329); those count as pending, so no catalog is built from them.
 	registryPrefix := strings.TrimSuffix(mt.Spec.Registry, "/") + "/"
+	wantDepthMarker := ""
+	if mt.Spec.MaxNestedPaths > 0 {
+		wantDepthMarker = strconv.Itoa(mt.Spec.MaxNestedPaths)
+	}
+	depthStale := digests[mirrorv1alpha1.ResolvedMaxNestedPathsAnnotation] != wantDepthMarker
 
 	hasOperator := false
 	legacySigSeen := false
@@ -795,6 +829,8 @@ func loadMirrorSnapshot(ctx context.Context, c client.Client, is *mirrorv1alpha1
 		if e.State != "Mirrored" && !e.PermanentlyFailed {
 			snap.pending++
 		} else if mt.Spec.Registry != "" && e.Origin.Resolved() && !strings.HasPrefix(dest, registryPrefix) {
+			snap.pending++
+		} else if e.Origin.Resolved() && (depthStale || (mt.Spec.MaxNestedPaths > 0 && destpath.RepoDepth(dest) > mt.Spec.MaxNestedPaths)) {
 			snap.pending++
 		}
 		if e.Origin != imagestate.OriginOperator {

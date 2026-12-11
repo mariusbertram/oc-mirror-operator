@@ -20,6 +20,7 @@ import (
 	"fmt"
 
 	mirrorv1alpha1 "github.com/mariusbertram/oc-mirror-operator/api/v1alpha1"
+	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/destpath"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/resources"
 )
 
@@ -61,6 +62,16 @@ func RenderResources(name, namespace string, spec *mirrorv1alpha1.ImageSetSpec, 
 // reports diagnostics for optional resources (such as UpdateService) that were
 // omitted because required resolved paths were absent or ambiguous.
 func RenderResourcesWithDiagnostics(name, namespace string, spec *mirrorv1alpha1.ImageSetSpec, manifest Manifest, destRegistry string) (Resources, RenderDiagnostics, error) {
+	return RenderResourcesWithPolicy(name, namespace, spec, manifest, destpath.Policy{Registry: destRegistry})
+}
+
+// RenderResourcesWithPolicy renders export resources under policy, applying
+// MaxNestedPaths consistently to CatalogSource, ClusterCatalog, and
+// UpdateService references.
+func RenderResourcesWithPolicy(name, namespace string, spec *mirrorv1alpha1.ImageSetSpec, manifest Manifest, policy destpath.Policy) (Resources, RenderDiagnostics, error) {
+	if err := policy.Validate(); err != nil {
+		return nil, nil, err
+	}
 	out := make(Resources)
 	var diagnostics RenderDiagnostics
 
@@ -82,11 +93,15 @@ func RenderResourcesWithDiagnostics(name, namespace string, spec *mirrorv1alpha1
 		if op.Catalog == "" {
 			continue
 		}
+		targetImage, _, err := resources.CatalogTargetImageWithPolicy(policy, op)
+		if err != nil {
+			return nil, nil, fmt.Errorf("compute target image for catalog %s: %w", op.Catalog, err)
+		}
 		slug := resources.CatalogSlug(op.Catalog)
 		cat := resources.CatalogInfo{
 			Options:       op.CatalogSource,
 			SourceCatalog: op.Catalog,
-			TargetImage:   resources.CatalogTargetImage(destRegistry, op),
+			TargetImage:   targetImage,
 			DisplayName:   op.Catalog,
 		}
 
@@ -104,7 +119,10 @@ func RenderResourcesWithDiagnostics(name, namespace string, spec *mirrorv1alpha1
 	}
 
 	if spec.Mirror.Platform.Graph {
-		buildSpec := BuildSpecFor(spec, destRegistry)
+		buildSpec, err := BuildSpecForPolicy(spec, policy)
+		if err != nil {
+			return nil, nil, fmt.Errorf("build graph spec: %w", err)
+		}
 		var graphImage string
 		if buildSpec.Graph != nil && buildSpec.Graph.Enabled {
 			graphImage = buildSpec.Graph.TargetRef

@@ -20,9 +20,10 @@ import {
 import { Table, Thead, Tr, Th, Tbody, Td } from '@patternfly/react-table';
 import { Link } from '@router';
 import { listImageSets, getApiUrl } from '../../api/client';
-import type { ImageSetInventoryRow } from '../../api/types';
+import type { CreateImageSetResponse, ImageSetInventoryRow } from '../../api/types';
 import { StatusPill, computeStatus } from '../../components/StatusPill';
 import { ProgressBar } from '../../components/ProgressBar';
+import { CreateImageSetModal } from '../../components/CreateImageSetModal';
 import '../../components/plugin-styles.css';
 import { PageSection } from '../../components/ThemePageSection';
 
@@ -36,6 +37,8 @@ export const ImageSetList: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [filterTarget, setFilterTarget] = useState(allTargets);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createdBanner, setCreatedBanner] = useState<CreateImageSetResponse | null>(null);
 
   const load = async () => {
     setLoading(true);
@@ -77,6 +80,14 @@ export const ImageSetList: React.FC = () => {
     return <PageSection><Spinner /></PageSection>;
   }
 
+  const defaultNamespace = rows[0]?.namespace ?? '';
+
+  const handleCreated = (created: CreateImageSetResponse) => {
+    setCreateOpen(false);
+    setCreatedBanner(created);
+    load();
+  };
+
   return (
     <PageSection>
       <Flex alignItems={{ default: 'alignItemsFlexStart' }} gap={{ default: 'gapMd' }} style={{ marginBottom: 'var(--pf-v6-global--spacer--md)' }}>
@@ -89,9 +100,29 @@ export const ImageSetList: React.FC = () => {
           </div>
         </FlexItem>
         <FlexItem>
-          <Button variant="secondary" onClick={load} isDisabled={loading}>Refresh</Button>
+          <Flex gap={{ default: 'gapSm' }}>
+            <FlexItem>
+              <Button variant="primary" onClick={() => setCreateOpen(true)}>
+                Create ImageSet
+              </Button>
+            </FlexItem>
+            <FlexItem>
+              <Button variant="secondary" onClick={load} isDisabled={loading}>Refresh</Button>
+            </FlexItem>
+          </Flex>
         </FlexItem>
       </Flex>
+
+      {createdBanner && (
+        <Alert
+          variant="success"
+          isInline
+          title={`ImageSet "${createdBanner.name}" created in ${createdBanner.namespace}`}
+          style={{ marginBottom: 12 }}
+        >
+          Attach it to a Mirror Target from the target&apos;s ImageSets tab to start mirroring.
+        </Alert>
+      )}
 
       {error && (
         <Alert variant={loaded ? 'warning' : 'danger'}
@@ -188,6 +219,12 @@ export const ImageSetList: React.FC = () => {
           </Table>
         )}
       </>}
+      <CreateImageSetModal
+        isOpen={createOpen}
+        defaultNamespace={defaultNamespace}
+        onClose={() => setCreateOpen(false)}
+        onCreated={handleCreated}
+      />
     </PageSection>
   );
 };
