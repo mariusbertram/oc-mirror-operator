@@ -260,3 +260,146 @@ export interface ImageQueuePage {
   unavailable: string[];
   rows: (FailedImageDetail & { target: string; namespace: string; queueState: ImageQueueState })[];
 }
+
+// --- MirrorExport ---
+
+export type MirrorExportRenderState = 'rendered' | 'rendering' | 'failed' | 'pending';
+export type MirrorExportArtifactStatus = 'ready' | 'missing' | 'forbidden' | 'failed';
+export type MirrorExportArtifactCategory = 'manifest' | 'buildspec' | 'mirror' | 'catalog' | 'other';
+
+export interface CABundleRef {
+  configMapName: string;
+  key?: string;
+}
+
+export interface MirrorExportSource {
+  registry?: string;
+  insecure?: boolean;
+  authSecret?: string;
+  caBundle?: CABundleRef;
+}
+
+export interface MirrorExportDestination {
+  registry: string;
+  insecure?: boolean;
+}
+
+export interface MirrorExportSelectedBundle {
+  name: string;
+}
+
+export interface MirrorExportIncludePackage {
+  name: string;
+  channels?: ChannelConstraint[];
+  defaultChannel?: string;
+  previousVersions?: number;
+  minVersion?: string;
+  maxVersion?: string;
+  bundles?: MirrorExportSelectedBundle[];
+}
+
+export interface MirrorExportCatalogSourceOptions {
+  pollIntervalMinutes?: number;
+  securityContextConfig?: string;
+}
+
+export interface MirrorExportOperator {
+  catalog: string;
+  targetCatalog?: string;
+  targetTag?: string;
+  full?: boolean;
+  skipDependencies?: boolean;
+  packages?: MirrorExportIncludePackage[];
+  catalogSource?: MirrorExportCatalogSourceOptions;
+  signatureVerification?: {
+    publicKeySecretRef: {
+      name?: string;
+      key: string;
+      optional?: boolean;
+    };
+  };
+}
+
+export interface MirrorExportBlockedImage {
+  name: string;
+  matchMode?: 'Literal' | 'Regex' | string;
+}
+
+export interface MirrorExportMirrorSpec {
+  platform?: ReleaseSpec & { release?: string };
+  operators?: MirrorExportOperator[];
+  additionalImages?: AdditionalImageEntry[];
+  helm?: {
+    repositories?: HelmRepository[];
+    local?: HelmChart[];
+  };
+  blockedImages?: MirrorExportBlockedImage[];
+  samples?: { name: string }[];
+  requireSignedImages?: boolean;
+  architectures?: string[];
+  skipMissingArchitectures?: boolean;
+}
+
+export interface MirrorExportSpec {
+  mirror: MirrorExportMirrorSpec;
+  source?: MirrorExportSource;
+  destination: MirrorExportDestination;
+}
+
+export interface MirrorExportCondition {
+  type: string;
+  status: string;
+  reason?: string;
+  message?: string;
+  observedGeneration?: number;
+  lastTransitionTime?: string;
+}
+
+export interface MirrorExportSummary {
+  name: string;
+  namespace: string;
+  generation: number;
+  observedGeneration: number;
+  stale: boolean;
+  renderState: MirrorExportRenderState;
+  totalImages: number;
+  destinationRegistry: string;
+  destinationInsecure?: boolean;
+  sourceRegistry?: string;
+  artifactsConfigMap?: string;
+  lastRenderedSignature?: string;
+  lastTransitionTime?: string;
+  conditions: MirrorExportCondition[];
+}
+
+export interface MirrorExportArtifact {
+  key: string;
+  label: string;
+  category: MirrorExportArtifactCategory;
+  mediaType: string;
+  format: 'json' | 'yaml' | 'text';
+  sizeBytes: number;
+  url: string;
+  downloadUrl: string;
+}
+
+export interface MirrorExportDetail extends MirrorExportSummary {
+  resourceVersion?: string;
+  artifactsResourceVersion?: string;
+  spec: MirrorExportSpec;
+  artifactStatus: MirrorExportArtifactStatus;
+  artifactError?: string;
+  artifacts: MirrorExportArtifact[];
+}
+
+export interface CreateMirrorExportRequest {
+  name: string;
+  namespace?: string;
+  spec: MirrorExportSpec;
+}
+
+export interface UpdateMirrorExportRequest {
+  resourceVersion?: string;
+  expectedGeneration?: number;
+  spec: MirrorExportSpec;
+}

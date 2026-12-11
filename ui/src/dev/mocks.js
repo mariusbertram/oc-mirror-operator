@@ -591,6 +591,266 @@ function registerMockHandlers(app) {
   app.get('/api/v1/targets/:mt/imagesets/:is/catalogs/:slug/clustercatalog.yaml', (_req, res) =>
     yaml(res, CATALOGSOURCE_YAML),
   );
+
+  // ── MirrorExports ──────────────────────────────────────────────────────────
+  const EXPORT_ARTIFACTS = {
+    'airgap-4-18': {
+      'manifest.json': JSON.stringify({
+        images: [
+          {
+            source: 'quay.io/openshift-release-dev/ocp-release@sha256:1111aaaa',
+            destination: 'registry.airgap.example.com/mirror/openshift-release-dev/ocp-release@sha256:1111aaaa',
+            origin: 'release',
+          },
+          {
+            source: 'registry.redhat.io/web-terminal/web-terminal-rhel8-operator@sha256:2222bbbb',
+            destination: 'registry.airgap.example.com/mirror/web-terminal/web-terminal-rhel8-operator@sha256:2222bbbb',
+            origin: 'operator',
+            bundleRef: 'web-terminal.v1.11.0',
+          },
+        ],
+      }, null, 2),
+      'buildspec.json': JSON.stringify({
+        catalogs: [
+          {
+            sourceCatalog: 'registry.redhat.io/redhat/redhat-operator-index:v4.18',
+            targetRef: 'registry.airgap.example.com/mirror/redhat/redhat-operator-index:v4.18',
+            packages: [{ name: 'web-terminal' }],
+          },
+        ],
+        graph: { enabled: true, targetRef: 'registry.airgap.example.com/mirror/openshift/graph-image:latest' },
+      }, null, 2),
+      'idms.yaml': IDMS_YAML,
+      'itms.yaml': ITMS_YAML,
+      'catalogsource-redhat-operator-index-v4.18.yaml': CATALOGSOURCE_YAML,
+    },
+    'stale-demo': {
+      'manifest.json': JSON.stringify({ images: [{ source: 'quay.io/org/app:v1', destination: 'registry.airgap.example.com/mirror/org/app:v1', origin: 'additional' }] }, null, 2),
+      'buildspec.json': JSON.stringify({ catalogs: [] }, null, 2),
+      'idms.yaml': IDMS_YAML,
+    },
+  };
+
+  const EXPORTS = {
+    'airgap-4-18': {
+      name: 'airgap-4-18',
+      namespace: 'oc-mirror-operator',
+      generation: 2,
+      observedGeneration: 2,
+      stale: false,
+      renderState: 'rendered',
+      totalImages: 142,
+      destinationRegistry: 'registry.airgap.example.com/mirror',
+      destinationInsecure: false,
+      sourceRegistry: 'registry.local:5000',
+      artifactsConfigMap: 'airgap-4-18-artifacts',
+      lastRenderedSignature: 'a1b2c3d4e5f60718',
+      lastTransitionTime: '2026-04-01T10:15:00Z',
+      conditions: [
+        {
+          type: 'Ready',
+          status: 'True',
+          reason: 'Rendered',
+          message: 'content resolved and artifacts published',
+          observedGeneration: 2,
+          lastTransitionTime: '2026-04-01T10:15:00Z',
+        },
+      ],
+      resourceVersion: '101',
+      spec: {
+        destination: { registry: 'registry.airgap.example.com/mirror', insecure: false },
+        source: {
+          registry: 'registry.local:5000',
+          insecure: false,
+          authSecret: 'registry-creds',
+          caBundle: { configMapName: 'corporate-ca', key: 'ca-bundle.crt' },
+        },
+        mirror: {
+          platform: {
+            graph: true,
+            architectures: ['amd64'],
+            channels: [{ name: 'stable-4.18', type: 'ocp', minVersion: '4.18.1', maxVersion: '4.18.5', shortestPath: true }],
+          },
+          operators: [
+            {
+              catalog: 'registry.redhat.io/redhat/redhat-operator-index:v4.18',
+              packages: [{ name: 'web-terminal' }],
+            },
+          ],
+          additionalImages: [{ name: 'quay.io/example/helper:v1' }],
+        },
+      },
+      artifactStatus: 'ready',
+    },
+    'stale-demo': {
+      name: 'stale-demo',
+      namespace: 'oc-mirror-operator',
+      generation: 3,
+      observedGeneration: 2,
+      stale: true,
+      renderState: 'rendering',
+      totalImages: 18,
+      destinationRegistry: 'registry.airgap.example.com/staging',
+      artifactsConfigMap: 'stale-demo-artifacts',
+      lastRenderedSignature: '9988776655443322',
+      lastTransitionTime: '2026-04-01T11:00:00Z',
+      conditions: [
+        {
+          type: 'Ready',
+          status: 'False',
+          reason: 'ExportBuildRunning',
+          message: 'export build Job is resolving content',
+          observedGeneration: 3,
+          lastTransitionTime: '2026-04-01T11:00:00Z',
+        },
+      ],
+      resourceVersion: '202',
+      spec: {
+        destination: { registry: 'registry.airgap.example.com/staging' },
+        mirror: { additionalImages: [{ name: 'quay.io/org/app:v2' }] },
+      },
+      artifactStatus: 'ready',
+    },
+    'failed-demo': {
+      name: 'failed-demo',
+      namespace: 'oc-mirror-operator',
+      generation: 1,
+      observedGeneration: 0,
+      stale: false,
+      renderState: 'failed',
+      totalImages: 0,
+      destinationRegistry: 'registry.airgap.example.com/broken',
+      artifactsConfigMap: 'failed-demo-artifacts',
+      conditions: [
+        {
+          type: 'Ready',
+          status: 'False',
+          reason: 'ExportBuildFailed',
+          message: 'export build Job failed; see Job/Pod logs for details',
+          observedGeneration: 1,
+          lastTransitionTime: '2026-04-01T11:10:00Z',
+        },
+      ],
+      resourceVersion: '303',
+      spec: {
+        destination: { registry: 'registry.airgap.example.com/broken' },
+        mirror: { additionalImages: [{ name: 'quay.io/nonexistent/image:missing' }] },
+      },
+      artifactStatus: 'failed',
+      artifactError: 'export build Job failed; see Job/Pod logs for details',
+    },
+  };
+
+  function buildExportArtifactsList(name) {
+    const map = EXPORT_ARTIFACTS[name] || {};
+    return Object.entries(map).map(([key, content]) => ({
+      key,
+      label: key === 'manifest.json' ? 'Resolved image manifest (manifest.json)'
+        : key === 'buildspec.json' ? 'Catalog & graph build spec (buildspec.json)'
+          : key === 'idms.yaml' ? 'ImageDigestMirrorSet (idms.yaml)'
+            : key === 'itms.yaml' ? 'ImageTagMirrorSet (itms.yaml)' : key,
+      category: key === 'manifest.json' ? 'manifest'
+        : key === 'buildspec.json' ? 'buildspec'
+          : key.startsWith('catalog') || key.startsWith('cluster') ? 'catalog' : 'mirror',
+      mediaType: key.endsWith('.json') ? 'application/json' : 'application/yaml',
+      format: key.endsWith('.json') ? 'json' : 'yaml',
+      sizeBytes: content.length,
+      url: `/api/v1/exports/${encodeURIComponent(name)}/artifacts/${encodeURIComponent(key)}`,
+      downloadUrl: `/api/v1/exports/${encodeURIComponent(name)}/artifacts/${encodeURIComponent(key)}?download=1`,
+    }));
+  }
+
+  function readJsonBody(req, cb) {
+    let raw = '';
+    req.on('data', (chunk) => { raw += chunk; });
+    req.on('end', () => {
+      try { cb(null, JSON.parse(raw || '{}')); } catch (err) { cb(err); }
+    });
+  }
+
+  app.get('/api/v1/exports', (_req, res) => {
+    json(res, Object.values(EXPORTS).map((exp) => ({
+      name: exp.name,
+      namespace: exp.namespace,
+      generation: exp.generation,
+      observedGeneration: exp.observedGeneration,
+      stale: exp.stale,
+      renderState: exp.renderState,
+      totalImages: exp.totalImages,
+      destinationRegistry: exp.destinationRegistry,
+      destinationInsecure: exp.destinationInsecure,
+      sourceRegistry: exp.sourceRegistry,
+      artifactsConfigMap: exp.artifactsConfigMap,
+      lastRenderedSignature: exp.lastRenderedSignature,
+      lastTransitionTime: exp.lastTransitionTime,
+      conditions: exp.conditions,
+    })));
+  });
+
+  app.post('/api/v1/exports', (req, res) => {
+    readJsonBody(req, (err, body) => {
+      if (err || !body.name || !body.spec?.destination?.registry) {
+        return res.status(400).end('name and spec.destination.registry are required');
+      }
+      if (EXPORTS[body.name]) return res.status(409).end(`MirrorExport "${body.name}" already exists`);
+      const entry = {
+        name: body.name,
+        namespace: body.namespace || 'oc-mirror-operator',
+        generation: 1,
+        observedGeneration: 0,
+        stale: false,
+        renderState: 'pending',
+        totalImages: 0,
+        destinationRegistry: body.spec.destination.registry,
+        destinationInsecure: Boolean(body.spec.destination.insecure),
+        sourceRegistry: body.spec.source?.registry || '',
+        artifactsConfigMap: `${body.name}-artifacts`,
+        conditions: [],
+        resourceVersion: '1',
+        spec: body.spec,
+        artifactStatus: 'missing',
+      };
+      EXPORTS[body.name] = entry;
+      res.statusCode = 201;
+      json(res, { ...entry, artifacts: [] });
+    });
+  });
+
+  app.get('/api/v1/exports/:name', (req, res) => {
+    const exp = EXPORTS[req.params.name];
+    if (!exp) return res.status(404).end('MirrorExport not found');
+    json(res, { ...exp, artifacts: buildExportArtifactsList(exp.name) });
+  });
+
+  app.put('/api/v1/exports/:name', (req, res) => {
+    const exp = EXPORTS[req.params.name];
+    if (!exp) return res.status(404).end('MirrorExport not found');
+    readJsonBody(req, (err, body) => {
+      if (err) return res.status(400).end('invalid JSON');
+      const nextSpec = body.spec || body;
+      exp.spec = nextSpec;
+      exp.destinationRegistry = nextSpec.destination?.registry || exp.destinationRegistry;
+      exp.sourceRegistry = nextSpec.source?.registry || '';
+      exp.generation += 1;
+      exp.stale = exp.observedGeneration > 0;
+      exp.resourceVersion = String(Number(exp.resourceVersion || '1') + 1);
+      json(res, { ...exp, artifacts: buildExportArtifactsList(exp.name) });
+    });
+  });
+
+  app.delete('/api/v1/exports/:name', (req, res) => {
+    if (!EXPORTS[req.params.name]) return res.status(404).end('MirrorExport not found');
+    delete EXPORTS[req.params.name];
+    delete EXPORT_ARTIFACTS[req.params.name];
+    res.status(204).end();
+  });
+
+  app.get('/api/v1/exports/:name/artifacts/:key', (req, res) => {
+    const map = EXPORT_ARTIFACTS[req.params.name];
+    if (!map || !(req.params.key in map)) return res.status(404).end('artifact not found');
+    res.setHeader('Content-Type', req.params.key.endsWith('.json') ? 'application/json' : 'application/yaml');
+    res.end(map[req.params.key]);
+  });
 }
 
 module.exports = { registerMockHandlers };
