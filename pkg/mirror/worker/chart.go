@@ -55,14 +55,10 @@ func MirrorChart(ctx context.Context, c *mirrorclient.MirrorClient, source, dest
 		return "", fmt.Errorf("chart %s/%s is not a valid chart archive: %w", repoURL, chartName, err)
 	}
 
-	registry, repoName, chart, chartVersion, err := chartmirror.ParseChartDestination(dest)
+	pushed, err := chartmirror.NewPusher(c).PushChartRef(ctx, dest, archive)
 	if err != nil {
 		return "", err
 	}
-	pushed, err := chartmirror.NewPusher(c).PushChart(ctx, registry, repoName, chart, chartVersion, archive)
-	if err != nil {
-		return "", err
-	}
-	oclog.Printf("Successfully mirrored helm chart %s/%s:%s -> %s\n", repoName, chart, chartVersion, pushed)
+	oclog.Printf("Successfully mirrored helm chart %s:%s -> %s\n", chartName, version, pushed)
 	return pushed, nil
 }

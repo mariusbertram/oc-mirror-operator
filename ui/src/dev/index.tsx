@@ -18,6 +18,8 @@ import { MirrorTargetDetail } from '../pages/MirrorTargets/MirrorTargetDetail';
 import { FailedImages } from '../pages/MirrorTargets/FailedImages';
 import { ImageSetList } from '../pages/ImageSets/ImageSetList';
 import { ImageSetDetail } from '../pages/ImageSets/ImageSetDetail';
+import { MirrorExportList } from '../pages/MirrorExports/MirrorExportList';
+import { MirrorExportDetail } from '../pages/MirrorExports/MirrorExportDetail';
 import { CatalogBrowser } from '../pages/CatalogBrowser/CatalogBrowser';
 import { ReleaseBrowser } from '../pages/ReleaseBrowser/ReleaseBrowser';
 
@@ -50,6 +52,9 @@ function App() {
             <NavLink to="/oc-mirror/imagesets" style={navStyle}>
               ImageSets
             </NavLink>
+            <NavLink to="/oc-mirror/exports" style={navStyle}>
+              Mirror Exports
+            </NavLink>
             <NavLink to="/oc-mirror/failed" style={navStyle}>
               Pending &amp; Failed Images
             </NavLink>
@@ -73,6 +78,8 @@ function App() {
               />
               <Route path="/oc-mirror/targets/:name" element={<MirrorTargetDetail />} />
               <Route path="/oc-mirror/imagesets" element={<ImageSetList />} />
+              <Route path="/oc-mirror/exports" element={<MirrorExportList />} />
+              <Route path="/oc-mirror/exports/:name" element={<MirrorExportDetail />} />
               <Route path="*" element={<FailedImages crossTarget />} />
             </Routes>
           </main>

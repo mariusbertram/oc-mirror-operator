@@ -2868,7 +2868,7 @@ var _ = Describe("Manager Coverage", func() {
 
 			res, err := m.resolveOperatorSection(
 				context.TODO(), resolver, is, mt,
-				imagestate.ImageState{}, imagestate.ImageState{}, map[string]string{}, false)
+				imagestate.ImageState{}, imagestate.ImageState{}, map[string]string{}, false, nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(res.problems).NotTo(BeEmpty())
 			Expect(res.annoChanged).To(BeFalse())
@@ -2884,7 +2884,7 @@ var _ = Describe("Manager Coverage", func() {
 
 			res, err := m.resolveOperatorSection(
 				context.TODO(), resolver, is, mt,
-				imagestate.ImageState{}, imagestate.ImageState{}, map[string]string{}, false)
+				imagestate.ImageState{}, imagestate.ImageState{}, map[string]string{}, false, nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(res.problems).To(BeEmpty())
 		})
@@ -2935,7 +2935,7 @@ var _ = Describe("Manager Coverage", func() {
 			_, resolver := m.buildCollector(mt)
 
 			res, err := m.resolveOperatorSection(
-				context.TODO(), resolver, is, mt, currentState, newState, map[string]string{}, false)
+				context.TODO(), resolver, is, mt, currentState, newState, map[string]string{}, false, nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(res.problems).NotTo(BeEmpty())
 			Expect(res.annoChanged).To(BeFalse())
@@ -2957,7 +2957,7 @@ var _ = Describe("Manager Coverage", func() {
 			_, resolver := m.buildCollector(mt)
 
 			res, err := m.resolveOperatorSection(
-				context.TODO(), resolver, is, mt, currentState, newState, map[string]string{}, false)
+				context.TODO(), resolver, is, mt, currentState, newState, map[string]string{}, false, nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(res.problems).NotTo(BeEmpty())
 			Expect(res.annoChanged).To(BeFalse())
@@ -2984,7 +2984,7 @@ var _ = Describe("Manager Coverage", func() {
 			_, resolver := m.buildCollector(mt)
 
 			res, err := m.resolveOperatorSection(
-				context.TODO(), resolver, is, mt, currentState, newState, annotations, false)
+				context.TODO(), resolver, is, mt, currentState, newState, annotations, false, nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(res.problems).To(BeEmpty())
 			Expect(res.annoChanged).To(BeFalse())

@@ -39,6 +39,7 @@ import (
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror"
 	mirrorclient "github.com/mariusbertram/oc-mirror-operator/pkg/mirror/client"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/cosign"
+	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/destpath"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/graph"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/imagestate"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/resources"
@@ -220,6 +221,10 @@ type MirrorManager struct {
 	// counts, observed generation and handled triggers stay at what was
 	// last saved, so nothing is reported that a restart would lose.
 	saveFailures map[string]string
+	// pathPolicyFailures remembers the last path-depth policy/override/
+	// collision error per ImageSet so we surface Ready=False without
+	// re-probing upstream registries until the ImageSet or MirrorTarget changes.
+	pathPolicyFailures map[string]pathPolicyFailure
 	// unpublishedResolves records resolves whose result is not published in
 	// the ImageSet status yet (Phase G publishes it once the state is saved),
 	// with the generation they resolved; see unpublishedResolve.
@@ -1437,6 +1442,23 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 		m.stateDirty = true
 	}
 
+	// Validate the MirrorTarget's path-depth policy before resolving or
+	// dispatching anything. An invalid policy (e.g. registry prefix depth >=
+	// maxNestedPaths) affects every ImageSet on this target.
+	targetPolicy := mirror.PolicyForTarget(mt)
+	if policyErr := targetPolicy.Validate(); policyErr != nil {
+		reason := pathPolicyReason(policyErr)
+		for _, is := range imageSets.Items {
+			if !containsString(mt.Spec.ImageSets, is.Name) {
+				continue
+			}
+			m.reportFailureLocked(ctx, mt, &is, reason, policyErr.Error())
+		}
+		return nil
+	}
+
+	pathPeers := pathPolicyPeers(mt, imageSets)
+
 	// Phase B: Per-IS resolution (may unlock mutex for network I/O).
 	// The resolver does cheap network probes (manifest digest + Cincinnati
 	// graph) and is gated via shouldResolve() so we don't hammer upstream
@@ -1463,6 +1485,19 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 			m.reportFailureLocked(ctx, mt, &is, reasonInvalidBlockedImages, err.Error())
 			continue
 		}
+		if err := mirror.ValidateStaticSpec(targetPolicy, &is.Spec); err != nil {
+			invalidRules[is.Name] = true
+			m.reportFailureLocked(ctx, mt, &is, pathPolicyReason(err), err.Error())
+			continue
+		}
+		_, hasRecollect := is.Annotations[mirrorv1alpha1.RecollectAnnotation]
+		if !hasRecollect {
+			if prevFail, ok := m.pathPolicyFailures[is.Name]; ok && prevFail.matches(&is, mt, pathPeers, time.Now()) {
+				invalidRules[is.Name] = true
+				m.reportFailureLocked(ctx, mt, &is, prevFail.reason, prevFail.message)
+				continue
+			}
+		}
 		if value, forceResync := is.Annotations[mirrorv1alpha1.ForceResyncAnnotation]; forceResync {
 			if m.resetImageSetToPendingLocked(is.Name) {
 				m.stateDirty = true
@@ -1473,6 +1508,7 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 		}
 		isView := m.filterByImageSetLocked(is.Name)
 		registryMoved := hasForeignDestinations(isView, mt.Spec.Registry)
+		depthChanged := maxNestedPathsChanged(&is, mt, isView)
 		if m.awaitsSaveLocked(&is) {
 			// Resolved already; only saving the result failed. Retry the
 			// save (Phase F) instead of resolving upstream every tick.
@@ -1491,7 +1527,22 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 			m.mu.Lock()
 			if resolveErr != nil {
 				oclog.Printf("Warning: failed to resolve ImageSet %s: %v\n", is.Name, resolveErr)
+				if destpath.IsPolicyError(resolveErr) {
+					invalidRules[is.Name] = true
+					reason := pathPolicyReason(resolveErr)
+					if !hadError {
+						m.recordPathPolicyFailureLocked(mt, &is, pathPeers, reason, resolveErr.Error())
+					}
+					m.reportFailureLocked(ctx, mt, &is, reason, resolveErr.Error())
+				}
+			} else if crossErr := m.validateCrossImageSetCollisionsLocked(mt, imageSets, &is, newPerISState); crossErr != nil {
+				oclog.Printf("Warning: path collision for ImageSet %s: %v\n", is.Name, crossErr)
+				invalidRules[is.Name] = true
+				reason := pathPolicyReason(crossErr)
+				m.recordPathPolicyFailureLocked(mt, &is, pathPeers, reason, crossErr.Error())
+				m.reportFailureLocked(ctx, mt, &is, reason, crossErr.Error())
 			} else {
+				delete(m.pathPolicyFailures, is.Name)
 				// Merge any worker callbacks that fired during the unlock window.
 				newPerISState = mergeWorkerUpdates(newPerISState, m.imageState)
 				m.setUnpublishedResolveLocked(is.Name, unpublishedResolve{generation: is.Generation, clean: !hadError})
@@ -1528,12 +1579,17 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 					m.recordOwnerMetaLocked(is.Name, newPerISState)
 					m.stateDirty = true
 				}
-				if registryMoved && !recollect {
-					// The catalog images were built into the old registry. A
-					// fresh honored marker (without a handled recollect) makes
-					// the ImageSet controller rebuild them once for this
-					// target, as soon as the new destinations are mirrored.
-					oclog.Printf("Registry of MirrorTarget %s changed to %s: re-resolved ImageSet %s for the new destinations\n", mt.Name, mt.Spec.Registry, is.Name)
+				if (registryMoved || (depthChanged && !hadError)) && !recollect {
+					// The catalog images were built under the old registry or
+					// path-depth policy. A fresh honored marker (without a
+					// handled recollect) makes the ImageSet controller rebuild
+					// them once for this target, as soon as the new
+					// destinations are mirrored.
+					if registryMoved {
+						oclog.Printf("Registry of MirrorTarget %s changed to %s: re-resolved ImageSet %s for the new destinations\n", mt.Name, mt.Spec.Registry, is.Name)
+					} else {
+						oclog.Printf("MaxNestedPaths of MirrorTarget %s changed to %d: re-resolved ImageSet %s for the new destinations\n", mt.Name, mt.Spec.MaxNestedPaths, is.Name)
+					}
 					honored := time.Now().UTC().Format(time.RFC3339Nano)
 					m.setTriggerLocked(is.Name, func(t *triggerState) { t.recollectHonored = honored })
 				}
@@ -1971,6 +2027,11 @@ func (m *MirrorManager) dropRemovedImageSetsLocked(mt *mirrorv1alpha1.MirrorTarg
 			delete(m.upgradePaths, isName)
 		}
 	}
+	for isName := range m.pathPolicyFailures {
+		if !containsString(mt.Spec.ImageSets, isName) {
+			delete(m.pathPolicyFailures, isName)
+		}
+	}
 	m.pruneGraphRetries(mt.Spec.ImageSets)
 	return changed
 }
@@ -2317,6 +2378,7 @@ func (m *MirrorManager) saveGlobalResources(ctx context.Context, mt *mirrorv1alp
 			addCatalog(meta.Origin, meta.Catalog, meta.OriginRef)
 		}
 	}
+	policy := mirror.PolicyForTarget(mt)
 	catalogs := make(map[string]resources.CatalogInfo)
 	for catSource := range sourceCatalogs {
 		slug := resources.CatalogSlug(catSource)
@@ -2331,10 +2393,15 @@ func (m *MirrorManager) saveGlobalResources(ctx context.Context, mt *mirrorv1alp
 		if !ok {
 			op = mirrorv1alpha1.Operator{Catalog: catSource}
 		}
+		targetImg, _, err := resources.CatalogTargetImageWithPolicy(policy, op)
+		if err != nil {
+			oclog.Printf("Warning: skipping CatalogSource for %s: %v\n", slug, err)
+			continue
+		}
 		catalogs[slug] = resources.CatalogInfo{
 			Options:       op.CatalogSource,
 			SourceCatalog: catSource,
-			TargetImage:   resources.CatalogTargetImage(mt.Spec.Registry, op),
+			TargetImage:   targetImg,
 			DisplayName:   slug,
 		}
 	}
@@ -2427,9 +2494,14 @@ func (m *MirrorManager) renderUpdateServiceLocked(mt *mirrorv1alpha1.MirrorTarge
 		oclog.Printf("Warning: UpdateService not generated for target %s: %s\n", m.TargetName, diag)
 		return "", diag
 	}
+	graphTarget, _, graphErr := graph.TargetImageWithPolicy(mirror.PolicyForTarget(mt))
+	if graphErr != nil {
+		oclog.Printf("Warning: UpdateService not generated for target %s: %v\n", m.TargetName, graphErr)
+		return "", graphErr.Error()
+	}
 	us, err := resources.GenerateUpdateServiceFromState(
 		resources.DefaultUpdateServiceName,
-		graph.TargetImage(mt.Spec.Registry),
+		graphTarget,
 		m.imageState,
 	)
 	if err != nil {
