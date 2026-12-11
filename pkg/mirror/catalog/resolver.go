@@ -908,6 +908,19 @@ func parseBundleSemver(bundlesByName map[string]declcfg.Bundle, name string) (se
 	return sv, true
 }
 
+// FilterOption changes how FilterFBC selects packages.
+type FilterOption func(*filterOptions)
+
+type filterOptions struct {
+	skipDependencies bool
+}
+
+// SkipDependencies leaves out dependency and companion packages when skip is
+// true (ImageSet spec.mirror.operators[].skipDependencies).
+func SkipDependencies(skip bool) FilterOption {
+	return func(o *filterOptions) { o.skipDependencies = skip }
+}
+
 // FilterFBC implements the in-memory filtering of a declarative configuration.
 // It includes transitive dependencies by resolving both olm.package.required
 // and olm.gvk.required properties from bundles of selected packages.
@@ -919,9 +932,15 @@ func parseBundleSemver(bundlesByName map[string]declcfg.Bundle, name string) (se
 // oc-mirror v2 compatible behaviour: when no channels or version filters are
 // specified for a package, only the channel head (latest version) of every
 // channel is included ("heads-only" mode).
-func (r *CatalogResolver) FilterFBC(_ context.Context, cfg *declcfg.DeclarativeConfig, includes []mirrorv1alpha1.IncludePackage) (*declcfg.DeclarativeConfig, error) { //nolint:gocyclo
+//
+// With SkipDependencies only the packages named in includes are retained.
+func (r *CatalogResolver) FilterFBC(_ context.Context, cfg *declcfg.DeclarativeConfig, includes []mirrorv1alpha1.IncludePackage, opts ...FilterOption) (*declcfg.DeclarativeConfig, error) { //nolint:gocyclo
 	if len(includes) == 0 {
 		return cfg, nil
+	}
+	var options filterOptions
+	for _, opt := range opts {
+		opt(&options)
 	}
 
 	// Build index of which packages exist in the full catalog.
@@ -941,6 +960,9 @@ func (r *CatalogResolver) FilterFBC(_ context.Context, cfg *declcfg.DeclarativeC
 		}
 	}
 	for _, inc := range includes {
+		if options.skipDependencies {
+			break
+		}
 		candidates := []string{inc.Name + "-dependencies", inc.Name + "-dependency", inc.Name + "-deps"}
 		if strings.HasSuffix(inc.Name, "-operator") {
 			base := strings.TrimSuffix(inc.Name, "-operator")
@@ -1182,6 +1204,10 @@ func (r *CatalogResolver) FilterFBC(_ context.Context, cfg *declcfg.DeclarativeC
 			}
 		}
 
+		if options.skipDependencies {
+			continue
+		}
+
 		// BFS walk from allowed bundles.
 		for _, bName := range currentAllowed {
 			b := bundlesByName[bName]
@@ -1374,7 +1400,7 @@ func renderBundleRefs(names []string) string {
 // the filtered FBC, and the full upstream FBC. Used by the manager to persist
 // package information in ConfigMaps.
 // The map returned contains destination image reference → BundleImageInfo.
-func (r *CatalogResolver) ResolveCatalogFull(ctx context.Context, catalogImage string, includes []mirrorv1alpha1.IncludePackage) (
+func (r *CatalogResolver) ResolveCatalogFull(ctx context.Context, catalogImage string, includes []mirrorv1alpha1.IncludePackage, opts ...FilterOption) (
 	images map[string]BundleImageInfo, filtered *declcfg.DeclarativeConfig, upstream *declcfg.DeclarativeConfig, err error,
 ) {
 	if _, err := ref.New(catalogImage); err != nil {
@@ -1387,7 +1413,7 @@ func (r *CatalogResolver) ResolveCatalogFull(ctx context.Context, catalogImage s
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to load FBC from %s: %w", catalogImage, err)
 	}
-	filtered, err = r.FilterFBC(ctx, upstream, includes)
+	filtered, err = r.FilterFBC(ctx, upstream, includes, opts...)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to filter FBC: %w", err)
 	}
@@ -1396,8 +1422,8 @@ func (r *CatalogResolver) ResolveCatalogFull(ctx context.Context, catalogImage s
 
 // ResolveCatalogWithBundles is like ResolveCatalog but returns a map of image
 // reference → BundleImageInfo for use as per-image origin labels.
-func (r *CatalogResolver) ResolveCatalogWithBundles(ctx context.Context, catalogImage string, includes []mirrorv1alpha1.IncludePackage) (map[string]BundleImageInfo, error) {
-	images, _, _, err := r.ResolveCatalogFull(ctx, catalogImage, includes)
+func (r *CatalogResolver) ResolveCatalogWithBundles(ctx context.Context, catalogImage string, includes []mirrorv1alpha1.IncludePackage, opts ...FilterOption) (map[string]BundleImageInfo, error) {
+	images, _, _, err := r.ResolveCatalogFull(ctx, catalogImage, includes, opts...)
 	return images, err
 }
 
@@ -1445,7 +1471,7 @@ const layerUploadConcurrency = 3
 // allows an early exit — when the target reference already points at exactly
 // the manifest this build would produce, all uploads are skipped. Individual
 // blobs already present in the target repository are likewise skipped.
-func (r *CatalogResolver) BuildFilteredCatalogImage(ctx context.Context, sourceCatalogImage, targetRef string, includes []mirrorv1alpha1.IncludePackage) (string, error) {
+func (r *CatalogResolver) BuildFilteredCatalogImage(ctx context.Context, sourceCatalogImage, targetRef string, includes []mirrorv1alpha1.IncludePackage, opts ...FilterOption) (string, error) {
 	if r.client == nil {
 		return "", fmt.Errorf("registry client is required for BuildFilteredCatalogImage")
 	}
@@ -1522,7 +1548,7 @@ func (r *CatalogResolver) BuildFilteredCatalogImage(ctx context.Context, sourceC
 		return "", err
 	}
 
-	filtered, err := r.FilterFBC(ctx, cfg, includes)
+	filtered, err := r.FilterFBC(ctx, cfg, includes, opts...)
 	if err != nil {
 		return "", fmt.Errorf("failed to filter FBC: %w", err)
 	}

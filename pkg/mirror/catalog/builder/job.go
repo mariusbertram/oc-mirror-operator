@@ -49,6 +49,9 @@ const (
 	// EnvCatalogIncludeConfig is the env var consumed by catalog-builder: JSON-encoded []IncludePackage
 	// with channel and version filter details. Takes priority over CATALOG_PACKAGES when present.
 	EnvCatalogIncludeConfig = "CATALOG_INCLUDE_CONFIG"
+	// EnvCatalogSkipDependencies is the env var consumed by catalog-builder: "true" leaves out
+	// dependency packages.
+	EnvCatalogSkipDependencies = "CATALOG_SKIP_DEPENDENCIES"
 	// EnvInsecureHosts is the env var consumed by catalog-builder: comma-separated insecure registry hosts.
 	EnvInsecureHosts = "REGISTRY_INSECURE_HOSTS"
 	// EnvDockerConfig is the env var that points to the directory containing .dockerconfigjson.
@@ -151,6 +154,7 @@ func (m *CatalogBuildManager) EnsureCatalogBuildJob(
 	pullCatalog string,
 	targetRef string,
 	packages []mirrorv1alpha1.IncludePackage,
+	skipDependencies bool,
 ) error {
 	name := JobName(mt.Name, is.Name, jobNameCatalog)
 
@@ -163,7 +167,7 @@ func (m *CatalogBuildManager) EnsureCatalogBuildJob(
 		return fmt.Errorf("failed to check for existing CatalogBuildJob %s: %w", name, err)
 	}
 
-	job := m.buildJobSpec(name, is, mt, pullCatalog, targetRef, packages)
+	job := m.buildJobSpec(name, is, mt, pullCatalog, targetRef, packages, skipDependencies)
 	if createErr := c.Create(ctx, job); createErr != nil {
 		return fmt.Errorf("failed to create CatalogBuildJob %s: %w", name, createErr)
 	}
@@ -201,6 +205,7 @@ func (m *CatalogBuildManager) buildJobSpec(
 	mt *mirrorv1alpha1.MirrorTarget,
 	sourceCatalog, targetRef string,
 	packages []mirrorv1alpha1.IncludePackage,
+	skipDependencies bool,
 ) *batchv1.Job {
 	backoffLimit := int32(3)
 	ttlAfterFinished := int32(600)       // 10 min
@@ -228,6 +233,10 @@ func (m *CatalogBuildManager) buildJobSpec(
 		if data, err := json.Marshal(packages); err == nil {
 			env = append(env, corev1.EnvVar{Name: EnvCatalogIncludeConfig, Value: string(data)})
 		}
+	}
+
+	if skipDependencies {
+		env = append(env, corev1.EnvVar{Name: EnvCatalogSkipDependencies, Value: "true"})
 	}
 
 	if mt.Spec.Insecure {

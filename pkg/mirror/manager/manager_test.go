@@ -38,7 +38,7 @@ var _ = Describe("Mirror Manager", func() {
 		})
 
 		It("should match when version and digest are the same", func() {
-			Expect(mirrorv1alpha1.OperatorCacheHit("v5:sha256:abc123", "sha256:abc123")).To(BeTrue())
+			Expect(mirrorv1alpha1.OperatorCacheHit("v6:sha256:abc123", "sha256:abc123")).To(BeTrue())
 		})
 
 		It("should NOT match an old unversioned annotation (forces re-resolution on upgrade)", func() {
@@ -46,7 +46,7 @@ var _ = Describe("Mirror Manager", func() {
 		})
 
 		It("should NOT match when digest changed", func() {
-			Expect(mirrorv1alpha1.OperatorCacheHit("v5:sha256:old", "sha256:new")).To(BeFalse())
+			Expect(mirrorv1alpha1.OperatorCacheHit("v6:sha256:old", "sha256:new")).To(BeFalse())
 		})
 
 		It("should NOT match empty cached value", func() {

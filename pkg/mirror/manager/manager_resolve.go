@@ -1061,7 +1061,7 @@ func (m *MirrorManager) resolveOperatorSectionWithRecorder( //nolint:unparam
 			continue
 		}
 
-		images, filtered, upstream, err := resolver.ResolveCatalogFull(ctx, pinnedCatalog, op.Packages)
+		images, filtered, upstream, err := resolver.ResolveCatalogFull(ctx, pinnedCatalog, op.Packages, catalog.SkipDependencies(op.SkipDependencies))
 		if err != nil {
 			oclog.Printf("Warning: collect catalog %s: %v\n", op.Catalog, err)
 			carryOverByOriginAndSigWithLimit(currentState, newState, imagestate.OriginOperator, sig, originRef, mt.Spec.MaxNestedPaths)

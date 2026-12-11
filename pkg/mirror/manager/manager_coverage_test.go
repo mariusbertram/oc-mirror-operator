@@ -499,7 +499,7 @@ var _ = Describe("Manager Coverage", func() {
 			sig := mirrorv1alpha1.OperatorEntrySignature(op)
 			key := mirrorv1alpha1.CatalogDigestAnnotationKey(sig)
 			annotations := map[string]string{
-				key: "v5:sha256:abc",
+				key: "v6:sha256:abc",
 			}
 			is := &mirrorv1alpha1.ImageSet{
 				Spec: mirrorv1alpha1.ImageSetSpec{

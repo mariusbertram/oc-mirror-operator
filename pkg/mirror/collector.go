@@ -536,7 +536,7 @@ func (c *Collector) CollectOperatorEntry(ctx context.Context, op mirrorv1alpha1.
 	if err := policy.Validate(); err != nil {
 		return nil, err
 	}
-	imagesWithBundles, err := c.catalogResolver.ResolveCatalogWithBundles(ctx, op.Catalog, op.Packages)
+	imagesWithBundles, err := c.catalogResolver.ResolveCatalogWithBundles(ctx, op.Catalog, op.Packages, catalog.SkipDependencies(op.SkipDependencies))
 	if err != nil {
 		return nil, err
 	}

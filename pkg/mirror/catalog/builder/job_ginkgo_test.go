@@ -395,7 +395,7 @@ var _ = Describe("buildJobSpec", func() {
 	})
 
 	It("builds a valid Job with correct metadata", func() {
-		job := mgr.buildJobSpec("test-job", is, mt, "source:v1", "target:v1", nil)
+		job := mgr.buildJobSpec("test-job", is, mt, "source:v1", "target:v1", nil, false)
 
 		Expect(job.Name).To(Equal("test-job"))
 		Expect(job.Namespace).To(Equal("test-ns"))
@@ -404,20 +404,20 @@ var _ = Describe("buildJobSpec", func() {
 	})
 
 	It("sets owner reference to the ImageSet", func() {
-		job := mgr.buildJobSpec("test-job", is, mt, "source:v1", "target:v1", nil)
+		job := mgr.buildJobSpec("test-job", is, mt, "source:v1", "target:v1", nil, false)
 		Expect(job.OwnerReferences).To(HaveLen(1))
 		Expect(job.OwnerReferences[0].Name).To(Equal("test-is"))
 		Expect(job.OwnerReferences[0].Kind).To(Equal("ImageSet"))
 	})
 
 	It("sets backoff limit and TTL", func() {
-		job := mgr.buildJobSpec("test-job", is, mt, "source:v1", "target:v1", nil)
+		job := mgr.buildJobSpec("test-job", is, mt, "source:v1", "target:v1", nil, false)
 		Expect(*job.Spec.BackoffLimit).To(Equal(int32(3)))
 		Expect(*job.Spec.TTLSecondsAfterFinished).To(Equal(int32(600)))
 	})
 
 	It("sets correct container spec", func() {
-		job := mgr.buildJobSpec("test-job", is, mt, "source:v1", "target:v1", nil)
+		job := mgr.buildJobSpec("test-job", is, mt, "source:v1", "target:v1", nil, false)
 		containers := job.Spec.Template.Spec.Containers
 		Expect(containers).To(HaveLen(1))
 		Expect(containers[0].Name).To(Equal("catalog-builder"))
@@ -427,7 +427,7 @@ var _ = Describe("buildJobSpec", func() {
 	})
 
 	It("sets security context", func() {
-		job := mgr.buildJobSpec("test-job", is, mt, "source:v1", "target:v1", nil)
+		job := mgr.buildJobSpec("test-job", is, mt, "source:v1", "target:v1", nil, false)
 		Expect(job.Spec.Template.Spec.AutomountServiceAccountToken).To(HaveValue(BeFalse()))
 		podSec := job.Spec.Template.Spec.SecurityContext
 		Expect(*podSec.RunAsNonRoot).To(BeTrue())
@@ -439,7 +439,10 @@ var _ = Describe("buildJobSpec", func() {
 	})
 
 	It("sets SOURCE_CATALOG and TARGET_REF env vars", func() {
-		job := mgr.buildJobSpec("test-job", is, mt, "quay.io/catalog:v1", "mirror.io/catalog:v1", nil)
+		Expect(mgr.buildJobSpec("test-job", is, mt, "src:v1", "tgt:v1", nil, true).Spec.Template.Spec.Containers[0].Env).
+			To(ContainElement(corev1.EnvVar{Name: EnvCatalogSkipDependencies, Value: "true"}))
+		job := mgr.buildJobSpec("test-job", is, mt, "quay.io/catalog:v1", "mirror.io/catalog:v1", nil, false)
+		Expect(job.Spec.Template.Spec.Containers[0].Env).NotTo(ContainElement(HaveField("Name", EnvCatalogSkipDependencies)))
 		envMap := envToMap(job.Spec.Template.Spec.Containers[0].Env)
 		Expect(envMap).To(HaveKeyWithValue("SOURCE_CATALOG", "quay.io/catalog:v1"))
 		Expect(envMap).To(HaveKeyWithValue("TARGET_REF", "mirror.io/catalog:v1"))
@@ -450,7 +453,7 @@ var _ = Describe("buildJobSpec", func() {
 			{Name: "web-terminal"},
 			{Name: "local-storage"},
 		}
-		job := mgr.buildJobSpec("test-job", is, mt, "src:v1", "tgt:v1", p)
+		job := mgr.buildJobSpec("test-job", is, mt, "src:v1", "tgt:v1", p, false)
 		envMap := envToMap(job.Spec.Template.Spec.Containers[0].Env)
 		Expect(envMap["CATALOG_PACKAGES"]).To(Equal("web-terminal,local-storage"))
 	})
@@ -459,7 +462,7 @@ var _ = Describe("buildJobSpec", func() {
 		p := []mirrorv1alpha1.IncludePackage{
 			{Name: "web-terminal", Channels: []mirrorv1alpha1.IncludeChannel{{Name: "stable"}}},
 		}
-		job := mgr.buildJobSpec("test-job", is, mt, "src:v1", "tgt:v1", p)
+		job := mgr.buildJobSpec("test-job", is, mt, "src:v1", "tgt:v1", p, false)
 		envMap := envToMap(job.Spec.Template.Spec.Containers[0].Env)
 		Expect(envMap).To(HaveKey("CATALOG_INCLUDE_CONFIG"))
 
@@ -470,14 +473,14 @@ var _ = Describe("buildJobSpec", func() {
 	})
 
 	It("does not set CATALOG_INCLUDE_CONFIG when packages are empty", func() {
-		job := mgr.buildJobSpec("test-job", is, mt, "src:v1", "tgt:v1", nil)
+		job := mgr.buildJobSpec("test-job", is, mt, "src:v1", "tgt:v1", nil, false)
 		envMap := envToMap(job.Spec.Template.Spec.Containers[0].Env)
 		Expect(envMap).NotTo(HaveKey("CATALOG_INCLUDE_CONFIG"))
 	})
 
 	It("sets REGISTRY_INSECURE_HOSTS when insecure is true", func() {
 		mt.Spec.Insecure = true
-		job := mgr.buildJobSpec("test-job", is, mt, "src:v1", "tgt:v1", nil)
+		job := mgr.buildJobSpec("test-job", is, mt, "src:v1", "tgt:v1", nil, false)
 		envMap := envToMap(job.Spec.Template.Spec.Containers[0].Env)
 		Expect(envMap).To(HaveKeyWithValue("REGISTRY_INSECURE_HOSTS", "registry.example.com"))
 	})
@@ -485,20 +488,20 @@ var _ = Describe("buildJobSpec", func() {
 	It("strips path from registry for insecure hosts", func() {
 		mt.Spec.Insecure = true
 		mt.Spec.Registry = "registry.example.com/deep/path"
-		job := mgr.buildJobSpec("test-job", is, mt, "src:v1", "tgt:v1", nil)
+		job := mgr.buildJobSpec("test-job", is, mt, "src:v1", "tgt:v1", nil, false)
 		envMap := envToMap(job.Spec.Template.Spec.Containers[0].Env)
 		Expect(envMap["REGISTRY_INSECURE_HOSTS"]).To(Equal("registry.example.com"))
 	})
 
 	It("does not set REGISTRY_INSECURE_HOSTS when insecure is false", func() {
-		job := mgr.buildJobSpec("test-job", is, mt, "src:v1", "tgt:v1", nil)
+		job := mgr.buildJobSpec("test-job", is, mt, "src:v1", "tgt:v1", nil, false)
 		envMap := envToMap(job.Spec.Template.Spec.Containers[0].Env)
 		Expect(envMap).NotTo(HaveKey("REGISTRY_INSECURE_HOSTS"))
 	})
 
 	It("mounts auth secret when AuthSecret is set", func() {
 		mt.Spec.AuthSecret = "my-pull-secret"
-		job := mgr.buildJobSpec("test-job", is, mt, "src:v1", "tgt:v1", nil)
+		job := mgr.buildJobSpec("test-job", is, mt, "src:v1", "tgt:v1", nil, false)
 
 		volNames := volumeNames(job.Spec.Template.Spec.Volumes)
 		Expect(volNames).To(ContainElement("registry-auth"))
@@ -511,13 +514,13 @@ var _ = Describe("buildJobSpec", func() {
 	})
 
 	It("does not mount auth volume when AuthSecret is empty", func() {
-		job := mgr.buildJobSpec("test-job", is, mt, "src:v1", "tgt:v1", nil)
+		job := mgr.buildJobSpec("test-job", is, mt, "src:v1", "tgt:v1", nil, false)
 		volNames := volumeNames(job.Spec.Template.Spec.Volumes)
 		Expect(volNames).NotTo(ContainElement("registry-auth"))
 	})
 
 	It("always includes blob-buffer volume", func() {
-		job := mgr.buildJobSpec("test-job", is, mt, "src:v1", "tgt:v1", nil)
+		job := mgr.buildJobSpec("test-job", is, mt, "src:v1", "tgt:v1", nil, false)
 		volNames := volumeNames(job.Spec.Template.Spec.Volumes)
 		Expect(volNames).To(ContainElement("blob-buffer"))
 		mounts := mountPathMap(job.Spec.Template.Spec.Containers[0].VolumeMounts)
@@ -530,7 +533,7 @@ var _ = Describe("buildJobSpec", func() {
 			HTTPSProxy: "https://proxy:3129",
 			NoProxy:    "10.0.0.0/8",
 		}
-		job := mgr.buildJobSpec("test-job", is, mt, "src:v1", "tgt:v1", nil)
+		job := mgr.buildJobSpec("test-job", is, mt, "src:v1", "tgt:v1", nil, false)
 		envMap := envToMap(job.Spec.Template.Spec.Containers[0].Env)
 		Expect(envMap).To(HaveKey("HTTP_PROXY"))
 		Expect(envMap).To(HaveKey("HTTPS_PROXY"))
@@ -542,7 +545,7 @@ var _ = Describe("buildJobSpec", func() {
 			ConfigMapName: "my-ca-bundle",
 			Key:           "custom-ca.crt",
 		}
-		job := mgr.buildJobSpec("test-job", is, mt, "src:v1", "tgt:v1", nil)
+		job := mgr.buildJobSpec("test-job", is, mt, "src:v1", "tgt:v1", nil, false)
 
 		envMap := envToMap(job.Spec.Template.Spec.Containers[0].Env)
 		Expect(envMap).To(HaveKeyWithValue("SSL_CERT_FILE", "/run/secrets/ca/custom-ca.crt"))
@@ -558,7 +561,7 @@ var _ = Describe("buildJobSpec", func() {
 		mt.Spec.CABundle = &mirrorv1alpha1.CABundleRef{
 			ConfigMapName: "my-ca-bundle",
 		}
-		job := mgr.buildJobSpec("test-job", is, mt, "src:v1", "tgt:v1", nil)
+		job := mgr.buildJobSpec("test-job", is, mt, "src:v1", "tgt:v1", nil, false)
 		envMap := envToMap(job.Spec.Template.Spec.Containers[0].Env)
 		Expect(envMap).To(HaveKeyWithValue("SSL_CERT_FILE", "/run/secrets/ca/ca-bundle.crt"))
 	})
@@ -568,7 +571,7 @@ var _ = Describe("buildJobSpec", func() {
 		mt.Spec.Worker.Tolerations = []corev1.Toleration{
 			{Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: "infra", Effect: corev1.TaintEffectNoSchedule},
 		}
-		job := mgr.buildJobSpec("test-job", is, mt, "src:v1", "tgt:v1", nil)
+		job := mgr.buildJobSpec("test-job", is, mt, "src:v1", "tgt:v1", nil, false)
 		Expect(job.Spec.Template.Spec.NodeSelector).To(HaveKeyWithValue("node-role", "infra"))
 		Expect(job.Spec.Template.Spec.Tolerations).To(HaveLen(1))
 	})
@@ -580,14 +583,14 @@ var _ = Describe("buildJobSpec", func() {
 				corev1.ResourceMemory: resource.MustParse("256Mi"),
 			},
 		}
-		job := mgr.buildJobSpec("test-job", is, mt, "src:v1", "tgt:v1", nil)
+		job := mgr.buildJobSpec("test-job", is, mt, "src:v1", "tgt:v1", nil, false)
 		res := job.Spec.Template.Spec.Containers[0].Resources
 		Expect(res.Requests.Cpu().String()).To(Equal("500m"))
 		Expect(res.Requests.Memory().String()).To(Equal("256Mi"))
 	})
 
 	It("sets restart policy to Never", func() {
-		job := mgr.buildJobSpec("test-job", is, mt, "src:v1", "tgt:v1", nil)
+		job := mgr.buildJobSpec("test-job", is, mt, "src:v1", "tgt:v1", nil, false)
 		Expect(job.Spec.Template.Spec.RestartPolicy).To(Equal(corev1.RestartPolicyNever))
 	})
 })
@@ -611,7 +614,7 @@ var _ = Describe("EnsureCatalogBuildJob", func() {
 
 	It("creates a new job when none exists", func() {
 		c := newFakeClient()
-		err := mgr.EnsureCatalogBuildJob(ctx, c, is, mt, "quay.io/catalog:v1", "quay.io/catalog:v1", "mirror/catalog:v1", nil)
+		err := mgr.EnsureCatalogBuildJob(ctx, c, is, mt, "quay.io/catalog:v1", "quay.io/catalog:v1", "mirror/catalog:v1", nil, false)
 		Expect(err).NotTo(HaveOccurred())
 
 		name := JobName(mt.Name, is.Name, "quay.io/catalog:v1")
@@ -623,10 +626,10 @@ var _ = Describe("EnsureCatalogBuildJob", func() {
 	It("is a no-op when a job already exists", func() {
 		c := newFakeClient()
 
-		err := mgr.EnsureCatalogBuildJob(ctx, c, is, mt, "quay.io/catalog:v1", "quay.io/catalog:v1", "mirror/catalog:v1", nil)
+		err := mgr.EnsureCatalogBuildJob(ctx, c, is, mt, "quay.io/catalog:v1", "quay.io/catalog:v1", "mirror/catalog:v1", nil, false)
 		Expect(err).NotTo(HaveOccurred())
 
-		err = mgr.EnsureCatalogBuildJob(ctx, c, is, mt, "quay.io/catalog:v1", "quay.io/catalog:v1", "mirror/catalog:v1", nil)
+		err = mgr.EnsureCatalogBuildJob(ctx, c, is, mt, "quay.io/catalog:v1", "quay.io/catalog:v1", "mirror/catalog:v1", nil, false)
 		Expect(err).NotTo(HaveOccurred())
 	})
 
@@ -636,7 +639,7 @@ var _ = Describe("EnsureCatalogBuildJob", func() {
 			{Name: "web-terminal"},
 			{Name: "local-storage"},
 		}
-		err := mgr.EnsureCatalogBuildJob(ctx, c, is, mt, "quay.io/catalog:v1", "quay.io/catalog:v1", "mirror/catalog:v1", p)
+		err := mgr.EnsureCatalogBuildJob(ctx, c, is, mt, "quay.io/catalog:v1", "quay.io/catalog:v1", "mirror/catalog:v1", p, false)
 		Expect(err).NotTo(HaveOccurred())
 
 		name := JobName(mt.Name, is.Name, "quay.io/catalog:v1")
