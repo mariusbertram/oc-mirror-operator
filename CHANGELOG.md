@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- The image-state ConfigMaps use a normalized format (v3) that is about a quarter
+  smaller, so more images fit into one (#392). Older ones are still read. Rolling back
+  needs an extra step, see [docs/upgrades.md](docs/upgrades.md).
+
 ## [v0.1.15] - 2026-12-11
 
 ### Added

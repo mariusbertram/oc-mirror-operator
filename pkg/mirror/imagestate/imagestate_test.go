@@ -125,7 +125,7 @@ func TestEncodeDecode_Roundtrip(t *testing.T) {
 	}
 
 	cm := &corev1.ConfigMap{
-		BinaryData: map[string][]byte{"images.json.gz": data},
+		BinaryData: map[string][]byte{stateDataKey: data},
 	}
 	decoded, err := decode(cm)
 	if err != nil {
@@ -152,7 +152,7 @@ func TestEncode_EmptyState(t *testing.T) {
 		t.Fatalf("encode error: %v", err)
 	}
 	cm := &corev1.ConfigMap{
-		BinaryData: map[string][]byte{"images.json.gz": data},
+		BinaryData: map[string][]byte{stateDataKey: data},
 	}
 	decoded, err := decode(cm)
 	if err != nil {
@@ -250,7 +250,7 @@ func TestLoad_ExistingConfigMap(t *testing.T) {
 	data, _ := encode(original)
 	cm := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: ConfigMapName("mt", "test-is"), Namespace: "ns"},
-		BinaryData: map[string][]byte{"images.json.gz": data},
+		BinaryData: map[string][]byte{stateDataKey: data},
 	}
 	c := newFakeClient().WithRuntimeObjects(cm).Build()
 	state, err := Load(context.Background(), c, "ns", "mt", "test-is")
@@ -280,7 +280,7 @@ func TestSaveRaw_CreatesNew(t *testing.T) {
 }
 
 func TestSaveRaw_UpdatesExisting(t *testing.T) {
-	oldData, _ := encode(ImageState{"old": {Source: "old", State: testStateMirrored}})
+	oldData, _ := encodeGzipJSON(ImageState{"old": {Source: "old", State: testStateMirrored}})
 	existing := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: "raw-cm", Namespace: "ns"},
 		BinaryData: map[string][]byte{"images.json.gz": oldData},
@@ -749,7 +749,7 @@ func TestSaveRaw_MarksFormat(t *testing.T) {
 	}
 	cm := &corev1.ConfigMap{}
 	_ = c.Get(context.Background(), types.NamespacedName{Namespace: "ns", Name: ConfigMapName("mt", "is")}, cm)
-	if cm.Annotations[FormatAnnotation] != FormatPerImageSet {
+	if cm.Annotations[FormatAnnotation] != FormatNormalized {
 		t.Fatalf("format annotation = %q", cm.Annotations[FormatAnnotation])
 	}
 }

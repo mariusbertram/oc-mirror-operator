@@ -53,7 +53,7 @@ func TestAdoptLegacyImageSetState(t *testing.T) {
 	keepAll := func(string) bool { return true }
 	writeLegacy := func(c client.Client, owner metav1.Object) {
 		t.Helper()
-		if err := saveRaw(ctx, c, "ns", LegacyConfigMapName("is"), ImageState{"reg-a/img": {Source: "s", State: "Mirrored"}},
+		if err := saveV2(ctx, c, "ns", LegacyConfigMapName("is"), ImageState{"reg-a/img": {Source: "s", State: "Mirrored"}},
 			map[string]string{CatalogDigestsAnnotation: `{"k":"v"}`}, owner, scheme); err != nil {
 			t.Fatal(err)
 		}
@@ -102,7 +102,7 @@ func TestAdoptLegacyImageSetState(t *testing.T) {
 	// other registry), and so are the digests of the resolve behind them.
 	t.Run("foreign-registry entries are not adopted", func(t *testing.T) {
 		c := fake.NewClientBuilder().WithScheme(scheme).Build()
-		if err := saveRaw(ctx, c, "ns", LegacyConfigMapName("is"), ImageState{
+		if err := saveV2(ctx, c, "ns", LegacyConfigMapName("is"), ImageState{
 			"reg-a/img":  {Source: "s", State: "Mirrored"},
 			"reg-b/img":  {Source: "s", State: "Mirrored"},
 			"reg-ab/img": {Source: "s", State: "Mirrored"},
