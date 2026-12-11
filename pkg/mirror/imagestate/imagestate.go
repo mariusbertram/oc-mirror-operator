@@ -327,8 +327,13 @@ const CatalogDigestsAnnotation = "mirror.openshift.io/resolved-catalog-digests"
 // one of its ImageSets.
 const FormatAnnotation = "mirror.openshift.io/imagestate-format"
 
-// FormatPerImageSet is the FormatAnnotation value of the current format.
+// FormatPerImageSet is the FormatAnnotation value of state stored as a plain
+// map, per ImageSet (read only; every legacy per-ImageSet ConfigMap has it).
 const FormatPerImageSet = "v2"
+
+// FormatNormalized is the FormatAnnotation value of the current format, see
+// snapshot.
+const FormatNormalized = "v3"
 
 // SaveWithCatalogDigests is Save plus CatalogDigestsAnnotation, written in
 // the same ConfigMap update as the entries.
@@ -467,8 +472,13 @@ func SaveRaw(ctx context.Context, c client.Client, namespace, cmName string, sta
 	return saveRaw(ctx, c, namespace, cmName, state, nil, owner, scheme)
 }
 
-// stateDataKey is the ConfigMap key holding the gzip-compressed state.
-const stateDataKey = "images.json.gz"
+// stateDataKey is the ConfigMap key holding the gzip-compressed state. It
+// differs from that of older formats (legacyStateDataKey), so that no version
+// mistakes one format for the other.
+const (
+	stateDataKey       = "images.v3.json.gz"
+	legacyStateDataKey = "images.json.gz"
+)
 
 // MaxConfigMapDataBytes is the API server's limit for the values of a
 // ConfigMap's data and binaryData together (1 MiB; keys are not counted).
@@ -494,7 +504,7 @@ func saveRaw(ctx context.Context, c client.Client, namespace, cmName string, sta
 	existing := &corev1.ConfigMap{}
 	getErr := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: cmName}, existing)
 
-	allAnnotations := map[string]string{FormatAnnotation: FormatPerImageSet}
+	allAnnotations := map[string]string{FormatAnnotation: FormatNormalized}
 	for k, v := range annotations {
 		allAnnotations[k] = v
 	}
@@ -587,12 +597,19 @@ func SaveIndex(ctx context.Context, c client.Client, namespace, mtName string, i
 }
 
 func encode(state ImageState) ([]byte, error) {
-	return encodeGzipJSON(state)
+	return encodeGzipJSON(newSnapshot(state))
 }
 
 func decode(cm *corev1.ConfigMap) (ImageState, error) {
+	if _, ok := cm.BinaryData[stateDataKey]; ok {
+		s := &snapshot{}
+		if err := decodeGzipJSON(cm, stateDataKey, "", s); err != nil {
+			return nil, err
+		}
+		return s.imageState()
+	}
 	state := make(ImageState)
-	if err := decodeGzipJSON(cm, "images.json.gz", "images.json", &state); err != nil {
+	if err := decodeGzipJSON(cm, legacyStateDataKey, "images.json", &state); err != nil {
 		return nil, err
 	}
 	return state, nil
@@ -612,7 +629,10 @@ func decodeIndex(cm *corev1.ConfigMap) (SharedIndex, error) {
 
 func encodeGzipJSON(v any) ([]byte, error) {
 	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
+	gz, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+	if err != nil {
+		return nil, err
+	}
 	if err := json.NewEncoder(gz).Encode(v); err != nil {
 		return nil, err
 	}
@@ -624,8 +644,7 @@ func encodeGzipJSON(v any) ([]byte, error) {
 
 // decodeGzipJSON decodes cm's BinaryData[gzKey] (gzip+JSON) into out, falling
 // back to cm.Data[plainKey] (plain JSON, written by older versions or for
-// debugging) when the binary key is absent. out must be a pointer to a map
-// type; an empty/missing ConfigMap decodes to an unmodified (already
+// debugging) when the binary key is absent. An empty/missing ConfigMap decodes to an unmodified (already
 // zero-value) *out.
 func decodeGzipJSON(cm *corev1.ConfigMap, gzKey, plainKey string, out any) error {
 	if gz, ok := cm.BinaryData[gzKey]; ok {
@@ -703,7 +722,7 @@ func MigrateConsolidatedToPerImageSet(ctx context.Context, c client.Client, name
 	}
 
 	consolidated := make(map[string]*legacyImageEntry)
-	if decErr := decodeGzipJSON(cm, "images.json.gz", "images.json", &consolidated); decErr != nil {
+	if decErr := decodeGzipJSON(cm, legacyStateDataKey, "images.json", &consolidated); decErr != nil {
 		return fmt.Errorf("decode legacy consolidated image state: %w", decErr)
 	}
 	if !looksLegacy(consolidated) {

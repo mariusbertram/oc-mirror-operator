@@ -84,6 +84,9 @@ CRD schema additions stay in the cluster; older operators ignore unknown fields.
 Downgrading across the v0.0.x → v0.1.0 boundary is not supported (state ConfigMap
 layout changed).
 
+Rolling back to v0.1.15 or earlier needs one more step, see
+[image state format v3](#after-v0115--image-state-format-v3).
+
 ## Version notes
 
 Only versions with user-visible changes are listed; see [CHANGELOG.md](../CHANGELOG.md)
@@ -99,6 +102,18 @@ installed for all namespaces cannot be upgraded to. v0.1.15 was not published th
 To move, uninstall v0.1.x and install v0.2.0 in its own namespace, as described in
 [Migrating an existing global installation](#migrating-an-existing-global-allnamespaces-olm-installation);
 use `channel: stable`. Images in the target registry are kept and not copied again.
+
+### v0.2.0 — image state format v3
+
+The image-state ConfigMaps (`…-imagestate`) use a more compact format. Existing ones
+are read as they are and rewritten the next time their state changes; nothing is
+mirrored again.
+
+v0.1.15 and earlier cannot read the new format. To roll back, scale the controller and
+the manager Deployments to 0 and delete the `…-imagestate` ConfigMaps before installing
+the older version. It resolves every ImageSet afresh and checks every image again;
+images already in the registry are not transferred a second time. Let pending cleanup
+Jobs finish first.
 
 ### v0.1.15 — OwnNamespace-only OLM install mode and scoped RBAC
 

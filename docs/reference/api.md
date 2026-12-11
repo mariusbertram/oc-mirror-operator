@@ -287,7 +287,7 @@ target.
 
 | Kind | Name | Purpose |
 |---|---|---|
-| ConfigMap | `<mirrortarget>-<name>-<hash>-imagestate` | Image state of this ImageSet for one MirrorTarget (gzip JSON, key `images.json.gz`; annotation `mirror.openshift.io/resolved-catalog-digests` holds the resolution cache). Owned by that MirrorTarget. |
+| ConfigMap | `<mirrortarget>-<name>-<hash>-imagestate` | Image state of this ImageSet for one MirrorTarget (gzip JSON, key `images.v3.json.gz`; up to v0.1.15 `images.json.gz`; annotation `mirror.openshift.io/resolved-catalog-digests` holds the resolution cache). Owned by that MirrorTarget. |
 | Job | `catalog-build-<mirrortarget>-<imageset>-<catalog>-<hash>` | One per MirrorTarget and operator catalog entry. |
 
 ---

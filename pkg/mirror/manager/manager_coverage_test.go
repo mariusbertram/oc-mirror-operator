@@ -3879,11 +3879,11 @@ var _ = Describe("Manager Coverage", func() {
 			}
 			// Both targets wrote is-own's legacy map; the last flush left one
 			// of the other registry's entries in it.
-			Expect(imagestate.SaveRaw(context.TODO(), m.Client, "default", imagestate.LegacyConfigMapName("is-own"), imagestate.ImageState{
+			Expect(saveLegacyState(m.Client, imagestate.LegacyConfigMapName("is-own"), imagestate.ImageState{
 				"reg-a/own": {Source: "s1", State: stateMirrored},
 				"reg-b/own": {Source: "s1", State: stateMirrored},
 			}, mt, scheme)).To(Succeed())
-			Expect(imagestate.SaveRaw(context.TODO(), m.Client, "default", imagestate.LegacyConfigMapName("is-foreign"), imagestate.ImageState{
+			Expect(saveLegacyState(m.Client, imagestate.LegacyConfigMapName("is-foreign"), imagestate.ImageState{
 				"reg-b/foreign": {Source: "s2", State: stateMirrored},
 			}, other, scheme)).To(Succeed())
 
@@ -3918,7 +3918,7 @@ var _ = Describe("Manager Coverage", func() {
 			}
 			Expect(m.Client.Create(context.TODO(), mt)).To(Succeed())
 			Expect(m.Client.Create(context.TODO(), older)).To(Succeed())
-			Expect(imagestate.SaveRaw(context.TODO(), m.Client, "default", imagestate.LegacyConfigMapName("is-a"), imagestate.ImageState{
+			Expect(saveLegacyState(m.Client, imagestate.LegacyConfigMapName("is-a"), imagestate.ImageState{
 				"reg/d1": {Source: "s1", State: stateMirrored},
 			}, nil, nil)).To(Succeed())
 			imageSets := &mirrorv1alpha1.ImageSetList{Items: []mirrorv1alpha1.ImageSet{
@@ -4296,4 +4296,19 @@ func envVarMap(envs []corev1.EnvVar) map[string]string {
 		m[e.Name] = e.Value
 	}
 	return m
+}
+
+// saveLegacyState saves state as a legacy per-ImageSet ConfigMap, which is
+// recognised by its format annotation.
+func saveLegacyState(c client.Client, cmName string, state imagestate.ImageState, owner metav1.Object, scheme *runtime.Scheme) error {
+	ctx := context.TODO()
+	if err := imagestate.SaveRaw(ctx, c, "default", cmName, state, owner, scheme); err != nil {
+		return err
+	}
+	cm := &corev1.ConfigMap{}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "default", Name: cmName}, cm); err != nil {
+		return err
+	}
+	cm.Annotations[imagestate.FormatAnnotation] = imagestate.FormatPerImageSet
+	return c.Update(ctx, cm)
 }
