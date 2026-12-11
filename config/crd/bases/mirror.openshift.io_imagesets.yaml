@@ -56,6 +56,7 @@ spec:
                       properties:
                         name:
                           description: Name of the image.
+                          minLength: 1
                           type: string
                         targetRepo:
                           description: TargetRepo replaces the repository path.

@@ -101,3 +101,44 @@ func TestDropRemovedImageSetsForgetsResolveProblems(t *testing.T) {
 		t.Errorf("resolveProblems = %v", m.resolveProblems)
 	}
 }
+
+// TestReleaseProblemInStatus verifies that a channel without a matching
+// release is named, without making the manager retry on every tick.
+func TestReleaseProblemInStatus(t *testing.T) {
+	serveReleaseGraph(t)
+	ch := mirrorv1alpha1.ReleaseChannel{Name: "stable-4.18", MinVersion: "4.18.9", MaxVersion: "4.18.1", SkipSignatureVerification: true}
+	is := &mirrorv1alpha1.ImageSet{
+		ObjectMeta: metav1.ObjectMeta{Name: "rel", Namespace: "default"},
+		Spec:       mirrorv1alpha1.ImageSetSpec{Mirror: mirrorv1alpha1.Mirror{Platform: mirrorv1alpha1.Platform{Channels: []mirrorv1alpha1.ReleaseChannel{ch}}}},
+	}
+	mt := &mirrorv1alpha1.MirrorTarget{Spec: mirrorv1alpha1.MirrorTargetSpec{Registry: "reg.example.com/m"}}
+	m, _ := newCrossMajorTestManager(t)
+	res, err := m.resolveImageSetWithResult(context.Background(), is, mt, imagestate.ImageState{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.problems) != 1 || !strings.HasPrefix(res.problems[0], "release channel stable-4.18: ") {
+		t.Errorf("problems = %q", res.problems)
+	}
+}
+
+func TestMissingPackageNotices(t *testing.T) {
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "oc-mirror-mt-index-upstream-packages", Namespace: "default"},
+		Data:       map[string]string{"packages.json": `{"packages":[{"name":"known"}]}`},
+	}
+	m, _ := newCrossMajorTestManager(t, cm)
+	op := mirrorv1alpha1.Operator{Catalog: "reg/index:v1", Packages: []mirrorv1alpha1.IncludePackage{{Name: "known"}, {Name: "typo"}}}
+
+	got := m.missingPackageNotices(context.Background(), op, "index")
+	if len(got) != 1 || got[0] != "catalog reg/index:v1: no such package: typo" {
+		t.Errorf("notices = %q", got)
+	}
+	if got := m.missingPackageNotices(context.Background(), op, "unsaved"); got != nil {
+		t.Errorf("without a package list: notices = %q", got)
+	}
+	op.Packages = op.Packages[:1]
+	if got := m.missingPackageNotices(context.Background(), op, "index"); got != nil {
+		t.Errorf("nothing missing: notices = %q", got)
+	}
+}

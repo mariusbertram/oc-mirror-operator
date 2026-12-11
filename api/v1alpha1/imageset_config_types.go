@@ -280,6 +280,7 @@ type IncludeBundle struct {
 // AdditionalImage contains image pull information for additional images.
 type AdditionalImage struct {
 	// Name of the image.
+	// +kubebuilder:validation:MinLength=1
 	Name string `json:"name"`
 	// TargetRepo replaces the repository path.
 	// +optional

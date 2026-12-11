@@ -161,6 +161,8 @@ func (db *ACSScannerDB) BundleVersions() []string {
 // MirrorTargetSpec defines the desired state of MirrorTarget
 type MirrorTargetSpec struct {
 	// Registry is the URL of the target registry (e.g. registry.example.com/mirror)
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:XValidation:rule="!self.contains('://')",message="registry must not contain a scheme, e.g. registry.example.com/mirror"
 	Registry string `json:"registry"`
 
 	// MaxNestedPaths limits the maximum number of repository path segments in

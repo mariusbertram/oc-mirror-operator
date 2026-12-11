@@ -158,7 +158,9 @@ func GenerateITMS(name string, state imagestate.ImageState) ([]byte, error) {
 		if entry.State != "Mirrored" {
 			continue
 		}
-		if !isTagRef(entry.Source) {
+		// A chart archive's source is a helm:// URL, not an image a cluster
+		// could pull; it makes the whole ITMS invalid.
+		if entry.Origin == imagestate.OriginHelmChart || !isTagRef(entry.Source) {
 			continue
 		}
 		srcRepo := repoOnly(entry.Source)

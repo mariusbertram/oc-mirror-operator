@@ -143,7 +143,7 @@ What to mirror. Bound to a target only through `MirrorTarget.spec.imageSets`. Se
 | `additionalImages` | [][AdditionalImage](#additionalimage) | Individual images. |
 | `helm` | [Helm](#helm) | Helm chart images. |
 | `blockedImages` | []`{name, matchMode?}` | Images to exclude from every other section. With `matchMode: Literal` (default) `name` is a repository path without registry, optionally with `:tag` or `@digest`; with `Regex` it is an RE2 expression matched against the full source reference. See [Blocked images](../configuration/imagesets.md#blocked-images). |
-| `requireSignedImages` | bool | Require a cosign signature at every mirrored destination (presence check during the drift sweep; failing images become `Failed`). |
+| `requireSignedImages` | bool | Require a cosign signature at every mirrored destination (presence check after the copy and during the drift sweep; failing images become `Failed`). Applies to the image at the destination, so it also fails for other ImageSets of the same target that list it. |
 | `architectures` | []string | Copy only these CPU architectures (`amd64`, `arm64`, `ppc64le`, `s390x`, `arm`, `386`, `riscv64`) of every manifest list; the list itself is pushed unchanged (digest preserved, sparse at the destination). Empty: all. Changing it later backfills mirrored images, and prunes them with `cleanup-policy: Delete`. See [Limiting architectures](../configuration/imagesets.md#limiting-architectures). |
 | `skipMissingArchitectures` | bool | Leave out manifest-list entries whose image does not exist at the source instead of failing the copy; same sparse-list behavior as `architectures`. |
 | `samples` | list | **Not implemented.** |

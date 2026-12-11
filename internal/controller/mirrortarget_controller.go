@@ -93,6 +93,13 @@ func (r *MirrorTargetReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	l := log.FromContext(ctx)
 
 	defer func() {
+		// The manager and the ImageSet controller change objects this
+		// reconcile has read; losing that race is routine, not an error.
+		if errors.IsConflict(rerr) {
+			l.V(1).Info("Object changed during reconcile; retrying", "conflict", rerr.Error())
+			result, rerr = ctrl.Result{RequeueAfter: time.Second}, nil
+			return
+		}
 		if rerr != nil {
 			ocmetrics.ReconcileErrorsTotal.WithLabelValues(req.Namespace, req.Name, "mirrortarget").Inc()
 		}

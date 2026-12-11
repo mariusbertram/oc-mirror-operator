@@ -254,6 +254,11 @@ Things to know before enabling it:
 
 - **`kubectl delete imageset` triggers no cleanup.** Remove the name from the
   `MirrorTarget` first, wait for `pendingCleanup` to empty, then delete the object.
+- **`kubectl delete mirrortarget` triggers no cleanup either**: everything mirrored
+  stays in the registry. To empty it, remove every name from `spec.imageSets` and
+  wait for `pendingCleanup` to empty before deleting the `MirrorTarget`.
+- Cosign tags next to an image (`sha256-<digest>.sig`, `.att`, `.sbom`) are not
+  deleted with it.
 - Tag references are removed as **tags** (OCI tag delete, or re-pointing the tag before
   deleting), so component images of a remaining release version that share a digest in
   `openshift/release` are not affected. Digest references delete the manifest.

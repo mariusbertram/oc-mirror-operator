@@ -83,6 +83,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (#321).
 
 ### Fixed
+- The generated ITMS no longer contains an invalid `helm://` source when Helm
+  charts are mirrored.
+- The ImageSet status names release channels without a usable release and
+  packages missing from their catalog.
+- An empty registry, or one with a scheme such as `https://`, is refused
+  for MirrorTargets and MirrorExports, and an additional image needs a name.
+- Routine update conflicts on a MirrorTarget are no longer logged and counted
+  as reconcile errors.
 - Changing `MirrorTarget.spec.registry` re-resolves the target's ImageSets and
   queues every image at the new destinations, also with polling disabled and
   unchanged upstream digests; the release/catalog/graph caches no longer carry

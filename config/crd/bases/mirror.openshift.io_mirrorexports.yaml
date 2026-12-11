@@ -83,7 +83,11 @@ spec:
                       Registry is the URL of the destination registry (e.g.
                       registry.example.com/mirror). This registry does not need to be
                       reachable from the cluster reconciling the MirrorExport.
+                    minLength: 1
                     type: string
+                    x-kubernetes-validations:
+                    - message: registry must not contain a scheme, e.g. registry.example.com/mirror
+                      rule: '!self.contains(''://'')'
                 required:
                 - registry
                 type: object
@@ -103,6 +107,7 @@ spec:
                       properties:
                         name:
                           description: Name of the image.
+                          minLength: 1
                           type: string
                         targetRepo:
                           description: TargetRepo replaces the repository path.
