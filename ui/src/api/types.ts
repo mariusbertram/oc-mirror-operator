@@ -406,6 +406,7 @@ export interface MirrorExportSource {
 export interface MirrorExportDestination {
   registry: string;
   insecure?: boolean;
+  maxNestedPaths?: number;
 }
 
 export interface MirrorExportSelectedBundle {

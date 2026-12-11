@@ -83,6 +83,7 @@ export function cleanMirrorExportSpec(spec: MirrorExportSpec): MirrorExportSpec 
   const cleanedDest = {
     registry: spec.destination.registry.trim(),
     ...(spec.destination.insecure ? { insecure: true } : {}),
+    ...(spec.destination.maxNestedPaths ? { maxNestedPaths: spec.destination.maxNestedPaths } : {}),
   };
 
   let cleanedSource: MirrorExportSource | undefined;
