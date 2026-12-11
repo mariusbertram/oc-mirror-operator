@@ -48,8 +48,8 @@ kubectl get imageset ocp-4-16-operators -n oc-mirror-operator -o jsonpath='{.sta
 | Resource | Condition | Reason | Meaning |
 |---|---|---|---|
 | ImageSet | `Ready=True` | `Collected` | Resolved; mirroring in progress or complete (message has the counts). |
-| ImageSet | `Ready=True` | `CollectedWithWarnings` | As `Collected`, with an upgrade path warning; see `UpgradePathReady`. |
-| ImageSet | `Ready=False` | `Empty` | Nothing resolved yet — wait, or check the manager log for resolve errors. |
+| ImageSet | `Ready=True` | `CollectedWithWarnings` | As `Collected`, with a warning in the message: an upgrade path problem (see `UpgradePathReady`), a catalog or release channel that could not be resolved, or a package missing from its catalog. |
+| ImageSet | `Ready=False` | `Empty` | Nothing resolved yet. The message names the catalog or channel that could not be used, if any; otherwise wait or check the manager log. |
 | ImageSet | `Ready=False` | `Unbound` | No `MirrorTarget` references this ImageSet. Multiple targets in the same namespace can reference it. |
 | ImageSet | `Ready=False` | `StateSaveFailed` | The manager could not save a target's image state; the counts show the last saved state and the write is retried every tick. If the message says the state exceeds the ConfigMap size limit, split the ImageSet into smaller ones or narrow it (see [Where state lives](concepts.md#where-state-lives)); otherwise check the API server and the manager's RBAC. |
 | ImageSet | `Ready=False` | `InvalidBlockedImages` | A `blockedImages` regular expression does not compile. The last saved plan and counts stay; fix the expression to resume. |
@@ -257,8 +257,8 @@ Things to know before enabling it:
 - **`kubectl delete mirrortarget` triggers no cleanup either**: everything mirrored
   stays in the registry. To empty it, remove every name from `spec.imageSets` and
   wait for `pendingCleanup` to empty before deleting the `MirrorTarget`.
-- Cosign tags next to an image (`sha256-<digest>.sig`, `.att`, `.sbom`) are not
-  deleted with it.
+- Cosign tags next to an image (`sha256-<digest>.sig`, and `.att` and `.sbom` from
+  older versions) are not deleted with it.
 - Tag references are removed as **tags** (OCI tag delete, or re-pointing the tag before
   deleting), so component images of a remaining release version that share a digest in
   `openshift/release` are not affected. Digest references delete the manifest.
