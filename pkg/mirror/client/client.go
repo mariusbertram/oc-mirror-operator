@@ -687,49 +687,45 @@ func (c *MirrorClient) copyImageWith(ctx context.Context, rc *regclient.RegClien
 
 	c.copyReferrersBestEffort(ctx, rc, srcRef, destRef)
 
-	c.copyCosignTagsBestEffort(ctx, rc, srcRef, destRef)
+	c.copyCosignSignatureBestEffort(ctx, rc, srcRef, destRef)
 
 	return effectiveDest, nil
 }
 
-// cosignTagSuffixes are the tag suffixes cosign uses for objects stored as
-// tags next to an image (sha256-<hex><suffix>): signatures, attestations
-// (cosign attest) and attached SBOMs (cosign attach sbom).
-var cosignTagSuffixes = []string{".sig", ".att", ".sbom"}
+// cosignSignatureSuffix is the suffix of the tag cosign v2 stores an image's
+// signature under (sha256-<hex>.sig), next to the image.
+const cosignSignatureSuffix = ".sig"
 
-// copyCosignTagsBestEffort copies cosign's tag-based signatures, attestations
-// and SBOMs of the just-copied image. They are not returned by the OCI
-// referrers API, so copyReferrersBestEffort does not see them. The tags are
+// copyCosignSignatureBestEffort copies the tag-based cosign signature of the
+// just-copied image. It is not returned by the OCI referrers API, so
+// copyReferrersBestEffort does not see it. Tag-based attestations (.att) and
+// SBOMs (.sbom) are left out: nothing in a cluster reads them. The tag is
 // named after the source manifest digest, which is resolved when src was
-// given by tag. Missing tags — the common case — are skipped silently; other
-// failures are logged, never returned, because the image itself has already
-// been copied.
-func (c *MirrorClient) copyCosignTagsBestEffort(ctx context.Context, rc *regclient.RegClient, srcRef, destRef ref.Ref) {
+// given by tag. A missing tag is skipped silently; other failures are logged,
+// never returned, because the image itself has already been copied.
+func (c *MirrorClient) copyCosignSignatureBestEffort(ctx context.Context, rc *regclient.RegClient, srcRef, destRef ref.Ref) {
 	srcDigest := srcRef.Digest
 	if srcDigest == "" {
 		m, err := rc.ManifestHead(ctx, srcRef, regclient.WithManifestRequireDigest())
 		if err != nil {
-			oclog.Printf("Could not resolve digest of %s, skipping cosign tag copy: %v\n", srcRef.CommonName(), err)
+			oclog.Printf("Could not resolve digest of %s, skipping cosign signature copy: %v\n", srcRef.CommonName(), err)
 			return
 		}
 		srcDigest = m.GetDescriptor().Digest.String()
 	}
-	base := strings.Replace(srcDigest, ":", "-", 1)
-	for _, suffix := range cosignTagSuffixes {
-		tag := base + suffix
-		srcTagRef := srcRef.SetTag(tag)
-		if _, err := rc.ManifestHead(ctx, srcTagRef); err != nil {
-			if !errors.Is(err, errs.ErrNotFound) {
-				oclog.Printf("Could not check cosign tag %s of %s: %v\n", tag, srcRef.CommonName(), err)
-			}
-			continue
+	tag := strings.Replace(srcDigest, ":", "-", 1) + cosignSignatureSuffix
+	srcTagRef := srcRef.SetTag(tag)
+	if _, err := rc.ManifestHead(ctx, srcTagRef); err != nil {
+		if !errors.Is(err, errs.ErrNotFound) {
+			oclog.Printf("Could not check cosign tag %s of %s: %v\n", tag, srcRef.CommonName(), err)
 		}
-		if err := rc.ImageCopy(ctx, srcTagRef, destRef.SetTag(tag)); err != nil {
-			oclog.Printf("Could not copy cosign tag %s of %s: %v\n", tag, srcRef.CommonName(), err)
-			continue
-		}
-		oclog.Printf("Copied cosign %s\n", tag)
+		return
 	}
+	if err := rc.ImageCopy(ctx, srcTagRef, destRef.SetTag(tag)); err != nil {
+		oclog.Printf("Could not copy cosign tag %s of %s: %v\n", tag, srcRef.CommonName(), err)
+		return
+	}
+	oclog.Printf("Copied cosign %s\n", tag)
 }
 
 // copyReferrersBestEffort copies the referrers (e.g. cosign signatures) of the
