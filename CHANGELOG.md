@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.1.15] - 2026-12-11
+
 ### Added
 - `MirrorComplete` condition, per MirrorTarget and for the ImageSet as a whole:
   True once the current generation is resolved, every image is mirrored, and the
@@ -68,24 +70,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** the OLM bundle supports the `OwnNamespace` install mode only
   (#363). OLM does not upgrade an installation in a global OperatorGroup such as
   `openshift-operators`; move it to its own namespace first, see
-  [Upgrading](docs/upgrades.md#unreleased--ownnamespace-only-olm-install-mode-and-scoped-rbac).
+  [Upgrading](docs/upgrades.md#v0115--ownnamespace-only-olm-install-mode-and-scoped-rbac).
 - `oc-mirror-manager-role` is a Role instead of a ClusterRole (#363).
   Manifest-based installations delete the old RoleBinding and ClusterRole once
   before upgrading, see
   [Upgrading](docs/upgrades.md#manifest-based-upgrades-make-deploy--oc-mirror-operatoryaml).
 - The controller ServiceMonitor verifies the metrics certificate (#328).
   OpenShift provisions it; on other clusters the scrape fails until you do, see
-  [Upgrading](docs/upgrades.md#unreleased--verified-controller-metrics-tls).
+  [Upgrading](docs/upgrades.md#v0115--verified-controller-metrics-tls).
 - Release images are signed with cosign v3, as OCI referrers instead of `.sig`
   and `.att` tags; verifying them needs cosign v3 or later (#359), see
-  [Upgrading](docs/upgrades.md#unreleased--release-signatures-require-cosign-v3).
+  [Upgrading](docs/upgrades.md#v0115--release-signatures-require-cosign-v3).
 - Tag-based cosign attestations (`.att`) and SBOMs (`.sbom`) are no longer
   mirrored; signatures (`.sig`) and Sigstore bundles still are. Tags already
   in the registry stay.
 - `requireSignedImages` checks every image right after its copy instead of at
   the next drift check, and also images referenced by tag, which used to be
   skipped (#382). Unsigned ones now fail, see
-  [Upgrading](docs/upgrades.md#unreleased--stricter-requiresignedimages).
+  [Upgrading](docs/upgrades.md#v0115--stricter-requiresignedimages).
 - A failed graph image build is retried on its own with a backoff; it no longer
   makes the whole ImageSet resolve again on every tick (#360).
 - Empty optional objects (`platform`, `helm`, `manager`, `worker`, `resources`)
@@ -96,7 +98,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 - The unused installation-level worker ServiceAccount, Role and RoleBinding
   (#332). `kubectl apply -k` installations delete the leftovers once, see
-  [Upgrading](docs/upgrades.md#unreleased--legacy-worker-rbac).
+  [Upgrading](docs/upgrades.md#v0115--legacy-worker-rbac).
 
 ### Security
 - The controller no longer gets cluster-wide access to Secrets under a global
@@ -111,7 +113,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   charts are mirrored.
 - `operators[].skipDependencies` had no effect; dependencies are now left out
   (#381), see
-  [Upgrading](docs/upgrades.md#unreleased--skipdependencies-takes-effect).
+  [Upgrading](docs/upgrades.md#v0115--skipdependencies-takes-effect).
 - Cleanup Jobs get the target's proxy and CA bundle; without them nothing was
   deleted and the Job was recreated over and over (#380).
 - The ImageSet status says why a catalog could not be used (#383), and names
@@ -1315,7 +1317,8 @@ v0.0.13; its entries are merged into this section.
 - **E2E test suite**: Ginkgo/Gomega end-to-end tests for a KinD cluster
   covering the full mirroring lifecycle.
 
-[Unreleased]: https://github.com/mariusbertram/oc-mirror-operator/compare/v0.1.14...HEAD
+[Unreleased]: https://github.com/mariusbertram/oc-mirror-operator/compare/v0.1.15...HEAD
+[v0.1.15]: https://github.com/mariusbertram/oc-mirror-operator/compare/v0.1.14...v0.1.15
 [v0.1.14]: https://github.com/mariusbertram/oc-mirror-operator/compare/v0.1.13...v0.1.14
 [v0.1.13]: https://github.com/mariusbertram/oc-mirror-operator/compare/v0.1.12...v0.1.13
 [v0.1.12]: https://github.com/mariusbertram/oc-mirror-operator/compare/v0.1.11...v0.1.12

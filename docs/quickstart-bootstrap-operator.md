@@ -30,7 +30,7 @@ version you are installing.
 
 ```bash
 TARGET=registry.example.local/oc-mirror-operator
-VERSION=v0.1.14
+VERSION=v0.1.15
 
 for img in controller manager worker; do
   skopeo copy --all \
