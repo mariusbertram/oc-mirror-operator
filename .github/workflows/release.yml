@@ -798,6 +798,25 @@ jobs:
             fi
           fi
 
+          # ── Drop versions outside PUBLIC_CHANNEL (the v0.1.x `alpha` bundles).
+          # The catalog CI always tests the upgrade from the previous version
+          # directory, and there is no upgrade from alpha to PUBLIC_CHANNEL.
+          # Removing them makes the CI recreate the package (it sets
+          # `allow/operator-recreate` itself); installed copies keep running.
+          REMOVED=""
+          for d in "${PACKAGE_DIR}"/[0-9]*/; do
+            d="${d%/}"
+            [ "${d##*/}" = "${VERSION}" ] && continue
+            grep -qE "channels\.v1: *[\"']?${PUBLIC_CHANNEL}[\"']?\$" "${d}/metadata/annotations.yaml" 2>/dev/null && continue
+            git rm -rq "$d"
+            REMOVED="${REMOVED} ${d##*/}"
+          done
+          REMOVED_NOTE=""
+          if [ -n "${REMOVED}" ]; then
+            echo "Removed versions outside '${PUBLIC_CHANNEL}':${REMOVED}"
+            REMOVED_NOTE="It also removes the versions${REMOVED}: they are in another channel, and there is no upgrade from them to ${PUBLIC_CHANNEL}."
+          fi
+
           # No logo is submitted here: the icon is embedded in the CSV, and a
           # package-level logo/ file in the PR breaks the operatorhub CI's
           # version detection ("Must provide filename").
@@ -827,6 +846,7 @@ jobs:
             --body "## oc-mirror-operator v${VERSION}
 
           This PR adds oc-mirror-operator to the operatorhub.io community-operators catalog.
+          ${REMOVED_NOTE}
 
           ### Bundle Image (multi-arch manifest list)
           \`\`\`

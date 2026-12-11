@@ -98,6 +98,8 @@ The public catalogs (operatorhub.io and the OpenShift community catalog) offer v
 later in the `stable` channel. v0.1.x stays in `alpha`, and OLM does not upgrade from one
 to the other: v0.2.0 only supports the `OwnNamespace` install mode, which an operator
 installed for all namespaces cannot be upgraded to. v0.1.15 was not published there.
+On operatorhub.io the v0.1.x versions are removed with the v0.2.0 release; installed
+copies keep running, but cannot be installed from there any more.
 
 To move, uninstall v0.1.x and install v0.2.0 in its own namespace, as described in
 [Migrating an existing global installation](#migrating-an-existing-global-allnamespaces-olm-installation);
