@@ -197,7 +197,7 @@ target registry stay intact and are not re-copied.
      namespace: ${NEW_NS}
    spec:
      name: oc-mirror
-     channel: alpha
+     channel: stable-v0
      source: brtrm-dev-catalog
      sourceNamespace: openshift-marketplace
    EOT
