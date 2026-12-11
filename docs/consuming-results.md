@@ -144,6 +144,7 @@ with **your** console token, so cluster RBAC decides what you may edit.
 | **MirrorTargets** | Progress per target and ImageSet; **Settings** tab to edit registry, credentials, concurrency, batch size, intervals and the RHACS scanner database; **Detach from target** to stop mirroring an ImageSet without deleting it |
 | **ImageSets** | All ImageSets with their targets, including those no target lists |
 | **ImageSet detail** | Counters and conditions per target; per-tab editing of **Operators** (catalog list), **Catalogs** (package/channel/version filters via the catalog browser), **Releases**, **Helm**, **Additional Images**, **Blocked Images**; architectures and the `requireSignedImages` switch; **Recollect** and **Force Resync** buttons; **Resources** with IDMS/ITMS, release signatures and catalog manifests |
+| **Mirror Exports** | Namespace-scoped inventory and detail view for `MirrorExport` resources; create and edit `destination`, optional `source` (registry, insecure, credentials Secret reference, CA bundle ConfigMap reference — Secret contents are never read or revealed), and `mirror` content with live YAML preview; inspect observed generation, render conditions, image count, stale-artifact warnings after spec edits, distinct missing/forbidden/failed render states, and preview/copy/download `manifest.json`, `buildspec.json`, and generated cluster YAMLs (resolves without copying; not archive M2D/D2M parity) |
 | **Catalog browser** | Upstream packages and channels on the left, your selection on the right; add whole packages or single channels, set `minVersion`/`maxVersion` per channel, save |
 | **Pending & Failed Images** | Queued, retry-scheduled and permanently failed images with their registry error (if any), retry count, next retry and owning ImageSet; filter by target, ImageSet, state or text |
 
@@ -197,6 +198,7 @@ spec:
     # caBundle: { configMapName: corporate-ca }
   destination:
     registry: registry.airgap.example.com/mirror   # only used to compute references
+    maxNestedPaths: 2                              # optional: limit repository path depth (0 = unlimited)
     insecure: false
 ```
 
@@ -208,7 +210,7 @@ and writes the ConfigMap `<name>-artifacts`:
 
 | Key | Content |
 |---|---|
-| `manifest.json` | `{"images": [{"source", "destination", "origin", "bundleRef"}]}` — every image to copy, with its destination under `destination.registry` |
+| `manifest.json` | `{"images": [{"source", "destination", "origin", "bundleRef"}], "warnings": [...]}` — every image to copy, with its destination under `destination.registry`; `warnings` only appears when the selected major versions have [no supported upgrade path](configuration/imagesets.md#cross-major-upgrades-4x-to-5x) |
 | `buildspec.json` | Catalogs to build (`sourceCatalog`, `targetRef`, `packages`/`full`) and whether a graph-data image is wanted — content that must be **built**, not copied |
 | `idms.yaml`, `itms.yaml` | Mirror rules for the destination |
 | `update-service.yaml` | `UpdateService` manifest for the destination when `platform.graph: true` and the export plan resolves a single unambiguous release payload repository (omitted with a diagnostic otherwise; never auto-applied) |

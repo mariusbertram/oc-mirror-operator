@@ -48,12 +48,14 @@ kubectl get imageset ocp-4-16-operators -n oc-mirror-operator -o jsonpath='{.sta
 | Resource | Condition | Reason | Meaning |
 |---|---|---|---|
 | ImageSet | `Ready=True` | `Collected` | Resolved; mirroring in progress or complete (message has the counts). |
+| ImageSet | `Ready=True` | `CollectedWithWarnings` | As `Collected`, with an upgrade path warning; see `UpgradePathReady`. |
 | ImageSet | `Ready=False` | `Empty` | Nothing resolved yet — wait, or check the manager log for resolve errors. |
 | ImageSet | `Ready=False` | `Unbound` | No `MirrorTarget` references this ImageSet. Multiple targets in the same namespace can reference it. |
 | ImageSet | `Ready=False` | `StateSaveFailed` | The manager could not save a target's image state; the counts show the last saved state and the write is retried every tick. If the message says the state exceeds the ConfigMap size limit, split the ImageSet into smaller ones or narrow it (see [Where state lives](concepts.md#where-state-lives)); otherwise check the API server and the manager's RBAC. |
 | ImageSet | `Ready=False` | `InvalidBlockedImages` | A `blockedImages` regular expression does not compile. The last saved plan and counts stay; fix the expression to resume. |
 | ImageSet | `MirrorComplete=True` | `MirroringComplete` / `EmptyPlan` | Everything requested is mirrored and published, or there is nothing to copy. See [Waiting for an ImageSet to finish](#waiting-for-an-imageset-to-finish). |
-| ImageSet | `MirrorComplete=False` | `AwaitingResolution`, `CopiesPending`, `ImagesFailed`, `ArtifactsPending`, `RecollectPending`, `ResyncPending` | What is still missing; otherwise the reason of the target's `Ready=False`. |
+| ImageSet | `MirrorComplete=False` | `AwaitingResolution`, `CopiesPending`, `ImagesFailed`, `ArtifactsPending`, `RecollectPending`, `ResyncPending`, `NoUpgradePath` | What is still missing; otherwise the reason of the target's `Ready=False`. |
+| ImageSet | `UpgradePathReady` | `UpgradePathResolved` / `NoUpgradePath` | Whether the upgrade between the selected major versions is possible. Only with [OCP channels of several majors](configuration/imagesets.md#cross-major-upgrades-4x-to-5x). |
 | ImageSet (per target) | `GraphReady` | `GraphPublished` / `GraphPending` | Whether the OSUS graph image is in the target registry. Only with `platform.graph`. |
 | ImageSet | `CatalogReady=True` | `CatalogBuildSucceeded` | Filtered catalog image(s) built and pushed. |
 | ImageSet | `CatalogReady=False` | `WaitingForOperatorMirror` | Build deferred until no image of the ImageSet is pending (the message says how many are). Expected while mirroring. |
@@ -65,7 +67,13 @@ kubectl get imageset ocp-4-16-operators -n oc-mirror-operator -o jsonpath='{.sta
 | MirrorTarget | `Cleanup=True` | `CleanupComplete` | All cleanups finished. |
 | MirrorTarget | `Cleanup=False` | `CleanupError` | Creating a cleanup Job failed. |
 
-In the console, **Detach from target** removes only that entry from
+In the console, **Create Mirror Target** and **Create ImageSet** create
+namespace-scoped resources with the logged-in user's RBAC, show a live YAML
+preview before saving, and link to the native Kubernetes YAML editor for GitOps
+or advanced fields. From a Mirror Target's **ImageSets** tab, **Attach ImageSet**
+appends an existing same-namespace ImageSet without replacing unrelated bindings
+(and flags shared ImageSets already attached to other targets), while
+**Detach from target** removes only that entry from
 `MirrorTarget.spec.imageSets`. It does not delete the ImageSet resource or
 change other targets. The target's cleanup policy still applies to images that
 it no longer needs. Use the resource's own Kubernetes actions for deletion.
@@ -80,7 +88,8 @@ Use `MirrorComplete` in `status.targets[].conditions` for one target or
 `status.conditions` for every bound target together. A clean empty plan
 completes with `EmptyPlan`. An unbound ImageSet, an unresolved generation,
 queued or retrying images, permanent failures, outstanding one-shot requests,
-and unfinished catalog builds or graph publication keep completion false.
+unfinished catalog builds or graph publication, and a missing upgrade path between
+selected major versions keep completion false.
 `Ready` continues to describe collection. To check a freshly read generation:
 
 ```sh
@@ -148,7 +157,7 @@ kubectl get imageset ocp-4-16-operators -n oc-mirror-operator -o json | jq '.sta
 | `unauthorized`, `UNAUTHORIZED` on pull | Missing credentials for that source registry | Add the registry to the [auth secret](configuration/credentials.md), then recollect. |
 | `unauthorized` on push, `failed to send blob post` | Push permission missing; Quay repository auto-creation not allowed | Grant write/create on the target organization. |
 | `context deadline exceeded`, `i/o timeout` | Slow or throttled transfer; 20 min per-image timeout hit | Check bandwidth/proxy; reduce `batchSize`; consider `workerStorage`. |
-| `signature check failed` | `requireSignedImages` and no cosign signature at the destination | Sign the image, or disable the requirement. |
+| `signature check failed` | `requireSignedImages` and neither a cosign v3 bundle (OCI referrer) nor a `.sig` tag at the destination; SBOM and VEX attestations do not count | Sign the image, or disable the requirement. |
 | `toomanyrequests` | Source registry rate limit | Lower `concurrency`; authenticate to the source registry. |
 
 After fixing the cause, run a [recollect](#recollect).

@@ -453,9 +453,19 @@ func DeleteBuildJob(ctx context.Context, c client.Client, name, namespace string
 // package configuration including channel and version filter details.
 // When this changes, catalog builds should be re-run.
 func (m *CatalogBuildManager) BuildSignature(operators []mirrorv1alpha1.Operator) string {
+	return m.BuildSignatureForTarget(operators, 0)
+}
+
+// BuildSignatureForTarget is like BuildSignature and also incorporates
+// maxNestedPaths when > 0 so changing a MirrorTarget's path-depth limit
+// invalidates the catalog build signature and rebuilds at the new target ref.
+func (m *CatalogBuildManager) BuildSignatureForTarget(operators []mirrorv1alpha1.Operator, maxNestedPaths int) string {
 	h := sha256.New()
 	// Include the operator image so image upgrades force a rebuild.
 	_, _ = fmt.Fprintf(h, "image=%s\n", m.operatorImage)
+	if maxNestedPaths > 0 {
+		_, _ = fmt.Fprintf(h, "maxNestedPaths=%d\n", maxNestedPaths)
+	}
 
 	for _, op := range operators {
 		if op.Catalog == "" {

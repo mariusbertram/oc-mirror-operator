@@ -24,7 +24,9 @@
       "FailedImagesAllPage": "./plugin/pages/FailedImagesAllPage",
       "CatalogBrowserPage": "./plugin/pages/CatalogBrowserPage",
       "ImageSetListPage": "./plugin/pages/ImageSetListPage",
-      "ImageSetDetailPage": "./plugin/pages/ImageSetDetailPage"
+      "ImageSetDetailPage": "./plugin/pages/ImageSetDetailPage",
+      "MirrorExportListPage": "./plugin/pages/MirrorExportListPage",
+      "MirrorExportDetailPage": "./plugin/pages/MirrorExportDetailPage"
     },
     "dependencies": {
       "@console/pluginAPI": "*"

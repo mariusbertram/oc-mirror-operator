@@ -2,7 +2,7 @@
 // Seed via seed.mjs before running. Screenshots and a JSON report survive failures.
 import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -19,19 +19,41 @@ const visible = (locator) => locator.waitFor({ state: 'visible', timeout: 30_000
 const text = async (page, value) => visible(page.getByText(value, { exact: false }).first());
 const button = (page, name) => page.getByRole('button', { name, exact: true });
 
-function reseed() {
+function kubectl(args, options = {}) {
   const context = process.env.SMOKE_KUBE_CONTEXT;
-  const args = context ? ['--context', context] : [];
+  const prefix = context ? ['--context', context] : [];
+  return execFileSync('kubectl', [...prefix, ...args], { stdio: 'inherit', ...options });
+}
+
+function reseed() {
   const fixture = (extra = []) => execFileSync(process.execPath,
     [fileURLToPath(new URL('./seed.mjs', import.meta.url)), ...extra]);
+  // Clean up any smoke-created exports from a prior theme pass or failed run.
+  kubectl(['delete', 'mirrorexport', 'smoke-created-export', '-n', 'oc-mirror-demo', '--ignore-not-found=true', '--wait=true']);
+  // Clean up resources created by create-dialog smoke checks so each theme starts fresh.
+  kubectl(['delete', 'mirrortarget', 'smoke-target', '-n', 'oc-mirror-demo', '--ignore-not-found=true', '--wait=true']);
+  kubectl(['delete', 'imageset', 'smoke-imageset', '-n', 'oc-mirror-demo', '--ignore-not-found=true', '--wait=true']);
   // Resync writes compressed image-state keys; apply alone leaves those keys
   // and annotations behind, making the next theme's fixture inconsistent.
-  execFileSync('kubectl', [...args, 'delete', '-f', '-', '--ignore-not-found=true', '--wait=true'],
+  kubectl(['delete', '-f', '-', '--ignore-not-found=true', '--wait=true'],
     { input: fixture(), stdio: ['pipe', 'inherit', 'inherit'] });
-  execFileSync('kubectl', [...args, 'apply', '-f', '-'], { input: fixture(), stdio: ['pipe', 'inherit', 'inherit'] });
-  execFileSync('kubectl', [...args, 'patch', 'mirrortarget', 'demo-target', '-n', 'oc-mirror-demo',
-    '--subresource=status', '--type=merge', '-p', fixture(['--status']).toString().trim()],
-  { stdio: 'inherit' });
+  kubectl(['apply', '-f', '-'], { input: fixture(), stdio: ['pipe', 'inherit', 'inherit'] });
+  kubectl(['patch', 'mirrortarget', 'demo-target', '-n', 'oc-mirror-demo',
+    '--subresource=status', '--type=merge', '-p', fixture(['--status']).toString().trim()]);
+  kubectl(['patch', 'mirrorexport', 'demo-export', '-n', 'oc-mirror-demo',
+    '--subresource=status', '--type=merge', '-p', fixture(['--export-status']).toString().trim()]);
+}
+
+function bumpTargetStatus(targetName) {
+  const readMeta = () => kubectl(['get', 'mirrortarget', targetName, '-n', 'oc-mirror-demo',
+    '-o', 'jsonpath={.metadata.resourceVersion} {.metadata.generation}'],
+  { stdio: ['ignore', 'pipe', 'inherit'] }).toString().trim().split(/\s+/);
+  const [beforeRV, beforeGen] = readMeta();
+  kubectl(['patch', 'mirrortarget', targetName, '-n', 'oc-mirror-demo',
+    '--subresource=status', '--type=merge', '-p', '{"status":{"mirroredImages":31}}']);
+  const [afterRV, afterGen] = readMeta();
+  assert.notEqual(afterRV, beforeRV, `Status patch did not bump resourceVersion for ${targetName}`);
+  assert.equal(afterGen, beforeGen, `Status patch unexpectedly changed generation for ${targetName}`);
 }
 
 async function themeState(page, theme) {
@@ -329,13 +351,152 @@ const PAGES = [
     },
   },
   { path: '/oc-mirror/failed', title: 'Pending & Failed Images', body: 'Smoke fixture registry unavailable', toolbar: true },
+  {
+    path: '/oc-mirror/exports', title: 'Mirror Exports', body: 'demo-export', toolbar: true,
+    interact: async (page) => {
+      // Create a MirrorExport and exercise release channel name + package channels typing (findings 3 & 4).
+      await button(page, 'Create MirrorExport').click();
+      await visible(page.getByLabel('MirrorExport name'));
+      await page.getByLabel('MirrorExport name').fill('smoke-created-export');
+      await page.getByRole('textbox', { name: 'Destination registry', exact: true }).fill('registry.airgap.example.com/smoke');
+
+      await page.getByRole('tab', { name: 'Mirror Content' }).click();
+      await button(page, '+ Add selected').click();
+      const chInput = page.getByLabel('Channel name 1');
+      await visible(chInput);
+      await chInput.click();
+      await chInput.fill('');
+      await page.keyboard.type('fast-4.19');
+      assert.equal(await chInput.inputValue(), 'fast-4.19',
+        'Release channel name input lost focus while typing character by character');
+
+      await page.getByRole('tab', { name: /^Operators/ }).click();
+      await button(page, '+ Add catalog').click();
+      await page.getByLabel('Catalog image 1').fill('registry.redhat.io/redhat/redhat-operator-index:v4.18');
+      await page.getByLabel('Add package for catalog 1').fill('web-terminal');
+      await button(page, '+ Add package').click();
+      const pkgChannels = page.getByLabel('Channels for web-terminal');
+      await visible(pkgChannels);
+      await pkgChannels.click();
+      await page.keyboard.type('fast, stable');
+      assert.equal(await pkgChannels.inputValue(), 'fast, stable',
+        'Package channels input dropped trailing comma while typing');
+
+      await page.getByRole('tab', { name: 'YAML Preview' }).click();
+      await text(page, 'fast-4.19');
+      await text(page, 'name: stable');
+
+      const createResp = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/exports'));
+      await button(page, 'Create MirrorExport').click();
+      assert.equal((await createResp).status(), 201, 'Create MirrorExport API call failed');
+      await text(page, 'MirrorExport "smoke-created-export" created');
+
+      // Open the newly created export and edit its destination registry.
+      await page.getByRole('link', { name: 'Open smoke-created-export' }).click();
+      await visible(page.getByRole('heading', { name: 'smoke-created-export', exact: true }));
+      await page.getByRole('tab', { name: 'Configuration' }).click();
+      const editDest = page.getByRole('textbox', { name: 'Destination registry', exact: true });
+      await visible(editDest);
+      await editDest.fill('registry.airgap.example.com/smoke-edited');
+      const updateResp = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().endsWith('/api/v1/exports/smoke-created-export'));
+      await button(page, 'Save changes').click();
+      assert.equal((await updateResp).status(), 200, 'Update MirrorExport API call failed');
+      await text(page, 'Configuration saved');
+      await text(page, 'registry.airgap.example.com/smoke-edited');
+    },
+  },
+  {
+    path: '/oc-mirror/exports/demo-export', title: 'demo-export', body: 'registry.airgap.example.com/mirror',
+    interact: async (page) => {
+      await tabs(page, [
+        [/^Artifacts/, 'manifest.json'],
+        [/^Configuration$/, 'Destination registry'],
+        [/^Overview$/, 'Render status'],
+      ]);
+
+      // Finding 2: preview an artifact, update the artifacts ConfigMap, refresh, and verify new content is delivered.
+      await page.getByRole('tab', { name: /^Artifacts/ }).click();
+      const manifestRow = page.locator('.mirror-resource-row').filter({ hasText: 'manifest.json' });
+      await visible(manifestRow);
+      await manifestRow.getByTitle('Preview artifact').click();
+      await visible(manifestRow.locator('pre').filter({ hasText: 'registry.example.com/demo/pause:latest' }));
+
+      const updatedManifest = JSON.stringify({
+        images: [
+          {
+            source: 'registry.example.com/demo/rerendered:v2',
+            destination: 'registry.airgap.example.com/mirror/demo/rerendered:v2',
+            origin: 'additional',
+          },
+        ],
+      }, null, 2);
+      kubectl(['patch', 'configmap', 'demo-export-artifacts', '-n', 'oc-mirror-demo', '--type=merge', '-p',
+        JSON.stringify({ data: { 'manifest.json': updatedManifest } })]);
+
+      const refreshArtifacts = page.waitForResponse((r) => r.request().method() === 'GET' && r.url().endsWith('/api/v1/exports/demo-export'));
+      await button(page, 'Refresh').click();
+      assert.equal((await refreshArtifacts).status(), 200, 'Refresh after ConfigMap update failed');
+      await visible(manifestRow.locator('pre').filter({ hasText: 'registry.example.com/demo/rerendered:v2' }));
+
+      const [download] = await Promise.all([
+        page.waitForEvent('download'),
+        manifestRow.getByTitle('Download manifest.json').click(),
+      ]);
+      const downloadedPath = await download.path();
+      assert(downloadedPath, 'Artifact download did not produce a file');
+      const downloadedContent = await readFile(downloadedPath, 'utf8');
+      assert(downloadedContent.includes('registry.example.com/demo/rerendered:v2'),
+        'Downloaded artifact delivered stale content after ConfigMap update');
+
+      // Finding 1: unsaved edits must survive status updates / polling refreshes.
+      await page.getByRole('tab', { name: 'Configuration' }).click();
+      const destInput = page.getByRole('textbox', { name: 'Destination registry', exact: true });
+      await visible(destInput);
+      await destInput.fill('registry.airgap.example.com/unsaved-edit');
+
+      kubectl(['patch', 'mirrorexport', 'demo-export', '-n', 'oc-mirror-demo', '--subresource=status', '--type=merge', '-p',
+        JSON.stringify({ status: { totalImages: 7 } })]);
+
+      const refreshStatus = page.waitForResponse((r) => r.request().method() === 'GET' && r.url().endsWith('/api/v1/exports/demo-export'));
+      await button(page, 'Refresh').click();
+      assert.equal((await refreshStatus).status(), 200, 'Refresh after status patch failed');
+      assert.equal(await destInput.inputValue(), 'registry.airgap.example.com/unsaved-edit',
+        'Unsaved editor input was lost after status update / refresh');
+    },
+  },
   { path: `${PREFIX}/failures`, title: 'Pending & Failed Images — demo-target', body: 'Smoke fixture registry unavailable', toolbar: true },
   {
     path: PREFIX, title: 'demo-target', body: 'registry.example.com/mirror',
     interact: async (page) => {
       await tabs(page, [
         [/^Resources$/, 'IDMS'], [/^Catalogs$/, 'index-v1'],
-        [/^Settings$/, 'Registry'], [/^Conditions$/, 'Smoke fixture is mirroring'],
+        [/^Settings$/, 'Registry'],
+      ]);
+      // Saving one settings card must preserve unsaved input in sibling cards and keep its own success alert.
+      const caInput = page.getByLabel('CA bundle ConfigMap name', { exact: true });
+      await visible(caInput);
+      await caInput.fill('unsaved-ca-draft');
+      const retriesInput = page.getByLabel('Max retries', { exact: true });
+      await retriesInput.fill('7');
+      const patchSpec = page.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().endsWith('/spec'));
+      const refreshSpec = page.waitForResponse((r) => r.request().method() === 'GET' && r.url().endsWith('/spec'));
+      await button(page, 'Save storage & retries').click();
+      assert.equal((await patchSpec).status(), 204, 'Save storage & retries API action failed');
+      assert.equal((await refreshSpec).status(), 200, 'Refresh target spec after save failed');
+      await text(page, 'Worker storage and retry settings saved.');
+      assert.equal(await caInput.inputValue(), 'unsaved-ca-draft', 'Unsaved input in another settings card was discarded');
+      // Switching cleanup policy to Delete must warn about architecture pruning on the next reconcile.
+      const cleanupSelect = page.getByLabel('Registry cleanup policy', { exact: true });
+      await visible(cleanupSelect);
+      await cleanupSelect.selectOption('Delete');
+      await dialog(page, {
+        opener: 'Save cleanup policy',
+        title: 'Enable registry deletion on cleanup?',
+        body: 'architecture pruning on the next reconcile',
+        action: 'Enable Delete policy',
+      });
+      await tabs(page, [
+        [/^Conditions$/, 'Smoke fixture is mirroring'],
         [/^ImageSets/, 'demo-imageset'],
       ]);
       await dialog(page, {
@@ -353,8 +514,33 @@ const PAGES = [
       await tabs(page, [
         [/^Catalogs$/, 'Operator catalogs'], [/^Operators/, 'Operator catalogs (spec)'],
         [/^Helm/, 'Helm chart repositories'], [/^Additional Images/, 'Individual images mirrored as-is'],
-        [/^Blocked Images/, 'No blocked images configured.'], [/^Overview$/, 'Mirroring progress'],
+        [/^Blocked Images/, 'No blocked images configured.'],
       ]);
+      // Set catalog signature verification, save, reload, and verify it persists.
+      await page.getByRole('tab', { name: /^Operators/ }).click();
+      await text(page, 'Operator catalogs (spec)');
+      const sigCheckbox = page.getByLabel('Verify catalog signature (cosign public key Secret)');
+      await visible(sigCheckbox);
+      await sigCheckbox.check();
+      const sigSecret = page.getByLabel('Public key Secret name for registry.example.com/demo/index:v1');
+      const sigKey = page.getByLabel('Secret key for registry.example.com/demo/index:v1');
+      await visible(sigSecret);
+      await sigSecret.fill('demo-catalog-key');
+      await sigKey.fill('cosign.pub');
+      await contrastEvidence(page, page.locator('.mirror-ui'), 'operators signature verification');
+      const opSaveResp = page.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().endsWith('/operators'));
+      const opReloadResp = page.waitForResponse((r) => r.request().method() === 'GET' && r.url().endsWith('/operators'));
+      await button(page, 'Save').click();
+      assert.equal((await opSaveResp).status(), 204, 'Operators signature verification save failed');
+      assert.equal((await opReloadResp).status(), 200, 'Operators reload after save failed');
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await visible(page.getByRole('heading', { name: 'demo-imageset', exact: true }));
+      await page.getByRole('tab', { name: /^Operators/ }).click();
+      await visible(sigSecret);
+      assert.equal(await sigCheckbox.isChecked(), true, 'Signature verification checkbox did not persist after reload');
+      assert.equal(await sigSecret.inputValue(), 'demo-catalog-key', 'Signature verification Secret name did not persist after reload');
+      assert.equal(await sigKey.inputValue(), 'cosign.pub', 'Signature verification Secret key did not persist after reload');
+      await tabs(page, [[/^Overview$/, 'Mirroring progress']]);
       await dialog(page, {
         opener: 'Force Resync', title: 'Force resync this ImageSet?',
         body: 'Unlike Recollect, this also transfers images already marked as mirrored.',
@@ -387,9 +573,104 @@ const PAGES = [
       await visible(button(page, 'Save changes').first());
       await button(page, 'Cancel').last().click();
       await button(page, 'Save changes').first().waitFor({ state: 'hidden' });
+      // Set defaultChannel and previousVersions, save, reload, and verify both persist.
+      const defaultChannel = page.getByLabel('Default channel for demo-operator');
+      if (!(await defaultChannel.isVisible())) await button(page, 'Expand').last().click();
+      await visible(defaultChannel);
+      await defaultChannel.selectOption('fast');
+      const prevVersions = page.getByLabel('Previous versions for demo-operator');
+      await visible(prevVersions);
+      await prevVersions.fill('2');
+      await contrastEvidence(page, page.locator('.mirror-ui'), 'catalog defaultChannel and previousVersions');
+      const pkgSaveResp = page.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().endsWith('/packages'));
+      await button(page, 'Save changes').first().click();
+      assert.equal((await pkgSaveResp).status(), 204, 'Catalog package options save failed');
+      await text(page, 'Saved —');
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await visible(page.getByRole('heading', { name: 'index-v1', exact: true }));
+      await text(page, 'demo-operator');
+      await button(page, 'Expand').last().click();
+      await visible(defaultChannel);
+      assert.equal(await defaultChannel.inputValue(), 'fast', 'Default channel override did not persist after reload');
+      assert.equal(await prevVersions.inputValue(), '2', 'Previous versions did not persist after reload');
     },
   },
   { path: `${CONTENT}/releases`, title: 'Release Browser — demo-imageset', body: 'Available OCP Channels' },
+  // Create and attach dialogs run before destructive detach so each theme
+  // exercises creation, contrast, and status-resilient attach against the real API.
+  {
+    path: '/oc-mirror/imagesets', title: 'ImageSets', body: 'demo-imageset',
+    interact: async (page) => {
+      await button(page, 'Create ImageSet').click();
+      const modal = page.getByRole('dialog', { name: 'Create ImageSet', exact: true });
+      await visible(modal);
+      await visible(modal.getByRole('heading', { name: 'Create ImageSet', exact: true }));
+      const footer = modal.locator('[class*="modal-box__footer"]');
+      await visible(footer);
+      await visible(button(footer, 'Create ImageSet'));
+      await visible(button(footer, 'Cancel'));
+      await contrastEvidence(page, modal, 'dialog Create ImageSet');
+      await page.screenshot({ path: path.join(ARTIFACTS, 'dialog-Create_ImageSet.png'), fullPage: true });
+      await modal.locator('#create-is-namespace').fill('oc-mirror-demo');
+      await modal.locator('#create-is-name').fill('smoke-imageset');
+      await modal.locator('#create-is-additional-images').fill('registry.example.com/demo/smoke:latest');
+      const created = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/imagesets'));
+      await button(footer, 'Create ImageSet').click();
+      assert.equal((await created).status(), 201, 'Create ImageSet API action failed');
+      await modal.waitFor({ state: 'hidden' });
+      await visible(page.getByRole('row').filter({ hasText: 'smoke-imageset' }));
+    },
+  },
+  {
+    path: '/oc-mirror/targets', title: 'Mirror Targets', body: 'demo-target',
+    interact: async (page) => {
+      await button(page, 'Create Mirror Target').click();
+      const modal = page.getByRole('dialog', { name: 'Create Mirror Target', exact: true });
+      await visible(modal);
+      await visible(modal.getByRole('heading', { name: 'Create Mirror Target', exact: true }));
+      const footer = modal.locator('[class*="modal-box__footer"]');
+      await visible(footer);
+      await visible(button(footer, 'Create Mirror Target'));
+      await visible(button(footer, 'Cancel'));
+      await contrastEvidence(page, modal, 'dialog Create Mirror Target');
+      await page.screenshot({ path: path.join(ARTIFACTS, 'dialog-Create_Mirror_Target.png'), fullPage: true });
+      await modal.locator('#create-mt-namespace').fill('oc-mirror-demo');
+      await modal.locator('#create-mt-name').fill('smoke-target');
+      await modal.locator('#create-mt-registry').fill('registry.example.com/smoke-mirror');
+      const created = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/targets'));
+      await button(footer, 'Create Mirror Target').click();
+      assert.equal((await created).status(), 201, 'Create Mirror Target API action failed');
+      await modal.waitFor({ state: 'hidden' });
+      await visible(page.getByRole('row').filter({ hasText: 'smoke-target' }));
+    },
+  },
+  {
+    path: PREFIX, title: 'demo-target', body: 'registry.example.com/mirror',
+    interact: async (page) => {
+      await tabs(page, [[/^ImageSets/, 'demo-imageset']]);
+      await button(page, 'Attach ImageSet').click();
+      const modal = page.getByRole('dialog', { name: 'Attach existing ImageSet', exact: true });
+      await visible(modal);
+      await visible(modal.getByRole('heading', { name: 'Attach existing ImageSet', exact: true }));
+      const footer = modal.locator('[class*="modal-box__footer"]');
+      await visible(footer);
+      await visible(button(footer, 'Attach ImageSet'));
+      await visible(button(footer, 'Cancel'));
+      const select = modal.locator('#attach-imageset-select');
+      await visible(select);
+      await select.selectOption('unbound-imageset');
+      await contrastEvidence(page, modal, 'dialog Attach existing ImageSet');
+      await page.screenshot({ path: path.join(ARTIFACTS, 'dialog-Attach_existing_ImageSet.png'), fullPage: true });
+      // Bump target status so resourceVersion changes while generation stays unchanged.
+      bumpTargetStatus('demo-target');
+      const attached = page.waitForResponse((r) => r.request().method() === 'PATCH'
+        && r.url().endsWith('/unbound-imageset/attach'));
+      await button(footer, 'Attach ImageSet').click();
+      assert.equal((await attached).status(), 204, 'Attach ImageSet API action failed after status update');
+      await modal.waitFor({ state: 'hidden' });
+      await visible(page.getByRole('row').filter({ hasText: 'unbound-imageset' }));
+    },
+  },
   // Destructive confirmation runs last, after all pages using this fixture.
   {
     path: PREFIX, title: 'demo-target', body: 'registry.example.com/mirror',

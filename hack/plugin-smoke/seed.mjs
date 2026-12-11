@@ -17,11 +17,20 @@ const status = {
   imageSetStatuses: [{ name: 'demo-imageset', found: true, total: 42, mirrored: 30, pending: 10, failed: 2 }],
   conditions: [{ type: 'Ready', status: 'False', reason: 'Mirroring', message: 'Smoke fixture is mirroring', lastTransitionTime: '2026-01-01T00:00:00Z' }],
 };
+const exportStatus = {
+  observedGeneration: 1,
+  totalImages: 2,
+  artifactsConfigMap: 'demo-export-artifacts',
+  conditions: [{ type: 'Ready', status: 'True', reason: 'Rendered', message: 'content resolved and artifacts published', observedGeneration: 1, lastTransitionTime: '2026-01-01T00:00:00Z' }],
+};
 const packages = {
   catalog, targetImage: 'registry.example.com/mirror/index:v1',
   packages: [{
     name: 'demo-operator', defaultChannel: 'stable',
-    channels: [{ name: 'stable', versions: ['1.0.0', '1.1.0'] }],
+    channels: [
+      { name: 'stable', versions: ['1.0.0', '1.1.0'] },
+      { name: 'fast', versions: ['1.1.0', '1.2.0'] },
+    ],
   }],
 };
 const resources = [
@@ -69,5 +78,36 @@ const resources = [
       },
     }) },
   },
+  {
+    apiVersion: 'mirror.openshift.io/v1alpha1', kind: 'MirrorExport', metadata: metadata('demo-export'),
+    spec: {
+      destination: { registry: 'registry.airgap.example.com/mirror' },
+      source: { registry: 'registry.local:5000', authSecret: 'source-creds', caBundle: { configMapName: 'corp-ca', key: 'ca-bundle.crt' } },
+      mirror: {
+        additionalImages: [{ name: 'registry.example.com/demo/pause:latest' }],
+        platform: { channels: [{ name: 'stable-4.18', type: 'ocp', minVersion: '4.18.1' }] },
+      },
+    },
+  },
+  {
+    apiVersion: 'v1', kind: 'ConfigMap', metadata: metadata('demo-export-artifacts', {
+      'app.kubernetes.io/managed-by': 'oc-mirror-operator',
+      'mirror.openshift.io/export': 'demo-export',
+    }),
+    data: {
+      'manifest.json': JSON.stringify({
+        images: [
+          { source: 'registry.example.com/demo/pause:latest', destination: 'registry.airgap.example.com/mirror/demo/pause:latest', origin: 'additional' },
+        ],
+      }, null, 2),
+      'buildspec.json': JSON.stringify({ catalogs: [] }, null, 2),
+      'idms.yaml': 'apiVersion: config.openshift.io/v1\nkind: ImageDigestMirrorSet\nmetadata:\n  name: demo-export\nspec:\n  imageDigestMirrors: []\n',
+    },
+  },
 ];
-console.log(JSON.stringify(process.argv.includes('--status') ? { status } : { apiVersion: 'v1', kind: 'List', items: resources }));
+const output = process.argv.includes('--status')
+  ? { status }
+  : process.argv.includes('--export-status')
+    ? { status: exportStatus }
+    : { apiVersion: 'v1', kind: 'List', items: resources };
+console.log(JSON.stringify(output));
