@@ -58,7 +58,7 @@ or `failed to resolve ImageSet`:
 | `probe release channel …: dial tcp … i/o timeout` | No route to `api.openshift.com` | [Network requirements](reference/network.md); configure `spec.proxy`. |
 | `probe catalog …: unauthorized` | No credentials for `registry.redhat.io` | Add them to the auth secret. |
 | `no release nodes for channel … passed signature verification` | Signatures could not be fetched from `mirror.openshift.com`, or the payloads are unsigned (OKD, CI) | Allow the host, or set `skipSignatureVerification: true` on the channel. |
-| `signature verification failed for catalog …` | `signatureVerification` configured and the catalog is not signed with that key | Fix the key or remove the block. |
+| `signature verification failed` (manager log, `Ready` message) | `signatureVerification` configured and the catalog is not signed with that key, or its publisher has not signed the current digest yet | Fix the key, wait for the signature, or remove the block. |
 | `ImageSet … is referenced by multiple MirrorTargets` | Same ImageSet listed in two targets | Condition `Unbound`; remove one reference. |
 
 ## Images stay Pending

@@ -2866,12 +2866,12 @@ var _ = Describe("Manager Coverage", func() {
 			}
 			_, resolver := m.buildCollector(mt)
 
-			annoChanged, hadError, err := m.resolveOperatorSection(
-				context.TODO(), nil, resolver, is, mt,
-				imagestate.ImageState{}, imagestate.ImageState{}, map[string]string{}, false)
+			res, err := m.resolveOperatorSection(
+				context.TODO(), resolver, is, mt,
+				imagestate.ImageState{}, imagestate.ImageState{}, map[string]string{}, false, nil)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(hadError).To(BeTrue())
-			Expect(annoChanged).To(BeFalse())
+			Expect(res.problems).NotTo(BeEmpty())
+			Expect(res.annoChanged).To(BeFalse())
 		})
 
 		It("reports no error when there are no operator entries", func() {
@@ -2882,11 +2882,11 @@ var _ = Describe("Manager Coverage", func() {
 			is := &mirrorv1alpha1.ImageSet{ObjectMeta: metav1.ObjectMeta{Name: testImageSetName, Namespace: "default"}}
 			_, resolver := m.buildCollector(mt)
 
-			_, hadError, err := m.resolveOperatorSection(
-				context.TODO(), nil, resolver, is, mt,
-				imagestate.ImageState{}, imagestate.ImageState{}, map[string]string{}, false)
+			res, err := m.resolveOperatorSection(
+				context.TODO(), resolver, is, mt,
+				imagestate.ImageState{}, imagestate.ImageState{}, map[string]string{}, false, nil)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(hadError).To(BeFalse())
+			Expect(res.problems).To(BeEmpty())
 		})
 	})
 
@@ -2934,11 +2934,11 @@ var _ = Describe("Manager Coverage", func() {
 			newState := imagestate.ImageState{}
 			_, resolver := m.buildCollector(mt)
 
-			annoChanged, hadError, err := m.resolveOperatorSection(
-				context.TODO(), nil, resolver, is, mt, currentState, newState, map[string]string{}, false)
+			res, err := m.resolveOperatorSection(
+				context.TODO(), resolver, is, mt, currentState, newState, map[string]string{}, false, nil)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(hadError).To(BeTrue())
-			Expect(annoChanged).To(BeFalse())
+			Expect(res.problems).NotTo(BeEmpty())
+			Expect(res.annoChanged).To(BeFalse())
 			Expect(newState).To(HaveKey("reg.io/catalog-img:v1"))
 		})
 
@@ -2956,11 +2956,11 @@ var _ = Describe("Manager Coverage", func() {
 			newState := imagestate.ImageState{}
 			_, resolver := m.buildCollector(mt)
 
-			annoChanged, hadError, err := m.resolveOperatorSection(
-				context.TODO(), nil, resolver, is, mt, currentState, newState, map[string]string{}, false)
+			res, err := m.resolveOperatorSection(
+				context.TODO(), resolver, is, mt, currentState, newState, map[string]string{}, false, nil)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(hadError).To(BeTrue())
-			Expect(annoChanged).To(BeFalse())
+			Expect(res.problems).NotTo(BeEmpty())
+			Expect(res.annoChanged).To(BeFalse())
 			Expect(newState).To(HaveKey("reg.io/catalog-img:v1"))
 		})
 
@@ -2983,11 +2983,11 @@ var _ = Describe("Manager Coverage", func() {
 			newState := imagestate.ImageState{}
 			_, resolver := m.buildCollector(mt)
 
-			annoChanged, hadError, err := m.resolveOperatorSection(
-				context.TODO(), nil, resolver, is, mt, currentState, newState, annotations, false)
+			res, err := m.resolveOperatorSection(
+				context.TODO(), resolver, is, mt, currentState, newState, annotations, false, nil)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(hadError).To(BeFalse())
-			Expect(annoChanged).To(BeFalse())
+			Expect(res.problems).To(BeEmpty())
+			Expect(res.annoChanged).To(BeFalse())
 			Expect(newState).To(HaveKey("reg.io/catalog-img:v1"))
 		})
 	})

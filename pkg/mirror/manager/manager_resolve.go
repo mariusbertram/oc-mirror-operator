@@ -157,6 +157,8 @@ type imageSetResolveResult struct {
 	hasCrossMajor      bool
 	upgradePathSkipped bool
 	warnings           []string
+	// problems describes the operator catalogs that could not be resolved.
+	problems []string
 }
 
 // resolveImageSet enumerates the upstream content (releases, operator
@@ -274,11 +276,11 @@ func (m *MirrorManager) resolveImageSetWithResult(ctx context.Context, is *mirro
 	}
 	hadError := relRes.hadError
 
-	_, operatorHadError, err := m.resolveOperatorSectionWithRecorder(ctx, collector, resolver, is, mt, currentState, newState, newAnnotations, forceCollect, recordImages)
+	opRes, err := m.resolveOperatorSection(ctx, resolver, is, mt, currentState, newState, newAnnotations, forceCollect, recordImages)
 	if err != nil {
 		return imageSetResolveResult{}, fmt.Errorf("resolve operators: %w", err)
 	}
-	hadError = hadError || operatorHadError
+	hadError = hadError || len(opRes.problems) > 0
 
 	// Additional images are cheap to enumerate; always re-collected.
 	additional, err := collector.CollectAdditional(ctx, &is.Spec, mt, nil)
@@ -358,6 +360,7 @@ func (m *MirrorManager) resolveImageSetWithResult(ctx context.Context, is *mirro
 		hasCrossMajor:      relRes.hasCrossMajor,
 		upgradePathSkipped: relRes.upgradePathSkipped,
 		warnings:           relRes.warnings,
+		problems:           opRes.problems,
 	}, nil
 }
 
@@ -962,29 +965,31 @@ func extractDigest(imageRef string) string {
 	return imageRef[idx+1:] // "sha256:<hex>"
 }
 
-// The second return value, hadError, reports whether any operator entry
-// failed to probe/resolve (as opposed to a legitimate cache hit) and had to
-// fall back to carrying over its previous state — see resolveImageSet's doc
-// comment for why the caller needs this.
-//
-//nolint:unparam
-func (m *MirrorManager) resolveOperatorSection(
-	ctx context.Context,
-	collector *mirror.Collector,
-	resolver *catalog.CatalogResolver,
-	is *mirrorv1alpha1.ImageSet,
-	mt *mirrorv1alpha1.MirrorTarget,
-	currentState imagestate.ImageState,
-	newState imagestate.ImageState,
-	annotations map[string]string,
-	recollect bool,
-) (annoChanged bool, hadError bool, err error) {
-	return m.resolveOperatorSectionWithRecorder(ctx, collector, resolver, is, mt, currentState, newState, annotations, recollect, nil)
+// operatorResolveResult summarizes the outcome of resolving the operator
+// section. problems holds one description per catalog that could not be probed,
+// verified or resolved and fell back to its previous state.
+type operatorResolveResult struct {
+	annoChanged bool
+	problems    []string
 }
 
-func (m *MirrorManager) resolveOperatorSectionWithRecorder( //nolint:unparam
+// catalogProblem describes for the ImageSet status why a catalog could not be
+// used.
+func catalogProblem(catalogRef, what string, err error) string {
+	const maxLen = 500
+	msg := fmt.Sprintf("catalog %s: %s: %s", catalogRef, what, strings.Join(strings.Fields(err.Error()), " "))
+	if r := []rune(msg); len(r) > maxLen {
+		msg = string(r[:maxLen]) + "…"
+	}
+	return msg
+}
+
+// resolveOperatorSection resolves the operator catalogs of is into newState. A
+// catalog that fails (as opposed to a legitimate cache hit) falls back to its
+// previous state and is listed in the result's problems — see
+// resolveImageSet's doc comment for why the caller needs this.
+func (m *MirrorManager) resolveOperatorSection( //nolint:unparam
 	ctx context.Context,
-	_ *mirror.Collector,
 	resolver *catalog.CatalogResolver,
 	is *mirrorv1alpha1.ImageSet,
 	mt *mirrorv1alpha1.MirrorTarget,
@@ -993,7 +998,7 @@ func (m *MirrorManager) resolveOperatorSectionWithRecorder( //nolint:unparam
 	annotations map[string]string,
 	recollect bool,
 	record func(imagestate.ImageOrigin, []mirror.TargetImage),
-) (annoChanged bool, hadError bool, err error) { //nolint:unparam
+) (res operatorResolveResult, err error) { //nolint:unparam
 	policy := mirror.PolicyForTarget(mt)
 	for _, op := range is.Spec.Mirror.Operators {
 		sig := mirrorv1alpha1.OperatorEntrySignature(op)
@@ -1014,7 +1019,7 @@ func (m *MirrorManager) resolveOperatorSectionWithRecorder( //nolint:unparam
 		if err != nil {
 			oclog.Printf("Warning: probe catalog %s: %v\n", op.Catalog, err)
 			carryOverByOriginAndSigWithLimit(currentState, newState, imagestate.OriginOperator, sig, originRef, mt.Spec.MaxNestedPaths)
-			hadError = true
+			res.problems = append(res.problems, catalogProblem(op.Catalog, "cannot be reached", err))
 			continue
 		}
 
@@ -1022,7 +1027,7 @@ func (m *MirrorManager) resolveOperatorSectionWithRecorder( //nolint:unparam
 			if err := m.verifyOperatorCatalogSignature(ctx, mt, op, freshDigest); err != nil {
 				oclog.Printf("Warning: signature verification failed for catalog %s: %v; skipping until signed\n", op.Catalog, err)
 				carryOverByOriginAndSigWithLimit(currentState, newState, imagestate.OriginOperator, sig, originRef, mt.Spec.MaxNestedPaths)
-				hadError = true
+				res.problems = append(res.problems, catalogProblem(op.Catalog, "signature verification failed", err))
 				continue
 			}
 		}
@@ -1042,7 +1047,7 @@ func (m *MirrorManager) resolveOperatorSectionWithRecorder( //nolint:unparam
 		catSlug := resources.CatalogSlug(op.Catalog)
 		targetImage, _, targetErr := resources.CatalogTargetImageWithPolicy(policy, op)
 		if targetErr != nil {
-			return annoChanged, true, targetErr
+			return res, targetErr
 		}
 		catInfo := resources.CatalogInfo{
 			SourceCatalog: op.Catalog,
@@ -1065,7 +1070,7 @@ func (m *MirrorManager) resolveOperatorSectionWithRecorder( //nolint:unparam
 		if err != nil {
 			oclog.Printf("Warning: collect catalog %s: %v\n", op.Catalog, err)
 			carryOverByOriginAndSigWithLimit(currentState, newState, imagestate.OriginOperator, sig, originRef, mt.Spec.MaxNestedPaths)
-			hadError = true
+			res.problems = append(res.problems, catalogProblem(op.Catalog, "cannot be resolved", err))
 			continue
 		}
 
@@ -1073,7 +1078,7 @@ func (m *MirrorManager) resolveOperatorSectionWithRecorder( //nolint:unparam
 		for img, info := range images {
 			dest, unconstrained, mapErr := mirror.ComponentDestinationWithPolicy(policy, img)
 			if mapErr != nil {
-				return annoChanged, true, mapErr
+				return res, mapErr
 			}
 			targetImages = append(targetImages, mirror.TargetImage{
 				Source:            img,
@@ -1099,10 +1104,10 @@ func (m *MirrorManager) resolveOperatorSectionWithRecorder( //nolint:unparam
 
 		if annotations[annoKey] != cacheToken {
 			annotations[annoKey] = cacheToken
-			annoChanged = true
+			res.annoChanged = true
 		}
 	}
-	return annoChanged, hadError, nil
+	return res, nil
 }
 
 // verifyOperatorCatalogSignature verifies op.Catalog's cosign/sigstore
