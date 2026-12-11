@@ -85,7 +85,7 @@ Downgrading across the v0.0.x → v0.1.0 boundary is not supported (state Config
 layout changed).
 
 Rolling back to v0.1.15 or earlier needs one more step, see
-[image state format v3](#after-v0115--image-state-format-v3).
+[image state format v3](#v020--image-state-format-v3).
 
 ## Version notes
 
