@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- The image-state ConfigMaps use a normalized format (v3) that is about a quarter
+  smaller, so more images fit into one (#392). Older ones are still read. Rolling back
+  needs an extra step, see [docs/upgrades.md](docs/upgrades.md).
+
 ### Fixed
 - The manager saves its image state on shutdown, so mirroring results reported
   since the last flush survive a restart (#392).
