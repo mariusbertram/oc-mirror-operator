@@ -254,6 +254,11 @@ type MirrorManager struct {
 	// entire, potentially hours-long, duration of a large sweep.
 	driftSweepRunning bool
 
+	// requireSignedByIS records, per ImageSet of this target, whether
+	// Mirror.RequireSignedImages is set, as of the latest reconcile. The map
+	// is replaced, never modified, so a running sweep may keep reading it.
+	requireSignedByIS map[string]bool
+
 	// heartbeat holds the UnixNano timestamp of the reconcile loop's last
 	// sign of life (see touchHeartbeat). Read lock-free by the /healthz
 	// liveness endpoint, which must keep answering while reconcile() holds
@@ -709,6 +714,8 @@ func (m *MirrorManager) applyStatusLocked(req WorkerStatusRequest) {
 		}
 		m.setImageStateLocked(req.Destination, stateMirrored, "")
 		if entry, ok := m.imageState[req.Destination]; ok {
+			// Behind a tag this may be another image than the one verified.
+			entry.SignatureVerified = false
 			m.recordArchitecturesLocked(entry, req.Architectures)
 		}
 		// Record the digest the worker actually mirrored as the drift-check
@@ -1023,6 +1030,29 @@ func (m *MirrorManager) startDriftSweepLocked(ctx context.Context, requireSigned
 	go m.runDriftSweep(ctx, destinations, requireSignedByIS)
 }
 
+// startSignatureChecksLocked launches a background check of every Mirrored
+// image that must be signed and has not been verified yet, unless a sweep is
+// already running (that one covers them, or the next tick does). Without it an
+// unsigned image would count as fine until the next drift sweep. Caller must
+// hold m.mu.
+func (m *MirrorManager) startSignatureChecksLocked(ctx context.Context) {
+	if m.driftSweepRunning {
+		return
+	}
+	var destinations []string
+	for dest, entry := range m.imageState {
+		if entry != nil && entry.State == stateMirrored && needsSignatureCheck(dest, entry, m.owners[dest], m.requireSignedByIS) {
+			destinations = append(destinations, dest)
+		}
+	}
+	if len(destinations) == 0 {
+		return
+	}
+	m.driftSweepRunning = true
+	oclog.Printf("Checking the signatures of %d images\n", len(destinations))
+	go m.runDriftSweep(ctx, destinations, m.requireSignedByIS)
+}
+
 // runDriftSweep checks every destination in destinations against the target
 // registry, bounded to driftSweepConcurrency in flight at once, and applies
 // each result to the shared imagestate as it completes. Checks that time out
@@ -1109,7 +1139,7 @@ func (m *MirrorManager) checkDriftAttempt(parentCtx context.Context, dest string
 		return false
 	}
 	snap := *entry
-	needsSignatureCheck := !entry.SignatureVerified && anyOwnerRequiresSignedImages(m.owners[dest], requireSignedByIS)
+	checkSignature := needsSignatureCheck(dest, entry, m.owners[dest], requireSignedByIS)
 	m.mu.Unlock()
 
 	exists, checkErr := m.checkExistNoLock(ctx, dest)
@@ -1127,9 +1157,9 @@ func (m *MirrorManager) checkDriftAttempt(parentCtx context.Context, dest string
 	if !permanentlyFailedRecoveryCheck && checkErr == nil && exists {
 		sourceDigest, haveDigest = m.sourceDigestNoLock(ctx, snap.Origin, snap.Source)
 		upstreamMoved = haveDigest && snap.SourceDigest != "" && snap.SourceDigest != sourceDigest
-		if !upstreamMoved && needsSignatureCheck {
-			haveSignature, sigErr = m.signatureErrNoLock(ctx, dest)
-		}
+	}
+	if checkErr == nil && exists && !upstreamMoved && checkSignature {
+		haveSignature, sigErr = m.signatureErrNoLock(ctx, dest)
 	}
 
 	m.mu.Lock()
@@ -1140,28 +1170,7 @@ func (m *MirrorManager) checkDriftAttempt(parentCtx context.Context, dest string
 	}
 
 	if permanentlyFailedRecoveryCheck {
-		// During CheckExist windows, verify the target registry. If not
-		// found, reset for a fresh retry cycle (handles transient upstream
-		// unavailability). PermanentlyFailed stays true so the
-		// catalog-build gate remains open.
-		if checkErr != nil {
-			ocmetrics.ManagerDriftCheckErrorsTotal.WithLabelValues(m.TargetName).Inc()
-			oclog.Printf("CheckExist error for permanently-failed image %s: %v – keeping Failed\n", dest, checkErr)
-			return false
-		}
-		if exists {
-			oclog.Printf("Permanently-failed image %s found in target; marking Mirrored\n", dest)
-			m.mirrored[dest] = true
-			entry.State = stateMirrored
-			entry.LastError = ""
-			m.stateDirty = true
-		} else {
-			oclog.Printf("Permanently-failed image %s not in target; resetting for retry\n", dest)
-			entry.State = statePending
-			entry.RetryCount = 0 // fresh retry window; PermanentlyFailed stays true
-			entry.NextRetryAt = nil
-			m.resetMirroredLocked(dest)
-		}
+		m.applyRecoveryCheckLocked(dest, entry, exists, checkErr, checkSignature, haveSignature && sigErr == nil)
 		return false
 	}
 
@@ -1194,6 +1203,40 @@ func (m *MirrorManager) checkDriftAttempt(parentCtx context.Context, dest string
 		m.applySignatureResultLocked(dest, entry, sigErr)
 	}
 	return false
+}
+
+// applyRecoveryCheckLocked applies the drift check of a permanently failed
+// image. checkSignature says whether it must be signed, signed whether a valid
+// signature was found. Caller must hold m.mu.
+func (m *MirrorManager) applyRecoveryCheckLocked(dest string, entry *imagestate.ImageEntry, exists bool, checkErr error, checkSignature, signed bool) {
+	// During CheckExist windows, verify the target registry. If not
+	// found, reset for a fresh retry cycle (handles transient upstream
+	// unavailability). PermanentlyFailed stays true so the
+	// catalog-build gate remains open.
+	if checkErr != nil {
+		ocmetrics.ManagerDriftCheckErrorsTotal.WithLabelValues(m.TargetName).Inc()
+		oclog.Printf("CheckExist error for permanently-failed image %s: %v – keeping Failed\n", dest, checkErr)
+		return
+	}
+	switch {
+	case exists && checkSignature && !signed:
+		// Present but not (verifiably) signed: its presence alone must
+		// not turn it back into a usable image.
+		oclog.Printf("Permanently-failed image %s found in target, but its signature is not verified – keeping Failed\n", dest)
+	case exists:
+		oclog.Printf("Permanently-failed image %s found in target; marking Mirrored\n", dest)
+		m.mirrored[dest] = true
+		entry.State = stateMirrored
+		entry.LastError = ""
+		entry.SignatureVerified = entry.SignatureVerified || checkSignature
+		m.stateDirty = true
+	default:
+		oclog.Printf("Permanently-failed image %s not in target; resetting for retry\n", dest)
+		entry.State = statePending
+		entry.RetryCount = 0 // fresh retry window; PermanentlyFailed stays true
+		entry.NextRetryAt = nil
+		m.resetMirroredLocked(dest)
+	}
 }
 
 // retryTimedOutCheck reports whether a non-final drift check should be
@@ -1275,6 +1318,32 @@ func anyOwnerRequiresSignedImages(owners []string, requireSignedByIS map[string]
 	return anyOwnerEnabled(owners, requireSignedByIS)
 }
 
+// needsSignatureCheck reports whether entry's signature at dest still has to
+// be verified: an owner requires signed images and no check has passed yet.
+//
+// Helm chart archives are packaged by this operator, and the release payload
+// is verified by its GPG signature, so their tags are exempt; of tag-only
+// destinations only additional images and images from Helm charts are checked.
+func needsSignatureCheck(dest string, entry *imagestate.ImageEntry, owners []string, requireSignedByIS map[string]bool) bool {
+	if entry.SignatureVerified || !anyOwnerRequiresSignedImages(owners, requireSignedByIS) {
+		return false
+	}
+	return destinationDigest(dest) != "" ||
+		entry.Origin == imagestate.OriginAdditional || entry.Origin == imagestate.OriginHelm
+}
+
+// unverifiedLocked counts the Mirrored entries of state whose required
+// signature has not been verified yet. Caller must hold m.mu.
+func (m *MirrorManager) unverifiedLocked(state imagestate.ImageState) int {
+	n := 0
+	for dest, entry := range state {
+		if entry != nil && entry.State == stateMirrored && needsSignatureCheck(dest, entry, m.owners[dest], m.requireSignedByIS) {
+			n++
+		}
+	}
+	return n
+}
+
 // ownerArchitectures returns the architectures to copy of an image owned by
 // owners: the sorted union of their Mirror.Architectures, or nil (all) when
 // any owner sets none — an ImageSet that wants every architecture must get
@@ -1320,9 +1389,7 @@ func anyOwnerEnabled(owners []string, byIS map[string]bool) bool {
 // digest-derived tags ("...repo:sha256-<hex>", mirror.ComponentDestination —
 // release and operator images) and digest references
 // ("...repo@sha256:<hex>", additional/helm images already digest-pinned at
-// the source). Returns "" for tag-only destinations with no digest to check
-// a cosign signature against — cosign signatures are digest-scoped, so
-// RequireSignedImages cannot be enforced for those (logged, not failed).
+// the source). Returns "" for tag-only destinations.
 func destinationDigest(dest string) string {
 	if idx := strings.Index(dest, "@sha256:"); idx >= 0 {
 		return dest[idx+1:]
@@ -1336,18 +1403,22 @@ func destinationDigest(dest string) string {
 
 // signatureErrNoLock checks whether dest carries a valid cosign signature,
 // for entries whose owning ImageSet(s) have Mirror.RequireSignedImages set and
-// that have not been verified yet. Called once per entry during the drift
-// sweep — SignatureVerified then makes it a no-op on future sweeps. checked
-// is false when dest has no digest to check a signature against.
+// that have not been verified yet (see needsSignatureCheck) — SignatureVerified
+// then makes it a no-op on future sweeps. cosign signatures are scoped to a
+// digest, so a tag-only destination is resolved to its digest first; checked
+// is false when that fails, and the check is repeated later.
 //
 // Must be called without m.mu held.
 func (m *MirrorManager) signatureErrNoLock(ctx context.Context, dest string) (checked bool, sigErr error) {
 	digest := destinationDigest(dest)
-	if digest == "" {
-		oclog.Printf("Warning: %s has no digest to check a signature against; skipping RequireSignedImages check\n", dest)
-		return false, nil
-	}
 	checkClient, _ := m.clientCache.GetOrCreate(m.targetInsecureHosts(), m.authConfigPath)
+	if digest == "" {
+		var err error
+		if digest, err = checkClient.GetDigest(ctx, dest); err != nil {
+			oclog.Printf("Warning: cannot resolve the digest of %s to check its signature: %v\n", dest, err)
+			return false, nil
+		}
+	}
 	return true, cosign.HasValidSignature(ctx, checkClient, dest, digest)
 }
 
@@ -1362,6 +1433,7 @@ func (m *MirrorManager) applySignatureResultLocked(dest string, entry *imagestat
 	if sigErr == nil {
 		entry.SignatureVerified = true
 		m.stateDirty = true
+		m.statusDirty = true
 		return
 	}
 
@@ -1662,6 +1734,9 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 		_, _ = m.clientCache.RefreshClient(m.targetInsecureHosts(), m.authConfigPath)
 		m.startDriftSweepLocked(ctx, requireSignedByIS)
 	}
+	// Between drift sweeps, check the signature of freshly mirrored images.
+	m.requireSignedByIS = requireSignedByIS
+	m.startSignatureChecksLocked(ctx)
 
 	// Phase D: Process all entries — collect pending + sweep orphans. Drift
 	// verification itself happens in the background (Phase C); entries are
@@ -2544,6 +2619,9 @@ func (m *MirrorManager) hasBuiltGraphImageLocked(is *mirrorv1alpha1.ImageSet) bo
 // Caller must hold m.mu.
 func (m *MirrorManager) updateImageSetStatusLocked(ctx context.Context, mt *mirrorv1alpha1.MirrorTarget, is *mirrorv1alpha1.ImageSet, isView imagestate.ImageState, justResolved bool) bool {
 	total, mirrored, pending, failed := imagestate.Counts(isView)
+	// A copied image whose required signature is still unchecked is not done.
+	unverified := m.unverifiedLocked(isView)
+	mirrored, pending = mirrored-unverified, pending+unverified
 	trig := m.triggers[is.Name]
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		latestIS := &mirrorv1alpha1.ImageSet{}

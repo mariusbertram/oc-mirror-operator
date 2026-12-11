@@ -343,12 +343,12 @@ func TestVerifySignedImageLocked_MissingSignature_FailsEntry(t *testing.T) {
 	}
 }
 
-func TestVerifySignedImageLocked_NoDigest_SkipsCheck(t *testing.T) {
+func TestVerifySignedImageLocked_DigestUnresolvable_SkipsCheck(t *testing.T) {
 	m := newTestManagerForSignatureCheck(t, "registry.example.com")
 	m.imageState = imagestate.ImageState{}
 	m.mirrored = map[string]bool{}
 
-	dest := "registry.example.com/example/repo:latest" // no digest
+	dest := "registry.example.invalid/example/repo:latest"
 	entry := &imagestate.ImageEntry{Source: "src", State: stateMirrored}
 
 	verifySignedImage(m, context.Background(), dest, entry)

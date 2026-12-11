@@ -512,10 +512,9 @@ spec:
                       by any particular trusted key or identity. Unlike
                       ReleaseChannel.SkipSignatureVerification (checked once against the
                       source before mirroring) and Operator.SignatureVerification (checked
-                      once against a specific public key), this is re-checked periodically
-                      against the mirrored destination as part of the manager's drift check,
-                      so an image that loses its signature (or never had one) after being
-                      mirrored is caught. Use Operator.SignatureVerification instead when a
+                      once against a specific public key), this is checked against the mirrored
+                      destination after every copy; until it passes, the image does not count
+                      as mirrored. Release payload tags and Helm chart archives are exempt. Use Operator.SignatureVerification instead when a
                       specific trusted public key must be enforced.
                     type: boolean
                   samples:
