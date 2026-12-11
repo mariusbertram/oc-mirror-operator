@@ -66,13 +66,11 @@ func OperatorEntrySignature(op Operator) string {
 	sort.Slice(pkgs, func(i, j int) bool { return pkgs[i].Name < pkgs[j].Name })
 
 	payload := struct {
-		Catalog       string `json:"cat"`
-		TargetCatalog string `json:"tc,omitempty"`
-		TargetTag     string `json:"tt,omitempty"`
-		Full          bool   `json:"f,omitempty"`
-		// Named "sd" while the resolver ignored the field; the new name makes
-		// entries that set it resolve again instead of hitting that cache.
-		SkipDependencies bool     `json:"nd,omitempty"`
+		Catalog          string   `json:"cat"`
+		TargetCatalog    string   `json:"tc,omitempty"`
+		TargetTag        string   `json:"tt,omitempty"`
+		Full             bool     `json:"f,omitempty"`
+		SkipDependencies bool     `json:"sd,omitempty"`
 		Packages         []pkgSig `json:"p,omitempty"`
 	}{
 		Catalog:          op.Catalog,
@@ -169,7 +167,10 @@ func ReleaseDigestAnnotationKey(sig string) string {
 // logic changes semantically (e.g. heads-only channel filtering). Old cached
 // annotation values written with a different (or no) version prefix will not
 // match a freshly computed OperatorCacheValue, forcing re-resolution.
-const OperatorCacheVersion = "v5"
+//
+// v6: skipDependencies is honoured; until then it was ignored and dependencies
+// were resolved anyway.
+const OperatorCacheVersion = "v6"
 
 // OperatorCacheValue builds the cache token the manager writes to a
 // CatalogDigestAnnotationKey annotation once it has resolved and mirrored an
@@ -188,7 +189,7 @@ func OperatorCacheHit(cached, digest string) bool {
 
 // ParseOperatorCacheDigest extracts the resolved upstream digest from a
 // CatalogDigestAnnotationKey annotation value previously written by
-// OperatorCacheValue (e.g. "v5:sha256:abc..." → "sha256:abc...", ok=true).
+// OperatorCacheValue (e.g. "v6:sha256:abc..." → "sha256:abc...", ok=true).
 // Returns ok=false for an empty, malformed, or stale-cache-version value —
 // callers must not treat "" as a valid digest.
 //
