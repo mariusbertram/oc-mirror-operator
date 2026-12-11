@@ -169,6 +169,11 @@ React/PatternFly/npm dependency was examined; PR dependency review remains a
 separate source-level check. Local scanner results can also differ from CI with
 different scanner versions or vulnerability-database snapshots.
 
+Release signatures and attestations are recorded in the Rekor v2 transparency log.
+`.github/sigstore/signing-config.json` is a copy of Sigstore's
+[`signing_config_rekor_v2.v0.2.json`](https://github.com/sigstore/root-signing/blob/main/targets/signing_config_rekor_v2.v0.2.json).
+Sigstore replaces the log instance from time to time; update the copy then.
+
 ## Code style
 
 - `gofmt`, standard Go idioms, errors wrapped with `fmt.Errorf("context: %w", err)`.

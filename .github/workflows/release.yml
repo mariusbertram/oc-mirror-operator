@@ -173,6 +173,7 @@ jobs:
         run: |
           set -euo pipefail
           cosign sign --yes --recursive \
+            --signing-config .github/sigstore/signing-config.json \
             "${{ env.REGISTRY }}/${{ github.repository }}-${{ matrix.component }}@${{ steps.build.outputs.digest }}"
 
       # Digest handoff occurs only after both platform scans, attestations and signing succeed.
@@ -300,6 +301,7 @@ jobs:
         run: |
           set -euo pipefail
           cosign sign --yes --recursive \
+            --signing-config .github/sigstore/signing-config.json \
             "${{ env.PLUGIN_IMAGE }}@${{ steps.build-plugin.outputs.digest }}"
 
   # ── 3. Build & push bundle image (multi-arch) ────────────────────────────
@@ -416,6 +418,7 @@ jobs:
         run: |
           set -euo pipefail
           cosign sign --yes --recursive \
+            --signing-config .github/sigstore/signing-config.json \
             "${{ env.BUNDLE_IMAGE }}@${{ steps.build.outputs.digest }}"
 
       - name: Emit bundle image ref
