@@ -82,6 +82,8 @@ type MirrorExportDestination struct {
 	// Registry is the URL of the destination registry (e.g.
 	// registry.example.com/mirror). This registry does not need to be
 	// reachable from the cluster reconciling the MirrorExport.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:XValidation:rule="!self.contains('://')",message="registry must not contain a scheme, e.g. registry.example.com/mirror"
 	Registry string `json:"registry"`
 
 	// Insecure marks the destination registry as not requiring TLS/using a

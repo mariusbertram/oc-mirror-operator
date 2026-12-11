@@ -276,6 +276,19 @@ var _ = Describe("GenerateITMS", func() {
 		Expect(entryMirrors).To(ContainElement("mirror.example.com/repo"))
 	})
 
+	It("skips Helm chart archives, whose source is not an image", func() {
+		state := imagestate.ImageState{
+			"mirror.example.com/charts/podinfo:6.9.0": &imagestate.ImageEntry{
+				Source: "helm://https://charts.example.com/podinfo?version=6.9.0",
+				State:  "Mirrored",
+				Origin: imagestate.OriginHelmChart,
+			},
+		}
+		out, err := GenerateITMS("test-itms", state)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(out)).NotTo(ContainSubstring("helm:"))
+	})
+
 	It("skips digest refs (only tags go to ITMS)", func() {
 		state := imagestate.ImageState{
 			"mirror.example.com/repo@sha256:abc": &imagestate.ImageEntry{

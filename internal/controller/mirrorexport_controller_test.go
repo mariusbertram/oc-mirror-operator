@@ -592,6 +592,7 @@ var _ = Describe("MirrorExport Controller", func() {
 			localCtx := context.Background()
 			me := &mirrorv1alpha1.MirrorExport{
 				ObjectMeta: metav1.ObjectMeta{Name: exportName, Namespace: "default"},
+				Spec:       mirrorv1alpha1.MirrorExportSpec{Destination: mirrorv1alpha1.MirrorExportDestination{Registry: "reg.example.com"}},
 			}
 			Expect(k8sClient.Create(localCtx, me)).To(Succeed())
 			DeferCleanup(func() { deleteMirrorExportAndDerived(localCtx, exportName) })
@@ -599,6 +600,7 @@ var _ = Describe("MirrorExport Controller", func() {
 			saName := exportServiceAccountName(exportName)
 			conflictingOwner := &mirrorv1alpha1.MirrorExport{
 				ObjectMeta: metav1.ObjectMeta{Name: "me-sa-conflict-other", Namespace: "default"},
+				Spec:       mirrorv1alpha1.MirrorExportSpec{Destination: mirrorv1alpha1.MirrorExportDestination{Registry: "reg.example.com"}},
 			}
 			Expect(k8sClient.Create(localCtx, conflictingOwner)).To(Succeed())
 			DeferCleanup(func() { _ = k8sClient.Delete(localCtx, conflictingOwner) })

@@ -3885,7 +3885,10 @@ var _ = Describe("Coverage tests", func() {
 			isName := "is-partition-mixed"
 			otherIS := "is-partition-mixed-other"
 
-			mt := &mirrorv1alpha1.MirrorTarget{ObjectMeta: metav1.ObjectMeta{Name: mtName, Namespace: ns}}
+			mt := &mirrorv1alpha1.MirrorTarget{
+				ObjectMeta: metav1.ObjectMeta{Name: mtName, Namespace: ns},
+				Spec:       mirrorv1alpha1.MirrorTargetSpec{Registry: "reg.example.com"},
+			}
 			Expect(k8sClient.Create(localCtx, mt)).To(Succeed())
 			DeferCleanup(func() { cleanupMT(localCtx, mtName) })
 
@@ -4122,6 +4125,7 @@ var _ = Describe("Coverage tests", func() {
 						mirrorv1alpha1.CleanupPolicyAnnotation: mirrorv1alpha1.CleanupPolicyDelete,
 					},
 				},
+				Spec: mirrorv1alpha1.MirrorTargetSpec{Registry: "reg.example.com"},
 			}
 			Expect(k8sClient.Create(localCtx, mt)).To(Succeed())
 			DeferCleanup(func() { cleanupMT(localCtx, mtName) })

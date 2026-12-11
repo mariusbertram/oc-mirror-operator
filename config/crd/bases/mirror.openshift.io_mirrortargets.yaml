@@ -359,7 +359,11 @@ spec:
                 type: object
               registry:
                 description: Registry is the URL of the target registry (e.g. registry.example.com/mirror)
+                minLength: 1
                 type: string
+                x-kubernetes-validations:
+                - message: registry must not contain a scheme, e.g. registry.example.com/mirror
+                  rule: '!self.contains(''://'')'
               worker:
                 description: Worker configuration for the worker pods started by the
                   manager.

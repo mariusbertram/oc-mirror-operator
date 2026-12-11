@@ -14,6 +14,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -147,6 +148,8 @@ type releaseResolveResult struct {
 	hasCrossMajor      bool
 	upgradePathSkipped bool
 	warnings           []string
+	// problems describes the release channels nothing could be resolved for.
+	problems []string
 }
 
 // imageSetResolveResult summarizes the outcome of resolving an entire ImageSet.
@@ -157,7 +160,8 @@ type imageSetResolveResult struct {
 	hasCrossMajor      bool
 	upgradePathSkipped bool
 	warnings           []string
-	// problems describes the operator catalogs that could not be resolved.
+	// problems describes the release channels, catalogs and packages that
+	// could not be resolved.
 	problems []string
 }
 
@@ -360,7 +364,7 @@ func (m *MirrorManager) resolveImageSetWithResult(ctx context.Context, is *mirro
 		hasCrossMajor:      relRes.hasCrossMajor,
 		upgradePathSkipped: relRes.upgradePathSkipped,
 		warnings:           relRes.warnings,
-		problems:           opRes.problems,
+		problems:           slices.Concat(relRes.problems, opRes.problems, opRes.notices),
 	}, nil
 }
 
@@ -649,6 +653,7 @@ func (m *MirrorManager) resolveReleaseSectionWithResult(
 		}
 		if probeErr != nil {
 			oclog.Printf("Warning: probe release channel %s: %v\n", ch.Name, probeErr)
+			res.problems = append(res.problems, resolveProblem("release channel "+ch.Name+": cannot be resolved: "+probeErr.Error()))
 			carryOverByOriginAndSigWithLimit(currentState, newState, imagestate.OriginRelease, sig, originRef, mt.Spec.MaxNestedPaths)
 			res.hadError = true
 			if isOCP {
@@ -657,7 +662,12 @@ func (m *MirrorManager) resolveReleaseSectionWithResult(
 			continue
 		}
 		if rejected || len(verifiedNodes) == 0 {
-			oclog.Printf("Warning: no release nodes for channel %s passed signature verification; skipping\n", ch.Name)
+			why := "no release matches the configured versions"
+			if rejected {
+				why = "no release passed signature verification"
+			}
+			oclog.Printf("Warning: release channel %s: %s; skipping\n", ch.Name, why)
+			res.problems = append(res.problems, resolveProblem("release channel "+ch.Name+": "+why))
 			carryOverByOriginAndSigWithLimit(currentState, newState, imagestate.OriginRelease, sig, originRef, mt.Spec.MaxNestedPaths)
 			// Only treat this as a transient failure worth retrying sooner
 			// than the next poll when nodes were actually found and rejected
@@ -691,6 +701,7 @@ func (m *MirrorManager) resolveReleaseSectionWithResult(
 				return res, collectErr
 			}
 			oclog.Printf("Warning: collect release channel %s: %v\n", ch.Name, collectErr)
+			res.problems = append(res.problems, resolveProblem("release channel "+ch.Name+": cannot be collected: "+collectErr.Error()))
 			carryOverByOriginAndSigWithLimit(currentState, newState, imagestate.OriginRelease, sig, originRef, mt.Spec.MaxNestedPaths)
 			res.hadError = true
 			continue
@@ -971,13 +982,21 @@ func extractDigest(imageRef string) string {
 type operatorResolveResult struct {
 	annoChanged bool
 	problems    []string
+	// notices belong into the status like problems, but resolving again would
+	// not help, so they are no reason to retry.
+	notices []string
 }
 
 // catalogProblem describes for the ImageSet status why a catalog could not be
 // used.
 func catalogProblem(catalogRef, what string, err error) string {
+	return resolveProblem(fmt.Sprintf("catalog %s: %s: %v", catalogRef, what, err))
+}
+
+// resolveProblem shortens msg to one line that fits a status message.
+func resolveProblem(msg string) string {
 	const maxLen = 500
-	msg := fmt.Sprintf("catalog %s: %s: %s", catalogRef, what, strings.Join(strings.Fields(err.Error()), " "))
+	msg = strings.Join(strings.Fields(msg), " ")
 	if r := []rune(msg); len(r) > maxLen {
 		msg = string(r[:maxLen]) + "…"
 	}
@@ -1063,6 +1082,7 @@ func (m *MirrorManager) resolveOperatorSection( //nolint:unparam
 			if err := m.ensureUpstreamCatalogPackages(ctx, resolver, catSlug, catInfo, pinnedCatalog); err != nil {
 				oclog.Printf("Warning: failed to ensure upstream catalog packages for %s: %v\n", catSlug, err)
 			}
+			res.notices = append(res.notices, m.missingPackageNotices(ctx, op, catSlug)...)
 			continue
 		}
 
@@ -1101,6 +1121,7 @@ func (m *MirrorManager) resolveOperatorSection( //nolint:unparam
 		if err := m.saveCatalogPackages(ctx, catSlug, catInfo, filtered, upstream); err != nil {
 			oclog.Printf("Warning: failed to save catalog packages for %s: %v\n", catSlug, err)
 		}
+		res.notices = append(res.notices, m.missingPackageNotices(ctx, op, catSlug)...)
 
 		if annotations[annoKey] != cacheToken {
 			annotations[annoKey] = cacheToken
@@ -1108,6 +1129,32 @@ func (m *MirrorManager) resolveOperatorSection( //nolint:unparam
 		}
 	}
 	return res, nil
+}
+
+// missingPackageNotices names the packages of op that its catalog does not
+// contain, going by the saved upstream package list. Without that list there
+// is nothing to say.
+func (m *MirrorManager) missingPackageNotices(ctx context.Context, op mirrorv1alpha1.Operator, slug string) []string {
+	cm := &corev1.ConfigMap{}
+	key := client.ObjectKey{Name: fmt.Sprintf("oc-mirror-%s-%s-upstream-packages", m.TargetName, slug), Namespace: m.Namespace}
+	var list resources.CatalogPackagesResponse
+	if err := m.Client.Get(ctx, key, cm); err != nil || json.Unmarshal([]byte(cm.Data["packages.json"]), &list) != nil {
+		return nil
+	}
+	known := make(map[string]bool, len(list.Packages))
+	for _, p := range list.Packages {
+		known[p.Name] = true
+	}
+	var missing []string
+	for _, p := range op.Packages {
+		if !known[p.Name] {
+			missing = append(missing, p.Name)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return []string{resolveProblem(fmt.Sprintf("catalog %s: no such package: %s", op.Catalog, strings.Join(missing, ", ")))}
 }
 
 // verifyOperatorCatalogSignature verifies op.Catalog's cosign/sigstore
