@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -40,6 +41,9 @@ func (r *MirrorTargetReconciler) reconcileScannerDB(ctx context.Context, mt *mir
 		// No --version selects the legacy bundle. The publisher handles one
 		// bundle at a time, so storage does not grow with the version count.
 		args := []string{"acs-scanner-db", "--registry", mt.Spec.Registry}
+		if mt.Spec.MaxNestedPaths > 0 {
+			args = append(args, "--max-nested-paths", strconv.Itoa(mt.Spec.MaxNestedPaths))
+		}
 		versions := db.BundleVersions()
 		for _, v := range versions {
 			args = append(args, "--version", v)

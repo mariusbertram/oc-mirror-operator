@@ -31,6 +31,7 @@ import (
 	"github.com/regclient/regclient/types/ref"
 
 	mirrorclient "github.com/mariusbertram/oc-mirror-operator/pkg/mirror/client"
+	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/destpath"
 )
 
 // graphDataURL is the upstream Cincinnati endpoint serving a gzip-tar archive
@@ -78,19 +79,45 @@ func New(client *mirrorclient.MirrorClient) *Builder {
 // "registry.example.com/mirror/openshift/graph-image:latest"). Returns "" when
 // registry is empty.
 func TargetImage(registry string) string {
-	reg := strings.TrimRight(strings.TrimSpace(registry), "/")
-	if reg == "" {
-		return ""
+	imgRef, _, _ := TargetImageWithPolicy(destpath.Policy{Registry: registry})
+	return imgRef
+}
+
+// TargetImageWithPolicy returns the destination reference for the graph image
+// under policy, applying MaxNestedPaths when > 0.
+func TargetImageWithPolicy(policy destpath.Policy) (destRef, unconstrainedRepo string, err error) {
+	if policy.MaxNestedPaths == 0 {
+		reg := strings.TrimRight(strings.TrimSpace(policy.Registry), "/")
+		if reg == "" {
+			return "", "", nil
+		}
+		repo := fmt.Sprintf("%s/%s", reg, graphImageRepo)
+		return repo + ":latest", repo, nil
 	}
-	return fmt.Sprintf("%s/%s:latest", reg, graphImageRepo)
+	destRepo, unconstrained, err := policy.MapRepo(graphImageRepo)
+	if err != nil {
+		return "", "", err
+	}
+	return destRepo + ":latest", unconstrained, nil
 }
 
 // BuildAndPush downloads the current Cincinnati graph-data archive, appends
 // it as a new layer on top of the UBI9 base image, and pushes the result to
 // TargetImage(registry). Returns the pushed manifest digest.
 func (b *Builder) BuildAndPush(ctx context.Context, registry string) (string, error) {
+	return b.BuildAndPushWithPolicy(ctx, destpath.Policy{Registry: registry})
+}
+
+// BuildAndPushWithPolicy builds and pushes the OSUS graph-data image to
+// TargetImageWithPolicy(policy). Returns the pushed manifest digest.
+func (b *Builder) BuildAndPushWithPolicy(ctx context.Context, policy destpath.Policy) (string, error) {
 	if b.client == nil {
 		return "", fmt.Errorf("registry client is required for BuildAndPush")
+	}
+
+	targetImage, _, err := TargetImageWithPolicy(policy)
+	if err != nil {
+		return "", fmt.Errorf("resolve graph target image: %w", err)
 	}
 
 	archive, err := b.downloadGraphData(ctx)
@@ -103,7 +130,7 @@ func (b *Builder) BuildAndPush(ctx context.Context, registry string) (string, er
 		return "", fmt.Errorf("build graph data layer: %w", err)
 	}
 
-	destRef, err := ref.New(TargetImage(registry))
+	destRef, err := ref.New(targetImage)
 	if err != nil {
 		return "", fmt.Errorf("parse target reference: %w", err)
 	}

@@ -100,7 +100,8 @@ spec:
 
 - **Bridge discovery per architecture**: For each architecture independently, the resolver
   searches the target channel's Cincinnati graph first, then the merged target and source
-  graphs (and any configured channels tied on the same start or target version). Any
+  graphs (and any configured channels tied on the same start or target version). With
+  three or more OCP channels, the graphs of all of them are merged as a last step. Any
   required intermediate patch releases missing from the individual channel selections (for
   example `4.22.7` on `amd64` or `4.22.8` on `arm64`) are added once along with their
   component images.
@@ -119,7 +120,8 @@ spec:
   mirror is upgrade-ready:
   - **Live mirroring (`ImageSet`)**: Sets `UpgradePathReady=False` (`reason: NoUpgradePath`)
     and `Ready` reason `CollectedWithWarnings` with the warning message (also logged by the
-    manager).
+    manager). `MirrorComplete` stays False until a path is found or the channel selection
+    changes. If a channel cannot be fetched, the previous result is kept.
   - **Offline export (`MirrorExport`)**: Records the warning in `manifest.json` under
     `warnings`, logs it in the export Job, and sets `UpgradePathReady=False`
     (`reason: NoUpgradePath`) and `Ready` reason `RenderedWithWarnings` on the
@@ -242,7 +244,11 @@ packages:
 ```
 
 `previousVersions` only applies in heads-only mode, i.e. when the package has no
-`channels`, `minVersion` or `maxVersion`.
+`channels`, `minVersion`, `maxVersion` or `bundles`.
+
+In the console plugin's catalog browser, expand a selected package to set
+**Default channel** (`defaultChannel`) and **Previous versions** (`previousVersions`,
+available in heads-only mode only), or clear either back to its default.
 
 ### Selecting individual bundles
 
@@ -328,6 +334,14 @@ operators:
     packages:
       - name: acme-operator
 ```
+
+In the console plugin's **Operators** tab, tick **Verify catalog signature** on a catalog
+entry to configure or clear `publicKeySecretRef` (`name` and `key`). Only the Secret
+reference is stored and displayed — Secret contents are never retrieved or exposed.
+Unlike ImageSet-wide `requireSignedImages` (which only checks that mirrored images carry
+a well-formed cosign signature without pinning a signer), `signatureVerification`
+cryptographically verifies the catalog index image against the referenced public key
+before resolution.
 
 ## Additional images
 
@@ -588,7 +602,10 @@ an operator catalog; cleanup is scoped per `ImageSet`. Images referenced by seve
 ## Editing from the console plugin
 
 On OpenShift the [console plugin](../consuming-results.md#openshift-console-plugin)
-edits most of this spec through the Resource API: catalogs, package filters and
-bundle pins (**Operators**, **Catalogs** tabs), release channels (**Releases**), Helm repositories and
-image paths, additional images, blocked images, architectures and `requireSignedImages`.
-`signatureVerification` and `catalogSource` remain YAML-only.
+edits most of this spec through the Resource API: catalogs and per-catalog
+`signatureVerification` public-key Secret references (**Operators**), package filters,
+`previousVersions`, `defaultChannel` and bundle pins (**Catalogs**), release channels
+(**Releases**), Helm repositories and image paths, additional images, blocked images,
+architectures and `requireSignedImages`. Generated `catalogSource` options remain YAML-only.
+
+A malformed exclusion sets the affected target’s ImageSet condition to `Ready=False` with reason `InvalidBlockedImages`. The last saved plan and counts remain available. Edit the expression to resume resolution.

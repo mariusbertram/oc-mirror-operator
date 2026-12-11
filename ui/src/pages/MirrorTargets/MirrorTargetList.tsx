@@ -5,6 +5,8 @@ import {
   EmptyState,
   EmptyStateBody,
   EmptyStateVariant,
+  Flex,
+  FlexItem,
   SearchInput,
   Spinner,
   Title,
@@ -15,9 +17,10 @@ import {
 import { Table, Thead, Tr, Th, Tbody, Td } from '@patternfly/react-table';
 import { Link } from '@router';
 import { listTargets } from '../../api/client';
-import type { TargetSummary } from '../../api/types';
+import type { CreateMirrorTargetResponse, TargetSummary } from '../../api/types';
 import { StatusPill, computeStatus } from '../../components/StatusPill';
 import { ProgressBar } from '../../components/ProgressBar';
+import { CreateMirrorTargetModal } from '../../components/CreateMirrorTargetModal';
 import '../../components/plugin-styles.css';
 import { PageSection } from '../../components/ThemePageSection';
 
@@ -26,6 +29,8 @@ export const MirrorTargetList: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createdBanner, setCreatedBanner] = useState<CreateMirrorTargetResponse | null>(null);
 
   const load = () => {
     setLoading(true);
@@ -70,14 +75,51 @@ export const MirrorTargetList: React.FC = () => {
     );
   }
 
+  const defaultNamespace = targets[0]?.namespace ?? '';
+
+  const handleCreated = (created: CreateMirrorTargetResponse) => {
+    setCreateOpen(false);
+    setCreatedBanner(created);
+    load();
+  };
+
   return (
     <PageSection>
-      <div style={{ marginBottom: 'var(--pf-v6-global--spacer--md)' }}>
-        <Title headingLevel="h1">Mirror Targets</Title>
-        <p>
-          Each Mirror Target defines a destination registry and the set of ImageSets to mirror into it.
-        </p>
-      </div>
+      <Flex alignItems={{ default: 'alignItemsFlexStart' }} gap={{ default: 'gapMd' }} style={{ marginBottom: 'var(--pf-v6-global--spacer--md)' }}>
+        <FlexItem grow={{ default: 'grow' }}>
+          <div>
+            <Title headingLevel="h1">Mirror Targets</Title>
+            <p>
+              Each Mirror Target defines a destination registry and the set of ImageSets to mirror into it.
+            </p>
+          </div>
+        </FlexItem>
+        <FlexItem>
+          <Flex gap={{ default: 'gapSm' }}>
+            <FlexItem>
+              <Button variant="primary" onClick={() => setCreateOpen(true)}>
+                Create Mirror Target
+              </Button>
+            </FlexItem>
+            <FlexItem>
+              <Button variant="secondary" onClick={load} isDisabled={loading}>
+                {loading ? <Spinner size="sm" /> : 'Refresh'}
+              </Button>
+            </FlexItem>
+          </Flex>
+        </FlexItem>
+      </Flex>
+
+      {createdBanner && (
+        <Alert
+          variant="success"
+          isInline
+          title={`Mirror Target "${createdBanner.name}" created in ${createdBanner.namespace}`}
+          style={{ marginBottom: 12 }}
+        >
+          <Link to={`/oc-mirror/targets/${createdBanner.name}`}>Open {createdBanner.name}</Link>
+        </Alert>
+      )}
 
       <Toolbar>
         <ToolbarContent className="mirror-filter-toolbar">
@@ -88,11 +130,6 @@ export const MirrorTargetList: React.FC = () => {
               onChange={(_e, v) => setSearch(v)}
               onClear={() => setSearch('')}
             />
-          </ToolbarItem>
-          <ToolbarItem>
-            <Button variant="secondary" onClick={load} isDisabled={loading}>
-              {loading ? <Spinner size="sm" /> : 'Refresh'}
-            </Button>
           </ToolbarItem>
           <ToolbarItem className="mirror-toolbar-pagination" variant="pagination">
             <span className="mirror-toolbar-count">
@@ -152,6 +189,12 @@ export const MirrorTargetList: React.FC = () => {
           </Tbody>
         </Table>
       )}
+      <CreateMirrorTargetModal
+        isOpen={createOpen}
+        defaultNamespace={defaultNamespace}
+        onClose={() => setCreateOpen(false)}
+        onCreated={handleCreated}
+      />
     </PageSection>
   );
 };

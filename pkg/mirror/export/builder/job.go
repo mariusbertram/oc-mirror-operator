@@ -28,6 +28,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -47,6 +48,9 @@ const (
 	// EnvDestRegistry is the env var consumed by export-builder: the
 	// destination registry destination refs are computed against.
 	EnvDestRegistry = "DEST_REGISTRY"
+	// EnvMaxNestedPaths is the optional env var consumed by export-builder:
+	// maximum repository path depth in the destination registry (0 = unlimited).
+	EnvMaxNestedPaths = "DEST_MAX_NESTED_PATHS"
 	// EnvExportName is the env var consumed by export-builder: the
 	// MirrorExport's name, used for IDMS/ITMS/CatalogSource object naming.
 	EnvExportName = "EXPORT_NAME"
@@ -221,6 +225,9 @@ func Signature(me *mirrorv1alpha1.MirrorExport, mirrorSpecJSON string) string {
 	_, _ = fmt.Fprintf(h, "mirror=%s\n", mirrorSpecJSON)
 	_, _ = fmt.Fprintf(h, "dest.registry=%s\n", me.Spec.Destination.Registry)
 	_, _ = fmt.Fprintf(h, "dest.insecure=%t\n", me.Spec.Destination.Insecure)
+	if me.Spec.Destination.MaxNestedPaths > 0 {
+		_, _ = fmt.Fprintf(h, "dest.maxNestedPaths=%d\n", me.Spec.Destination.MaxNestedPaths)
+	}
 	if src := me.Spec.Source; src != nil {
 		_, _ = fmt.Fprintf(h, "src.registry=%s\n", src.Registry)
 		_, _ = fmt.Fprintf(h, "src.insecure=%t\n", src.Insecure)
@@ -252,6 +259,12 @@ func (m *ExportBuildManager) buildJobSpec(
 		{Name: EnvPodNamespace, ValueFrom: &corev1.EnvVarSource{
 			FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.namespace"},
 		}},
+	}
+	if me.Spec.Destination.MaxNestedPaths > 0 {
+		env = append(env, corev1.EnvVar{
+			Name:  EnvMaxNestedPaths,
+			Value: strconv.Itoa(me.Spec.Destination.MaxNestedPaths),
+		})
 	}
 
 	var volumes []corev1.Volume
