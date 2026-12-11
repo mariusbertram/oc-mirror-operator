@@ -244,7 +244,11 @@ packages:
 ```
 
 `previousVersions` only applies in heads-only mode, i.e. when the package has no
-`channels`, `minVersion` or `maxVersion`.
+`channels`, `minVersion`, `maxVersion` or `bundles`.
+
+In the console plugin's catalog browser, expand a selected package to set
+**Default channel** (`defaultChannel`) and **Previous versions** (`previousVersions`,
+available in heads-only mode only), or clear either back to its default.
 
 ### Selecting individual bundles
 
@@ -330,6 +334,14 @@ operators:
     packages:
       - name: acme-operator
 ```
+
+In the console plugin's **Operators** tab, tick **Verify catalog signature** on a catalog
+entry to configure or clear `publicKeySecretRef` (`name` and `key`). Only the Secret
+reference is stored and displayed — Secret contents are never retrieved or exposed.
+Unlike ImageSet-wide `requireSignedImages` (which only checks that mirrored images carry
+a well-formed cosign signature without pinning a signer), `signatureVerification`
+cryptographically verifies the catalog index image against the referenced public key
+before resolution.
 
 ## Additional images
 
@@ -587,7 +599,10 @@ an operator catalog; cleanup is scoped per `ImageSet`. Images referenced by seve
 ## Editing from the console plugin
 
 On OpenShift the [console plugin](../consuming-results.md#openshift-console-plugin)
-edits most of this spec through the Resource API: catalogs, package filters and
-bundle pins (**Operators**, **Catalogs** tabs), release channels (**Releases**), Helm repositories and
-image paths, additional images, blocked images, architectures and `requireSignedImages`.
-`signatureVerification` and `catalogSource` remain YAML-only.
+edits most of this spec through the Resource API: catalogs and per-catalog
+`signatureVerification` public-key Secret references (**Operators**), package filters,
+`previousVersions`, `defaultChannel` and bundle pins (**Catalogs**), release channels
+(**Releases**), Helm repositories and image paths, additional images, blocked images,
+architectures and `requireSignedImages`. Generated `catalogSource` options remain YAML-only.
+
+A malformed exclusion sets the affected target’s ImageSet condition to `Ready=False` with reason `InvalidBlockedImages`. The last saved plan and counts remain available. Edit the expression to resume resolution.

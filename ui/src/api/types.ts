@@ -90,11 +90,13 @@ export interface ChannelConstraint {
 
 export interface PackageConstraint {
   name: string;
-  minVersion?: string;
-  maxVersion?: string;
-  channels?: ChannelConstraint[];
+  minVersion?: string | null;
+  maxVersion?: string | null;
+  channels?: ChannelConstraint[] | null;
+  defaultChannel?: string | null;
+  previousVersions?: number | null;
   /** Bundles selected by name; kept by the server when omitted from a PATCH. */
-  bundles?: string[];
+  bundles?: string[] | null;
 }
 
 export interface CatalogChannel {
@@ -171,6 +173,15 @@ export interface AdditionalImagesSpec {
   additionalImages: AdditionalImageEntry[];
 }
 
+export interface SecretKeyRef {
+  name: string;
+  key: string;
+}
+
+export interface CatalogSignatureVerification {
+  publicKeySecretRef: SecretKeyRef;
+}
+
 export interface OperatorEntry {
   catalog: string;
   targetCatalog?: string;
@@ -179,9 +190,12 @@ export interface OperatorEntry {
   skipDependencies?: boolean;
   /** Read-only hint: this catalog has package filters configured via the Catalogs tab. */
   packagesConfigured?: boolean;
-  /** Read-only hint: this catalog has cosign signature verification configured (kubectl-only). */
+  /** Read-only hint: this catalog has generated CatalogSource options configured (#330). */
   catalogSourceConfigured?: boolean;
+  /** Compatibility hint mirroring whether signatureVerification is set. */
   signatureVerificationConfigured?: boolean;
+  /** Per-catalog cosign public-key Secret reference (name/key only). Send null to clear. */
+  signatureVerification?: CatalogSignatureVerification | null;
 }
 
 export interface OperatorsSpec {

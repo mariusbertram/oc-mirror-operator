@@ -21,7 +21,10 @@ const packages = {
   catalog, targetImage: 'registry.example.com/mirror/index:v1',
   packages: [{
     name: 'demo-operator', defaultChannel: 'stable',
-    channels: [{ name: 'stable', versions: ['1.0.0', '1.1.0'] }],
+    channels: [
+      { name: 'stable', versions: ['1.0.0', '1.1.0'] },
+      { name: 'fast', versions: ['1.1.0', '1.2.0'] },
+    ],
   }],
 };
 const resources = [

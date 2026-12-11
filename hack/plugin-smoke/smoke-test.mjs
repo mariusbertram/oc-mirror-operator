@@ -353,8 +353,33 @@ const PAGES = [
       await tabs(page, [
         [/^Catalogs$/, 'Operator catalogs'], [/^Operators/, 'Operator catalogs (spec)'],
         [/^Helm/, 'Helm chart repositories'], [/^Additional Images/, 'Individual images mirrored as-is'],
-        [/^Blocked Images/, 'No blocked images configured.'], [/^Overview$/, 'Mirroring progress'],
+        [/^Blocked Images/, 'No blocked images configured.'],
       ]);
+      // Set catalog signature verification, save, reload, and verify it persists.
+      await page.getByRole('tab', { name: /^Operators/ }).click();
+      await text(page, 'Operator catalogs (spec)');
+      const sigCheckbox = page.getByLabel('Verify catalog signature (cosign public key Secret)');
+      await visible(sigCheckbox);
+      await sigCheckbox.check();
+      const sigSecret = page.getByLabel('Public key Secret name for registry.example.com/demo/index:v1');
+      const sigKey = page.getByLabel('Secret key for registry.example.com/demo/index:v1');
+      await visible(sigSecret);
+      await sigSecret.fill('demo-catalog-key');
+      await sigKey.fill('cosign.pub');
+      await contrastEvidence(page, page.locator('.mirror-ui'), 'operators signature verification');
+      const opSaveResp = page.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().endsWith('/operators'));
+      const opReloadResp = page.waitForResponse((r) => r.request().method() === 'GET' && r.url().endsWith('/operators'));
+      await button(page, 'Save').click();
+      assert.equal((await opSaveResp).status(), 204, 'Operators signature verification save failed');
+      assert.equal((await opReloadResp).status(), 200, 'Operators reload after save failed');
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await visible(page.getByRole('heading', { name: 'demo-imageset', exact: true }));
+      await page.getByRole('tab', { name: /^Operators/ }).click();
+      await visible(sigSecret);
+      assert.equal(await sigCheckbox.isChecked(), true, 'Signature verification checkbox did not persist after reload');
+      assert.equal(await sigSecret.inputValue(), 'demo-catalog-key', 'Signature verification Secret name did not persist after reload');
+      assert.equal(await sigKey.inputValue(), 'cosign.pub', 'Signature verification Secret key did not persist after reload');
+      await tabs(page, [[/^Overview$/, 'Mirroring progress']]);
       await dialog(page, {
         opener: 'Force Resync', title: 'Force resync this ImageSet?',
         body: 'Unlike Recollect, this also transfers images already marked as mirrored.',
@@ -387,6 +412,26 @@ const PAGES = [
       await visible(button(page, 'Save changes').first());
       await button(page, 'Cancel').last().click();
       await button(page, 'Save changes').first().waitFor({ state: 'hidden' });
+      // Set defaultChannel and previousVersions, save, reload, and verify both persist.
+      const defaultChannel = page.getByLabel('Default channel for demo-operator');
+      if (!(await defaultChannel.isVisible())) await button(page, 'Expand').last().click();
+      await visible(defaultChannel);
+      await defaultChannel.selectOption('fast');
+      const prevVersions = page.getByLabel('Previous versions for demo-operator');
+      await visible(prevVersions);
+      await prevVersions.fill('2');
+      await contrastEvidence(page, page.locator('.mirror-ui'), 'catalog defaultChannel and previousVersions');
+      const pkgSaveResp = page.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().endsWith('/packages'));
+      await button(page, 'Save changes').first().click();
+      assert.equal((await pkgSaveResp).status(), 204, 'Catalog package options save failed');
+      await text(page, 'Saved —');
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await visible(page.getByRole('heading', { name: 'index-v1', exact: true }));
+      await text(page, 'demo-operator');
+      await button(page, 'Expand').last().click();
+      await visible(defaultChannel);
+      assert.equal(await defaultChannel.inputValue(), 'fast', 'Default channel override did not persist after reload');
+      assert.equal(await prevVersions.inputValue(), '2', 'Previous versions did not persist after reload');
     },
   },
   { path: `${CONTENT}/releases`, title: 'Release Browser — demo-imageset', body: 'Available OCP Channels' },
