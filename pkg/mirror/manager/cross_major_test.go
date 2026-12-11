@@ -346,7 +346,7 @@ func TestCrossMajorBridge_HonorsSignatureVerification(t *testing.T) {
 	newState := imagestate.ImageState{}
 	annotations := map[string]string{}
 	var res releaseResolveResult
-	m.resolveCrossMajorBridge(
+	if err := m.resolveCrossMajorBridge(
 		context.Background(),
 		col,
 		is,
@@ -367,8 +367,11 @@ func TestCrossMajorBridge_HonorsSignatureVerification(t *testing.T) {
 		newState,
 		annotations,
 		false,
+		nil,
 		&res,
-	)
+	); err != nil {
+		t.Fatalf("resolveCrossMajorBridge unexpected error: %v", err)
+	}
 
 	if !res.hadError {
 		t.Fatal("expected hadError=true when required bridge release fails signature verification")

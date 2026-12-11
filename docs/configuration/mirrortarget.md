@@ -31,6 +31,7 @@ metadata:
   namespace: oc-mirror-operator
 spec:
   registry: registry.example.com/mirror   # host[:port][/path], no scheme
+  maxNestedPaths: 2                       # optional: limit repository path depth (0 = unlimited)
   authSecret: registry-creds              # see credentials.md
   insecure: false
 ```
@@ -51,6 +52,30 @@ spec:
   Use it for in-cluster `registry:5000`-style registries.
   For registries with a private CA prefer [`caBundle`](#custom-ca-bundle) and keep
   `insecure: false`.
+- `maxNestedPaths` (optional, default `0` / unlimited) constrains the maximum number
+  of repository path segments in the target registry — including any path prefix in
+  `registry` — for registries with a shallow hierarchy (for example `2` for
+  `<org>/<repo>`). When unset or `0`, all existing paths are kept as-is.
+  - Automatically resolved repositories that exceed `maxNestedPaths` have their excess
+    trailing segments joined with `-` consistently across copy destinations (releases,
+    release components, operator bundles and dependencies, additional images, Helm
+    images/charts, graph-data image, and RHACS Scanner DB), filtered catalog target
+    references, `CatalogSource` / `ClusterCatalog` / `UpdateService` manifests, and
+    `IDMS` / `ITMS` rules (e.g. `registry.example.com/mirror/openshift/release-images`
+    becomes `registry.example.com/mirror/openshift-release-images` under
+    `maxNestedPaths: 2`).
+  - If `registry` itself has as many or more path segments than `maxNestedPaths`
+    (leaving no segment for repositories), the target reports `Ready=False`
+    (`InvalidMaxNestedPaths`).
+  - Explicit overrides (`additionalImages[].targetRepo`, `operators[].targetCatalog`)
+    whose combined depth exceeds `maxNestedPaths` are rejected before copying
+    (`IncompatiblePathOverride`) rather than silently rewritten.
+  - Collisions where two distinct repositories collapse to the same destination
+    repository (for example `a/b/c` and `a/b-c`) or two distinct sources map to the
+    same destination reference are detected before copying (`PathCollision`) rather
+    than silently aliasing images.
+  - Changing `maxNestedPaths` later automatically re-resolves every ImageSet on the
+    target and rebuilds operator catalogs once the new destinations are mirrored.
 
 ## RHACS Scanner database
 
@@ -409,8 +434,14 @@ metadata:
 Opt-in. With the annotation, images that are no longer referenced by any `ImageSet` of
 this target — because an `ImageSet` was removed from `spec.imageSets`, a package or
 version range was narrowed, or an image was blocked — are deleted from the target
-registry by a cleanup Job. Without it nothing is ever deleted. Details and caveats in
-[Operations → Cleanup](../operations.md#cleanup).
+registry by a cleanup Job. Without it nothing is ever deleted. In the OpenShift Console
+plugin, this policy can be switched between **Retain** and **Delete** under **Settings →
+Cleanup Policy & Ongoing Cleanup** (enabling **Delete** requires confirmation; while it
+does not immediately launch a cleanup Job for detached ImageSets, it enables architecture
+pruning on the next reconcile so surplus architectures of already-mirrored images from
+previously narrowed architecture selections will be deleted), alongside read-only status for
+`status.pendingCleanup`, the `Cleanup` condition, and links to cleanup Jobs when
+authorized. Details and caveats in [Operations → Cleanup](../operations.md#cleanup).
 
 ## Pod resources and placement
 
@@ -502,7 +533,9 @@ spec:
 
 The PVC is created and deleted with each worker pod. It only needs to hold the
 **largest single layer**, not a whole batch — buffered layers are removed right after
-their upload.
+their upload. Omitting `storageClassName` keeps a node-local `emptyDir` of `size`
+(default `10Gi`); setting `storageClassName: ""` creates an ephemeral PVC using the
+cluster's default `StorageClass`.
 
 ## Exposing the Resource API
 
@@ -521,7 +554,7 @@ spec:
 |---|---|---|
 | `Route` | OpenShift Route `<name>-resources` with edge TLS | **Default on OpenShift** (auto-detected). `host` optional. |
 | `Ingress` | `networking.k8s.io/v1` Ingress | Set `host`; `ingressClassName` optional. |
-| `GatewayAPI` | `HTTPRoute` attached to `gatewayRef` | Requires the Gateway API CRDs and `gatewayRef.name`; `gatewayRef.namespace` defaults to the MirrorTarget's. `host` becomes the route's hostname. |
+| `GatewayAPI` | *(not implemented)* | Reserved API value; `HTTPRoute` creation is not yet implemented and cannot be selected in the Console plugin. |
 | `Service` | nothing beyond the Service | **Default on plain Kubernetes.** Reach it via port-forward or in-cluster at `http://oc-mirror-resource-api.<ns>.svc:8081`. |
 
 Switching the type removes the objects of the previous type.

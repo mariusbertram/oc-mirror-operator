@@ -18,6 +18,7 @@ package export
 
 import (
 	mirrorv1alpha1 "github.com/mariusbertram/oc-mirror-operator/api/v1alpha1"
+	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/destpath"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/graph"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/resources"
 )
@@ -67,11 +68,36 @@ type BuildSpec struct {
 // registry access, mirroring resources.CatalogTargetImage and
 // graph.TargetImage.
 func BuildSpecFor(spec *mirrorv1alpha1.ImageSetSpec, destRegistry string) BuildSpec {
+	bs, _ := BuildSpecForPolicy(spec, destpath.Policy{Registry: destRegistry})
+	return bs
+}
+
+// BuildSpecForPolicy derives a BuildSpec from spec under policy, applying
+// MaxNestedPaths when > 0 and rejecting incompatible overrides or collisions.
+func BuildSpecForPolicy(spec *mirrorv1alpha1.ImageSetSpec, policy destpath.Policy) (BuildSpec, error) {
+	if err := policy.Validate(); err != nil {
+		return BuildSpec{}, err
+	}
 	var bs BuildSpec
+	v := destpath.NewValidator(policy)
 
 	for _, op := range spec.Mirror.Operators {
 		if op.Catalog == "" {
 			continue
+		}
+		targetRef, unconstrained, err := resources.CatalogTargetImageWithPolicy(policy, op)
+		if err != nil {
+			return BuildSpec{}, err
+		}
+		destRepo, _ := destpath.SplitRepoAndSuffix(targetRef)
+		if err := v.Add(destpath.Entry{
+			Kind:              "catalog",
+			Source:            op.Catalog,
+			UnconstrainedRepo: unconstrained,
+			DestRepo:          destRepo,
+			DestRef:           targetRef,
+		}); err != nil {
+			return BuildSpec{}, err
 		}
 		var packages []mirrorv1alpha1.IncludePackage
 		if !op.Full {
@@ -79,18 +105,32 @@ func BuildSpecFor(spec *mirrorv1alpha1.ImageSetSpec, destRegistry string) BuildS
 		}
 		bs.Catalogs = append(bs.Catalogs, CatalogBuildEntry{
 			SourceCatalog: op.Catalog,
-			TargetRef:     resources.CatalogTargetImage(destRegistry, op),
+			TargetRef:     targetRef,
 			Full:          op.Full,
 			Packages:      packages,
 		})
 	}
 
 	if spec.Mirror.Platform.Graph {
+		targetRef, unconstrained, err := graph.TargetImageWithPolicy(policy)
+		if err != nil {
+			return BuildSpec{}, err
+		}
+		destRepo, _ := destpath.SplitRepoAndSuffix(targetRef)
+		if err := v.Add(destpath.Entry{
+			Kind:              "graph",
+			Source:            "openshift/graph-image",
+			UnconstrainedRepo: unconstrained,
+			DestRepo:          destRepo,
+			DestRef:           targetRef,
+		}); err != nil {
+			return BuildSpec{}, err
+		}
 		bs.Graph = &GraphBuildSpec{
 			Enabled:   true,
-			TargetRef: graph.TargetImage(destRegistry),
+			TargetRef: targetRef,
 		}
 	}
 
-	return bs
+	return bs, nil
 }

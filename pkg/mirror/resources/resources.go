@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	mirrorv1alpha1 "github.com/mariusbertram/oc-mirror-operator/api/v1alpha1"
+	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/destpath"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/imagestate"
 )
 
@@ -301,6 +302,16 @@ func GenerateClusterCatalog(name string, catalog CatalogInfo) ([]byte, error) {
 // repository path is kept) and appends op.TargetTag, defaulting to the
 // source's own tag, or "latest" when the source is digest-only.
 func CatalogTargetImage(registry string, op mirrorv1alpha1.Operator) string {
+	ref, _, _ := CatalogTargetImageWithPolicy(destpath.Policy{Registry: registry}, op)
+	return ref
+}
+
+// CatalogTargetImageWithPolicy builds the target image reference for a
+// filtered catalog image under policy. When policy.MaxNestedPaths > 0,
+// automatically derived catalog paths are collapsed deterministically to stay
+// within the depth limit, while an explicit op.TargetCatalog override that
+// exceeds the limit is rejected with destpath.ErrIncompatibleOverride.
+func CatalogTargetImageWithPolicy(policy destpath.Policy, op mirrorv1alpha1.Operator) (destRef, unconstrainedRepo string, err error) {
 	tag := op.TargetTag
 	if tag == "" {
 		// Extract tag from the source catalog, handling "image:tag",
@@ -317,7 +328,14 @@ func CatalogTargetImage(registry string, op mirrorv1alpha1.Operator) string {
 		tag = "latest"
 	}
 	if op.TargetCatalog != "" {
-		return fmt.Sprintf("%s/%s:%s", registry, op.TargetCatalog, tag)
+		destRepo, unconstrained, err := policy.MapOverrideRepo(
+			fmt.Sprintf("operators[%q].targetCatalog", op.Catalog),
+			op.TargetCatalog,
+		)
+		if err != nil {
+			return "", "", err
+		}
+		return fmt.Sprintf("%s:%s", destRepo, tag), unconstrained, nil
 	}
 	// Derive a safe path from the source catalog: strip registry prefix, keep image name.
 	parts := strings.SplitN(op.Catalog, "/", 2)
@@ -329,7 +347,11 @@ func CatalogTargetImage(registry string, op mirrorv1alpha1.Operator) string {
 	if i := strings.IndexAny(path, ":@"); i >= 0 {
 		path = path[:i]
 	}
-	return fmt.Sprintf("%s/%s:%s", registry, path, tag)
+	destRepo, unconstrained, err := policy.MapRepo(path)
+	if err != nil {
+		return "", "", err
+	}
+	return fmt.Sprintf("%s:%s", destRepo, tag), unconstrained, nil
 }
 
 // --- Signature data type ---

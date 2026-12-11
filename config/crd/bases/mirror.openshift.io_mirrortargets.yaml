@@ -296,6 +296,18 @@ spec:
                       type: object
                     type: array
                 type: object
+              maxNestedPaths:
+                description: |-
+                  MaxNestedPaths limits the maximum number of repository path segments in
+                  the target registry (including any path prefix in spec.registry) to
+                  support registries with repository path-depth limits (e.g. 2 for
+                  "<org>/<repo>"). When set (> 0), excess trailing path segments of
+                  automatically resolved repositories are joined with "-". Explicit
+                  overrides (additionalImages[].targetRepo, operators[].targetCatalog) that
+                  exceed this depth and any resulting path collisions are rejected before
+                  copying. Unset or 0 disables depth limiting and retains existing paths.
+                minimum: 0
+                type: integer
               maxRetries:
                 description: |-
                   MaxRetries is how many failed mirror attempts an image gets before it

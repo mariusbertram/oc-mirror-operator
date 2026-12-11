@@ -37,6 +37,8 @@ import (
 
 	mirrorv1alpha1 "github.com/mariusbertram/oc-mirror-operator/api/v1alpha1"
 	ocmetrics "github.com/mariusbertram/oc-mirror-operator/pkg/metrics"
+	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror"
+	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/destpath"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/export"
 	exportbuilder "github.com/mariusbertram/oc-mirror-operator/pkg/mirror/export/builder"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/resources"
@@ -94,6 +96,16 @@ func (r *MirrorExportReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{}, err
 	}
 
+	destPolicy := destpath.Policy{
+		Registry:       me.Spec.Destination.Registry,
+		MaxNestedPaths: me.Spec.Destination.MaxNestedPaths,
+	}
+	if err := mirror.ValidateStaticSpec(destPolicy, &mirrorv1alpha1.ImageSetSpec{Mirror: me.Spec.Mirror}); err != nil {
+		l.Error(err, "Invalid MirrorExport path-depth policy or override")
+		setCondition(&me.Status.Conditions, conditionTypeReady, metav1.ConditionFalse, "InvalidPathPolicy", err.Error(), me.Generation)
+		return ctrl.Result{}, r.Status().Update(ctx, me)
+	}
+
 	mirrorSpecJSON, err := json.Marshal(me.Spec.Mirror)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("marshal Mirror spec: %w", err)
@@ -139,8 +151,22 @@ func (r *MirrorExportReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		}
 	}
 
-	// Job was TTL-cleaned but this exact spec was already rendered successfully: nothing to do.
+	// Job was TTL-cleaned but this exact spec was already rendered successfully:
+	// no re-render is needed, but advance ObservedGeneration if a non-signature
+	// spec change (such as source.caBundle) bumped metadata.generation so the
+	// export does not remain permanently stale.
 	if phase == exportbuilder.JobPhaseNotFound && me.Status.LastRenderedSignature == sig && me.Status.ArtifactsConfigMap != "" {
+		if me.Status.ObservedGeneration != me.Generation {
+			me.Status.ObservedGeneration = me.Generation
+			for i := range me.Status.Conditions {
+				if me.Status.Conditions[i].Type == conditionTypeReady {
+					me.Status.Conditions[i].ObservedGeneration = me.Generation
+				}
+			}
+			if err := r.Status().Update(ctx, me); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
 		return ctrl.Result{}, nil
 	}
 
@@ -193,6 +219,7 @@ func (r *MirrorExportReconciler) recordSuccess(ctx context.Context, me *mirrorv1
 
 	diag := cm.Annotations[resources.UpdateServiceDiagnosticAnnotation]
 
+	me.Status.ObservedGeneration = me.Generation
 	me.Status.ArtifactsConfigMap = cmName
 	me.Status.LastRenderedSignature = sig
 	me.Status.TotalImages = total
