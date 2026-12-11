@@ -2,7 +2,9 @@ package imagestate
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -96,5 +98,24 @@ func TestSummary_GetErrors(t *testing.T) {
 	}
 	if err := SaveSummary(ctx, c, "ns", "mt", Summary{}, nil, nil); err == nil {
 		t.Fatal("SaveSummary: expected error")
+	}
+}
+
+func TestTruncateError(t *testing.T) {
+	if got := TruncateError("short"); got != "short" {
+		t.Errorf("got %q", got)
+	}
+	if got := TruncateError("bad \xff byte"); got != "bad ? byte" {
+		t.Errorf("got %q", got)
+	}
+	for pad := range 4 { // put the cut at every offset within a rune
+		msg := strings.Repeat("x", pad) + strings.Repeat("€", MaxErrorLength)
+		got := TruncateError(msg)
+		if len(got) > MaxErrorLength || !utf8.ValidString(got) || !strings.HasSuffix(got, "…") {
+			t.Errorf("pad %d: got %d bytes, valid=%v", pad, len(got), utf8.ValidString(got))
+		}
+		if again := TruncateError(got); again != got {
+			t.Errorf("pad %d: not idempotent", pad)
+		}
 	}
 }

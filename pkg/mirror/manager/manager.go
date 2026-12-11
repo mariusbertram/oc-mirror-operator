@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -132,6 +133,10 @@ type WorkerStatusRequest = worker.StatusRequest
 // BatchItem describes a single image to be mirrored within a worker batch.
 type BatchItem = worker.BatchItem
 
+// shutdownFlushTimeout bounds the final state flush. Together with the status
+// API's 5 s drain it stays below the pod's 30 s termination grace period.
+const shutdownFlushTimeout = 15 * time.Second
+
 type MirrorManager struct {
 	Client         client.Client
 	Clientset      kubernetes.Interface
@@ -244,8 +249,13 @@ type MirrorManager struct {
 	pendingOrphans imagestate.ImageState
 	lastDriftCheck time.Time // last time a drift-check sweep was started
 	stateDirty     bool      // true when imageState/owners has unsaved changes
-	summaryWritten bool      // true once the MirrorTarget summary ConfigMap was written
-	statusDirty    bool      // true when ImageSet.status needs a Kubernetes write
+	// stateLoaded is true once every state ConfigMap was read successfully, so
+	// imageState may be written back on shutdown (see flushOnShutdown).
+	stateLoaded bool
+	// reconciledImageSets is spec.imageSets as of the latest reconcile.
+	reconciledImageSets []string
+	summaryWritten      bool // true once the MirrorTarget summary ConfigMap was written
+	statusDirty         bool // true when ImageSet.status needs a Kubernetes write
 
 	// driftSweepRunning is true while a background drift-check sweep (see
 	// startDriftSweepLocked) is in flight, so reconcile() doesn't launch a
@@ -409,7 +419,11 @@ func (m *MirrorManager) Run(ctx context.Context) error {
 
 	// Start Status API Server (internal, port 8080)
 	// Workers POST status updates here and query should-mirror decisions
-	go m.runStatusAPI(ctx)
+	statusAPIDone := make(chan struct{})
+	go func() {
+		defer close(statusAPIDone)
+		m.runStatusAPI(ctx)
+	}()
 
 	// Start Prometheus metrics endpoint (port 9090)
 	go m.runMetricsServer(ctx)
@@ -425,6 +439,10 @@ func (m *MirrorManager) Run(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
+			// Worker reports acknowledged while the API drains must be part
+			// of the final flush.
+			<-statusAPIDone
+			m.flushOnShutdown(ctx)
 			return nil
 		case <-m.urgentFlush:
 			// A worker completion arrived — flush state immediately without
@@ -1442,7 +1460,7 @@ func (m *MirrorManager) applySignatureResultLocked(dest string, entry *imagestat
 
 	oclog.Printf("Signature check failed for %s: %v\n", dest, sigErr)
 	entry.State = stateFailed
-	entry.LastError = fmt.Sprintf("signature check failed: %v", sigErr)
+	entry.LastError = imagestate.TruncateError(fmt.Sprintf("signature check failed: %v", sigErr))
 	entry.SignatureVerified = false
 	m.recordFailureLocked(entry)
 	m.mirrored[dest] = false
@@ -1495,6 +1513,7 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 	if len(m.imageState) == 0 {
 		m.loadPartitionedState(ctx, mt, imageSets)
 	}
+	m.reconciledImageSets = slices.Clone(mt.Spec.ImageSets)
 
 	// From here on every listed ImageSet is seen as this MirrorTarget sees
 	// it: status, cache annotations and pending triggers are its own (see
@@ -1597,6 +1616,11 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 			cancelResolve()
 			m.touchHeartbeat()
 			m.mu.Lock()
+			if ctx.Err() != nil {
+				// Shutting down: the resolve was cut short, don't let its
+				// result into the state flushOnShutdown saves.
+				return ctx.Err()
+			}
 			if resolveErr != nil {
 				oclog.Printf("Warning: failed to resolve ImageSet %s: %v\n", is.Name, resolveErr)
 				if destpath.IsPolicyError(resolveErr) {
@@ -1897,17 +1921,7 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 	// first so they are part of this flush.
 	m.drainStatusQueueLocked()
 	if m.stateDirty {
-		// Orphans first: once the state is saved without them, the pending
-		// orphans ConfigMap is the only place they are recorded.
-		if err := m.savePendingOrphansLocked(ctx, mt); err != nil {
-			oclog.Printf("Warning: failed to persist orphaned images, not saving the image state either: %v\n", err)
-			m.failAllSavesLocked(mt, fmt.Errorf("save pending orphans: %w", err))
-		} else if err := m.flushPartitionedState(ctx, mt); err != nil {
-			oclog.Printf("Warning: failed to save partitioned state: %v\n", err)
-			// stateDirty remains true; save will be retried on next tick.
-		} else {
-			m.stateDirty = false
-		}
+		m.saveStateLocked(ctx, mt)
 	} else if !m.summaryWritten {
 		// Nothing to flush, but no summary has been written since this
 		// manager started (e.g. first run after an upgrade on a target
@@ -1945,6 +1959,62 @@ func (m *MirrorManager) reconcile(ctx context.Context) error { //nolint:gocyclo
 	}
 
 	return nil
+}
+
+// saveStateLocked saves the pending orphans and the image state; on failure
+// the state stays dirty and the next tick retries. Caller must hold m.mu.
+func (m *MirrorManager) saveStateLocked(ctx context.Context, mt *mirrorv1alpha1.MirrorTarget) {
+	// Orphans first: once the state is saved without them, the pending
+	// orphans ConfigMap is the only place they are recorded.
+	if err := m.savePendingOrphansLocked(ctx, mt); err != nil {
+		oclog.Printf("Warning: failed to persist orphaned images, not saving the image state either: %v\n", err)
+		m.failAllSavesLocked(mt, fmt.Errorf("save pending orphans: %w", err))
+		return
+	}
+	if err := m.flushPartitionedState(ctx, mt); err != nil {
+		oclog.Printf("Warning: failed to save partitioned state: %v\n", err)
+		return
+	}
+	m.stateDirty = false
+}
+
+// flushOnShutdown saves changes made since the last flush before the manager
+// exits. ctx is already cancelled. It writes nothing unless the in-memory
+// state is known to be complete: not before every state ConfigMap was loaded,
+// and not while a destination that lost its last owner has not been staged
+// for cleanup (a reconcile interrupted before Phase D). Skipping loses no
+// more than exiting without a flush: the next manager re-derives it.
+func (m *MirrorManager) flushOnShutdown(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownFlushTimeout)
+	defer cancel()
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.drainStatusQueueLocked()
+	if !m.stateDirty || !m.stateLoaded {
+		return
+	}
+	for dest := range m.imageState {
+		if len(m.owners[dest]) == 0 {
+			oclog.Println("Skipping the final state flush: the last reconcile was interrupted")
+			return
+		}
+	}
+
+	mt := &mirrorv1alpha1.MirrorTarget{}
+	if err := m.Client.Get(ctx, client.ObjectKey{Name: m.TargetName, Namespace: m.Namespace}, mt); err != nil {
+		oclog.Printf("Warning: skipping the final state flush: %v\n", err)
+		return
+	}
+	if !mt.DeletionTimestamp.IsZero() {
+		return
+	}
+	// An ImageSet this manager has not reconciled yet must not get an empty
+	// state ConfigMap: that would e.g. block the adoption of legacy state.
+	mt.Spec.ImageSets = slices.DeleteFunc(slices.Clone(mt.Spec.ImageSets), func(name string) bool {
+		return !slices.Contains(m.reconciledImageSets, name)
+	})
+	m.saveStateLocked(ctx, mt)
 }
 
 // awaitsSaveLocked reports whether is was cleanly resolved at its current
@@ -2175,6 +2245,7 @@ func (m *MirrorManager) setImageStateLocked(dest, st, lastError string) {
 	if !ok {
 		return
 	}
+	lastError = imagestate.TruncateError(lastError)
 	// Idempotency: skip if already in the desired state with the same
 	// error. Prevents duplicate HTTP retries from inflating RetryCount.
 	if entry.State == st && entry.LastError == lastError {
