@@ -8,6 +8,7 @@ import type {
   CreateImageSetResponse,
   CreateMirrorTargetPayload,
   CreateMirrorTargetResponse,
+  CleanupPolicy,
   HelmRepository,
   ImageFailuresResponse,
   ImageSetHealth,
@@ -16,12 +17,14 @@ import type {
   ImageSetInventoryRow,
   MirrorExportDetail,
   MirrorExportSummary,
+  MirrorTargetSpecPatch,
   MirrorTargetSpecWire,
   OcpChannelEntry,
   OperatorEntry,
   OperatorsSpec,
   PackageConstraint,
   ReleaseSpec,
+  TargetCleanupResponse,
   TargetDetail,
   TargetSummary,
   UpdateMirrorExportRequest,
@@ -162,15 +165,14 @@ export const getMirrorTargetSpec = (namespace: string, targetName: string) =>
 // unchanged, null resets a field to its default. Send cleared optional fields
 // as null so clearing a field in the form resets it instead of keeping the
 // old value.
-export const patchMirrorTargetSpec = (namespace: string, targetName: string, spec: MirrorTargetSpecWire) =>
-  patch<void>(`/api/v1/targets/${namespace}/${targetName}/spec`, {
-    ...spec,
-    authSecret: spec.authSecret ?? null,
-    concurrency: spec.concurrency ?? null,
-    batchSize: spec.batchSize ?? null,
-    pollInterval: spec.pollInterval ?? null,
-    checkExistInterval: spec.checkExistInterval ?? null,
-  });
+export const patchMirrorTargetSpec = (namespace: string, targetName: string, spec: MirrorTargetSpecPatch) =>
+  patch<void>(`/api/v1/targets/${encodeURIComponent(namespace)}/${encodeURIComponent(targetName)}/spec`, spec);
+
+export const getMirrorTargetCleanup = (namespace: string, targetName: string) =>
+  get<TargetCleanupResponse>(`/api/v1/targets/${encodeURIComponent(namespace)}/${encodeURIComponent(targetName)}/cleanup`);
+
+export const patchMirrorTargetCleanup = (namespace: string, targetName: string, policy: CleanupPolicy) =>
+  patch<void>(`/api/v1/targets/${encodeURIComponent(namespace)}/${encodeURIComponent(targetName)}/cleanup`, { policy });
 
 export const getUpstreamPackages = (targetName: string, slug: string) =>
   get<CatalogPackagesResponse>(`/api/v1/targets/${targetName}/catalogs/${slug}/upstream-packages.json`);

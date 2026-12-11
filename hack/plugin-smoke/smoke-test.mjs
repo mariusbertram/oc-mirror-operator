@@ -470,7 +470,33 @@ const PAGES = [
     interact: async (page) => {
       await tabs(page, [
         [/^Resources$/, 'IDMS'], [/^Catalogs$/, 'index-v1'],
-        [/^Settings$/, 'Registry'], [/^Conditions$/, 'Smoke fixture is mirroring'],
+        [/^Settings$/, 'Registry'],
+      ]);
+      // Saving one settings card must preserve unsaved input in sibling cards and keep its own success alert.
+      const caInput = page.getByLabel('CA bundle ConfigMap name', { exact: true });
+      await visible(caInput);
+      await caInput.fill('unsaved-ca-draft');
+      const retriesInput = page.getByLabel('Max retries', { exact: true });
+      await retriesInput.fill('7');
+      const patchSpec = page.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().endsWith('/spec'));
+      const refreshSpec = page.waitForResponse((r) => r.request().method() === 'GET' && r.url().endsWith('/spec'));
+      await button(page, 'Save storage & retries').click();
+      assert.equal((await patchSpec).status(), 204, 'Save storage & retries API action failed');
+      assert.equal((await refreshSpec).status(), 200, 'Refresh target spec after save failed');
+      await text(page, 'Worker storage and retry settings saved.');
+      assert.equal(await caInput.inputValue(), 'unsaved-ca-draft', 'Unsaved input in another settings card was discarded');
+      // Switching cleanup policy to Delete must warn about architecture pruning on the next reconcile.
+      const cleanupSelect = page.getByLabel('Registry cleanup policy', { exact: true });
+      await visible(cleanupSelect);
+      await cleanupSelect.selectOption('Delete');
+      await dialog(page, {
+        opener: 'Save cleanup policy',
+        title: 'Enable registry deletion on cleanup?',
+        body: 'architecture pruning on the next reconcile',
+        action: 'Enable Delete policy',
+      });
+      await tabs(page, [
+        [/^Conditions$/, 'Smoke fixture is mirroring'],
         [/^ImageSets/, 'demo-imageset'],
       ]);
       await dialog(page, {

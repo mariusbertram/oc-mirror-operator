@@ -409,8 +409,14 @@ metadata:
 Opt-in. With the annotation, images that are no longer referenced by any `ImageSet` of
 this target — because an `ImageSet` was removed from `spec.imageSets`, a package or
 version range was narrowed, or an image was blocked — are deleted from the target
-registry by a cleanup Job. Without it nothing is ever deleted. Details and caveats in
-[Operations → Cleanup](../operations.md#cleanup).
+registry by a cleanup Job. Without it nothing is ever deleted. In the OpenShift Console
+plugin, this policy can be switched between **Retain** and **Delete** under **Settings →
+Cleanup Policy & Ongoing Cleanup** (enabling **Delete** requires confirmation; while it
+does not immediately launch a cleanup Job for detached ImageSets, it enables architecture
+pruning on the next reconcile so surplus architectures of already-mirrored images from
+previously narrowed architecture selections will be deleted), alongside read-only status for
+`status.pendingCleanup`, the `Cleanup` condition, and links to cleanup Jobs when
+authorized. Details and caveats in [Operations → Cleanup](../operations.md#cleanup).
 
 ## Pod resources and placement
 
@@ -502,7 +508,9 @@ spec:
 
 The PVC is created and deleted with each worker pod. It only needs to hold the
 **largest single layer**, not a whole batch — buffered layers are removed right after
-their upload.
+their upload. Omitting `storageClassName` keeps a node-local `emptyDir` of `size`
+(default `10Gi`); setting `storageClassName: ""` creates an ephemeral PVC using the
+cluster's default `StorageClass`.
 
 ## Exposing the Resource API
 
@@ -521,7 +529,7 @@ spec:
 |---|---|---|
 | `Route` | OpenShift Route `<name>-resources` with edge TLS | **Default on OpenShift** (auto-detected). `host` optional. |
 | `Ingress` | `networking.k8s.io/v1` Ingress | Set `host`; `ingressClassName` optional. |
-| `GatewayAPI` | `HTTPRoute` attached to `gatewayRef` | Requires the Gateway API CRDs and `gatewayRef.name`; `gatewayRef.namespace` defaults to the MirrorTarget's. `host` becomes the route's hostname. |
+| `GatewayAPI` | *(not implemented)* | Reserved API value; `HTTPRoute` creation is not yet implemented and cannot be selected in the Console plugin. |
 | `Service` | nothing beyond the Service | **Default on plain Kubernetes.** Reach it via port-forward or in-cluster at `http://oc-mirror-resource-api.<ns>.svc:8081`. |
 
 Switching the type removes the objects of the previous type.
