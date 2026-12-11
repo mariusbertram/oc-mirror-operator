@@ -30,6 +30,9 @@ function reseed() {
     [fileURLToPath(new URL('./seed.mjs', import.meta.url)), ...extra]);
   // Clean up any smoke-created exports from a prior theme pass or failed run.
   kubectl(['delete', 'mirrorexport', 'smoke-created-export', '-n', 'oc-mirror-demo', '--ignore-not-found=true', '--wait=true']);
+  // Clean up resources created by create-dialog smoke checks so each theme starts fresh.
+  kubectl(['delete', 'mirrortarget', 'smoke-target', '-n', 'oc-mirror-demo', '--ignore-not-found=true', '--wait=true']);
+  kubectl(['delete', 'imageset', 'smoke-imageset', '-n', 'oc-mirror-demo', '--ignore-not-found=true', '--wait=true']);
   // Resync writes compressed image-state keys; apply alone leaves those keys
   // and annotations behind, making the next theme's fixture inconsistent.
   kubectl(['delete', '-f', '-', '--ignore-not-found=true', '--wait=true'],
@@ -39,6 +42,18 @@ function reseed() {
     '--subresource=status', '--type=merge', '-p', fixture(['--status']).toString().trim()]);
   kubectl(['patch', 'mirrorexport', 'demo-export', '-n', 'oc-mirror-demo',
     '--subresource=status', '--type=merge', '-p', fixture(['--export-status']).toString().trim()]);
+}
+
+function bumpTargetStatus(targetName) {
+  const readMeta = () => kubectl(['get', 'mirrortarget', targetName, '-n', 'oc-mirror-demo',
+    '-o', 'jsonpath={.metadata.resourceVersion} {.metadata.generation}'],
+  { stdio: ['ignore', 'pipe', 'inherit'] }).toString().trim().split(/\s+/);
+  const [beforeRV, beforeGen] = readMeta();
+  kubectl(['patch', 'mirrortarget', targetName, '-n', 'oc-mirror-demo',
+    '--subresource=status', '--type=merge', '-p', '{"status":{"mirroredImages":31}}']);
+  const [afterRV, afterGen] = readMeta();
+  assert.notEqual(afterRV, beforeRV, `Status patch did not bump resourceVersion for ${targetName}`);
+  assert.equal(afterGen, beforeGen, `Status patch unexpectedly changed generation for ${targetName}`);
 }
 
 async function themeState(page, theme) {
@@ -555,6 +570,81 @@ const PAGES = [
     },
   },
   { path: `${CONTENT}/releases`, title: 'Release Browser — demo-imageset', body: 'Available OCP Channels' },
+  // Create and attach dialogs run before destructive detach so each theme
+  // exercises creation, contrast, and status-resilient attach against the real API.
+  {
+    path: '/oc-mirror/imagesets', title: 'ImageSets', body: 'demo-imageset',
+    interact: async (page) => {
+      await button(page, 'Create ImageSet').click();
+      const modal = page.getByRole('dialog', { name: 'Create ImageSet', exact: true });
+      await visible(modal);
+      await visible(modal.getByRole('heading', { name: 'Create ImageSet', exact: true }));
+      const footer = modal.locator('[class*="modal-box__footer"]');
+      await visible(footer);
+      await visible(button(footer, 'Create ImageSet'));
+      await visible(button(footer, 'Cancel'));
+      await contrastEvidence(page, modal, 'dialog Create ImageSet');
+      await page.screenshot({ path: path.join(ARTIFACTS, 'dialog-Create_ImageSet.png'), fullPage: true });
+      await modal.locator('#create-is-namespace').fill('oc-mirror-demo');
+      await modal.locator('#create-is-name').fill('smoke-imageset');
+      await modal.locator('#create-is-additional-images').fill('registry.example.com/demo/smoke:latest');
+      const created = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/imagesets'));
+      await button(footer, 'Create ImageSet').click();
+      assert.equal((await created).status(), 201, 'Create ImageSet API action failed');
+      await modal.waitFor({ state: 'hidden' });
+      await visible(page.getByRole('row').filter({ hasText: 'smoke-imageset' }));
+    },
+  },
+  {
+    path: '/oc-mirror/targets', title: 'Mirror Targets', body: 'demo-target',
+    interact: async (page) => {
+      await button(page, 'Create Mirror Target').click();
+      const modal = page.getByRole('dialog', { name: 'Create Mirror Target', exact: true });
+      await visible(modal);
+      await visible(modal.getByRole('heading', { name: 'Create Mirror Target', exact: true }));
+      const footer = modal.locator('[class*="modal-box__footer"]');
+      await visible(footer);
+      await visible(button(footer, 'Create Mirror Target'));
+      await visible(button(footer, 'Cancel'));
+      await contrastEvidence(page, modal, 'dialog Create Mirror Target');
+      await page.screenshot({ path: path.join(ARTIFACTS, 'dialog-Create_Mirror_Target.png'), fullPage: true });
+      await modal.locator('#create-mt-namespace').fill('oc-mirror-demo');
+      await modal.locator('#create-mt-name').fill('smoke-target');
+      await modal.locator('#create-mt-registry').fill('registry.example.com/smoke-mirror');
+      const created = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/targets'));
+      await button(footer, 'Create Mirror Target').click();
+      assert.equal((await created).status(), 201, 'Create Mirror Target API action failed');
+      await modal.waitFor({ state: 'hidden' });
+      await visible(page.getByRole('row').filter({ hasText: 'smoke-target' }));
+    },
+  },
+  {
+    path: PREFIX, title: 'demo-target', body: 'registry.example.com/mirror',
+    interact: async (page) => {
+      await tabs(page, [[/^ImageSets/, 'demo-imageset']]);
+      await button(page, 'Attach ImageSet').click();
+      const modal = page.getByRole('dialog', { name: 'Attach existing ImageSet', exact: true });
+      await visible(modal);
+      await visible(modal.getByRole('heading', { name: 'Attach existing ImageSet', exact: true }));
+      const footer = modal.locator('[class*="modal-box__footer"]');
+      await visible(footer);
+      await visible(button(footer, 'Attach ImageSet'));
+      await visible(button(footer, 'Cancel'));
+      const select = modal.locator('#attach-imageset-select');
+      await visible(select);
+      await select.selectOption('unbound-imageset');
+      await contrastEvidence(page, modal, 'dialog Attach existing ImageSet');
+      await page.screenshot({ path: path.join(ARTIFACTS, 'dialog-Attach_existing_ImageSet.png'), fullPage: true });
+      // Bump target status so resourceVersion changes while generation stays unchanged.
+      bumpTargetStatus('demo-target');
+      const attached = page.waitForResponse((r) => r.request().method() === 'PATCH'
+        && r.url().endsWith('/unbound-imageset/attach'));
+      await button(footer, 'Attach ImageSet').click();
+      assert.equal((await attached).status(), 204, 'Attach ImageSet API action failed after status update');
+      await modal.waitFor({ state: 'hidden' });
+      await visible(page.getByRole('row').filter({ hasText: 'unbound-imageset' }));
+    },
+  },
   // Destructive confirmation runs last, after all pages using this fixture.
   {
     path: PREFIX, title: 'demo-target', body: 'registry.example.com/mirror',

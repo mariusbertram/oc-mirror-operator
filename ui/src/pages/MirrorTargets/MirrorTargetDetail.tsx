@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   Breadcrumb,
@@ -35,11 +35,12 @@ import { Table, Thead, Tr, Th, Tbody, Td } from '@patternfly/react-table';
 import { DatabaseIcon } from '@patternfly/react-icons';
 import { Link, useParams } from '@router';
 import { ConfirmationModal } from '@compat';
-import { getTarget, triggerRecollect, detachImageSet, getApiUrl, getMirrorTargetSpec, patchMirrorTargetSpec } from '../../api/client';
-import type { TargetDetail, MirrorTargetSpecWire } from '../../api/types';
+import { getTarget, listImageSets, triggerRecollect, detachImageSet, getApiUrl, getMirrorTargetSpec, patchMirrorTargetSpec } from '../../api/client';
+import type { ImageSetInventoryRow, TargetDetail, MirrorTargetSpecWire } from '../../api/types';
 import { StatusPill, computeStatus } from '../../components/StatusPill';
 import { ProgressBar } from '../../components/ProgressBar';
 import { ResourcesView } from '../../components/ResourcesView';
+import { AttachImageSetModal } from '../../components/AttachImageSetModal';
 import '../../components/plugin-styles.css';
 import { PageSection } from '../../components/ThemePageSection';
 
@@ -58,6 +59,19 @@ export const MirrorTargetDetail: React.FC = () => {
   const [detachCandidate, setDetachCandidate] = useState<string | null>(null);
   const [detaching, setDetaching] = useState(false);
   const [detachError, setDetachError] = useState<string | null>(null);
+  const [attachOpen, setAttachOpen] = useState(false);
+  const [inventory, setInventory] = useState<ImageSetInventoryRow[]>([]);
+  const [inventoryLoading, setInventoryLoading] = useState(false);
+  const [inventoryError, setInventoryError] = useState<string | null>(null);
+
+  const loadInventory = useCallback(() => {
+    setInventoryLoading(true);
+    setInventoryError(null);
+    listImageSets()
+      .then(setInventory)
+      .catch((e: Error) => setInventoryError(e.message))
+      .finally(() => setInventoryLoading(false));
+  }, []);
 
   const load = useCallback(() => {
     if (!name) return;
@@ -77,6 +91,42 @@ export const MirrorTargetDetail: React.FC = () => {
     const interval = setInterval(load, pollInterval);
     return () => clearInterval(interval);
   }, [load, pollInterval]);
+
+  useEffect(() => {
+    if (activeTab === 'imagesets' || attachOpen || detachCandidate !== null) {
+      loadInventory();
+    }
+  }, [activeTab, attachOpen, detachCandidate, loadInventory]);
+
+  // Map ImageSet name -> other MirrorTarget names in the same namespace that also reference it.
+  const sharedTargetsByImageSet = useMemo(() => {
+    const map = new Map<string, string[]>();
+    if (!target) return map;
+    for (const row of inventory) {
+      if (row.namespace !== target.namespace || !row.targetName || row.targetName === target.name) continue;
+      const list = map.get(row.name) ?? [];
+      if (!list.includes(row.targetName)) {
+        list.push(row.targetName);
+      }
+      map.set(row.name, list);
+    }
+    for (const list of map.values()) {
+      list.sort();
+    }
+    return map;
+  }, [inventory, target]);
+
+  const handleAttached = (imageSetName: string, sharedWith: string[]) => {
+    setAttachOpen(false);
+    setActionError(null);
+    setActionSuccess(
+      sharedWith.length > 0
+        ? `Attached shared ImageSet "${imageSetName}" (also referenced by ${sharedWith.join(', ')}) to "${target?.name ?? name}".`
+        : `Attached ImageSet "${imageSetName}" to "${target?.name ?? name}".`,
+    );
+    load();
+    loadInventory();
+  };
 
   const handleRecollect = async (namespace: string, isName: string) => {
     setActionError(null);
@@ -192,6 +242,8 @@ export const MirrorTargetDetail: React.FC = () => {
         {activeTab === 'imagesets' && (
           <ImageSetsTab
             target={target}
+            sharedTargetsByImageSet={sharedTargetsByImageSet}
+            onAttach={() => setAttachOpen(true)}
             onRecollect={handleRecollect}
             onDetach={setDetachCandidate}
           />
@@ -225,11 +277,28 @@ export const MirrorTargetDetail: React.FC = () => {
           Detach <strong>{detachCandidate}</strong> from <strong>{target.name}</strong>?
           The ImageSet and its references from other targets will remain.
         </p>
+        {detachCandidate && (sharedTargetsByImageSet.get(detachCandidate)?.length ?? 0) > 0 && (
+          <Alert variant="info" title="Shared ImageSet" isInline style={{ marginBottom: 12 }}>
+            <strong>{detachCandidate}</strong> is also attached to{' '}
+            <strong>{sharedTargetsByImageSet.get(detachCandidate)?.join(', ')}</strong>.
+            Detaching from <strong>{target.name}</strong> will not modify or remove those other bindings.
+          </Alert>
+        )}
         <p>{target.deleteOnDetach
           ? 'This target has cleanup set to Delete. Images no longer needed by this target may be removed from its registry.'
           : 'This target is not configured to delete registry images on detach.'}</p>
         {detachError && <Alert variant="danger" title="Could not detach the ImageSet" isInline>{detachError}</Alert>}
       </ConfirmationModal>
+
+      <AttachImageSetModal
+        isOpen={attachOpen}
+        target={target}
+        inventory={inventory}
+        inventoryLoading={inventoryLoading}
+        inventoryError={inventoryError}
+        onClose={() => setAttachOpen(false)}
+        onAttached={handleAttached}
+      />
     </>
   );
 };
@@ -298,11 +367,23 @@ const OverviewTab: React.FC<{ target: TargetDetail }> = ({ target }) => (
 
 const ImageSetsTab: React.FC<{
   target: TargetDetail;
+  sharedTargetsByImageSet: Map<string, string[]>;
+  onAttach: () => void;
   onRecollect: (ns: string, name: string) => void;
   onDetach: (name: string) => void;
-}> = ({ target, onRecollect, onDetach }) => (
+}> = ({ target, sharedTargetsByImageSet, onAttach, onRecollect, onDetach }) => (
   <Card>
-    <CardTitle>ImageSets ({target.imageSets.length})</CardTitle>
+    <CardHeader
+      actions={{
+        actions: (
+          <Button variant="primary" size="sm" onClick={onAttach}>
+            Attach ImageSet
+          </Button>
+        ),
+      }}
+    >
+      <CardTitle>ImageSets ({target.imageSets.length})</CardTitle>
+    </CardHeader>
     <CardBody>
       <p>Bindings belong to this Mirror Target. An ImageSet can be shared by other targets.</p>
       {getApiUrl('') && (
@@ -327,12 +408,18 @@ const ImageSetsTab: React.FC<{
           <Tbody>
             {target.imageSets.map((is) => {
               const status = computeStatus(is.total, is.mirrored, is.pending, is.failed);
+              const sharedWith = sharedTargetsByImageSet.get(is.name) ?? [];
               return (
                 <Tr key={is.name}>
                   <Td dataLabel="Name">
                     {is.found ? <Link to={`/oc-mirror/targets/${target.name}/imagesets/${is.name}`} className="mirror-link-strong">
                       {is.name}
                     </Link> : is.name}
+                    {sharedWith.length > 0 && (
+                      <div style={{ marginTop: 4 }}>
+                        <Label isCompact color="blue">Shared with {sharedWith.join(', ')}</Label>
+                      </div>
+                    )}
                   </Td>
                   <Td dataLabel="Status">
                     {is.awaitingReconcile ? <Label color="blue">Awaiting reconciliation</Label> : !is.found ? <Label color="red">ImageSet not found</Label> : <StatusPill status={status} />}
