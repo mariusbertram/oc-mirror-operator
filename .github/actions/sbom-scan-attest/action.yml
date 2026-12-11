@@ -190,6 +190,7 @@ runs:
       run: |
         set -euo pipefail
         cosign attest --yes \
+          --signing-config .github/sigstore/signing-config.json \
           --predicate "sbom-${{ inputs.artifact-name }}.spdx.json" \
           --type spdxjson \
           "${{ steps.subject.outputs.image-ref }}"
@@ -200,6 +201,7 @@ runs:
       run: |
         set -euo pipefail
         cosign attest --yes \
+          --signing-config .github/sigstore/signing-config.json \
           --predicate "${{ inputs.vex-files }}" \
           --type openvex \
           "${{ steps.subject.outputs.image-ref }}"
