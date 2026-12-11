@@ -163,6 +163,18 @@ type MirrorTargetSpec struct {
 	// Registry is the URL of the target registry (e.g. registry.example.com/mirror)
 	Registry string `json:"registry"`
 
+	// MaxNestedPaths limits the maximum number of repository path segments in
+	// the target registry (including any path prefix in spec.registry) to
+	// support registries with repository path-depth limits (e.g. 2 for
+	// "<org>/<repo>"). When set (> 0), excess trailing path segments of
+	// automatically resolved repositories are joined with "-". Explicit
+	// overrides (additionalImages[].targetRepo, operators[].targetCatalog) that
+	// exceed this depth and any resulting path collisions are rejected before
+	// copying. Unset or 0 disables depth limiting and retains existing paths.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	MaxNestedPaths int `json:"maxNestedPaths,omitempty"`
+
 	// ACSScannerDB enables hourly publication of the offline vulnerability database
 	// under <registry>/rhacs/scanner-db:<version> (latest for the legacy bundle).
 	// +optional
@@ -335,6 +347,12 @@ const (
 	// Rebuilds are throttled to the MirrorTarget's pollInterval, the same
 	// cadence used for release/operator upstream polling.
 	GraphImageBuiltAnnotation = "mirror.openshift.io/graph-image-built-at"
+
+	// ResolvedMaxNestedPathsAnnotation stores the non-zero MaxNestedPaths
+	// policy under which a MirrorTarget last resolved an ImageSet's state
+	// ConfigMap (omitted when MaxNestedPaths is 0/unset). Used to detect
+	// policy changes (both tightening and loosening) across ticks and restarts.
+	ResolvedMaxNestedPathsAnnotation = "mirror.openshift.io/resolved-max-nested-paths"
 )
 
 // MirrorTargetStatus defines the observed state of MirrorTarget

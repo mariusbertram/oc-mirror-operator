@@ -88,6 +88,14 @@ type MirrorExportDestination struct {
 	// self-signed cert, reflected into the generated IDMS/ITMS resources.
 	// +optional
 	Insecure bool `json:"insecure,omitempty"`
+
+	// MaxNestedPaths limits the maximum number of repository path segments in
+	// the destination registry (including any path prefix in
+	// destination.registry), matching MirrorTargetSpec.MaxNestedPaths. Unset or
+	// 0 disables depth limiting and retains existing paths.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	MaxNestedPaths int `json:"maxNestedPaths,omitempty"`
 }
 
 // MirrorExportStatus defines the observed state of MirrorExport.

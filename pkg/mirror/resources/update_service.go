@@ -193,12 +193,14 @@ func isReleasePayloadEntry(dest string, entry *imagestate.ImageEntry) bool {
 	if destRepo == "" {
 		return false
 	}
-	if destRepo == "openshift/release-images" || strings.HasSuffix(destRepo, "/openshift/release-images") {
+	if destRepo == "openshift/release-images" || strings.HasSuffix(destRepo, "/openshift/release-images") ||
+		destRepo == "openshift-release-images" || strings.HasSuffix(destRepo, "/openshift-release-images") {
 		return true
 	}
-	// Extracted release component and KubeVirt images live under openshift/release,
-	// never in the release payload repository.
-	if destRepo == "openshift/release" || strings.HasSuffix(destRepo, "/openshift/release") {
+	// Extracted release component and KubeVirt images live under openshift/release
+	// (or collapsed openshift-release), never in the release payload repository.
+	if destRepo == "openshift/release" || strings.HasSuffix(destRepo, "/openshift/release") ||
+		destRepo == "openshift-release" || strings.HasSuffix(destRepo, "/openshift-release") {
 		return false
 	}
 	// Also recognize explicit upstream OCP/OKD release payload sources if a

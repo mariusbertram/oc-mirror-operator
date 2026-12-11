@@ -87,6 +87,20 @@ func TestMirrorChart_FullPath(t *testing.T) {
 	}
 }
 
+func TestMirrorChart_CollapsedPath(t *testing.T) {
+	host := chartRepoAndRegistry(t, buildChartArchive(t))
+	c := mirrorclient.NewMirrorClient([]string{host}, "", host)
+	src := mirror.HelmChartSource("http://"+host, "mychart", "1.0.0")
+	dest := host + "/mirror/charts-test-repo-mychart:1.0.0"
+	pushed, err := MirrorChart(context.Background(), c, src, dest)
+	if err != nil {
+		t.Fatalf("unexpected error for collapsed chart destination: %v", err)
+	}
+	if pushed != dest {
+		t.Errorf("pushed = %q, want %q", pushed, dest)
+	}
+}
+
 func TestMirrorChart_InvalidSource(t *testing.T) {
 	c := mirrorclient.NewMirrorClient(nil, "")
 	if _, err := MirrorChart(context.Background(), c, "https://not-a-chart-source", "reg/charts/r/c:1.0.0"); err == nil {

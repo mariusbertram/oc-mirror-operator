@@ -35,6 +35,7 @@ import (
 
 	mirrorv1alpha1 "github.com/mariusbertram/oc-mirror-operator/api/v1alpha1"
 	ocmetrics "github.com/mariusbertram/oc-mirror-operator/pkg/metrics"
+	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/destpath"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/imagestate"
 )
 
@@ -117,6 +118,17 @@ func (r *MirrorTargetReconciler) Reconcile(ctx context.Context, req ctrl.Request
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{}, nil // update event will re-trigger reconcile
+	}
+
+	// Validate path-depth policy (e.g. registry prefix depth vs maxNestedPaths)
+	// before reconciling the manager deployment or publishers.
+	if err := (destpath.Policy{Registry: mt.Spec.Registry, MaxNestedPaths: mt.Spec.MaxNestedPaths}).Validate(); err != nil {
+		l.Error(err, "Invalid MirrorTarget path-depth policy")
+		setCondition(&mt.Status.Conditions, conditionTypeReady, metav1.ConditionFalse, "InvalidMaxNestedPaths", err.Error(), mt.Generation)
+		if statusErr := r.Status().Update(ctx, mt); statusErr != nil {
+			return ctrl.Result{}, statusErr
+		}
+		return ctrl.Result{}, nil
 	}
 
 	// Detect removed ImageSets and create cleanup Jobs if cleanup policy is set.

@@ -24,6 +24,7 @@ import (
 	"github.com/regclient/regclient/types/ref"
 
 	mirrorclient "github.com/mariusbertram/oc-mirror-operator/pkg/mirror/client"
+	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/destpath"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/oclog"
 )
 
@@ -36,6 +37,7 @@ func ScannerDBMain(ctx context.Context, args []string) int {
 func runScannerDB(ctx context.Context, args []string, baseURL string) int {
 	fs := flag.NewFlagSet("acs-scanner-db", flag.ContinueOnError)
 	registry := fs.String("registry", "", "Target registry, optionally with a path prefix")
+	maxNestedPaths := fs.Int("max-nested-paths", 0, "Maximum repository path segments in target registry (0 = unlimited)")
 	var versions []string
 	fs.Func("version", "Published RHACS bundle version; repeat for several, empty or omitted for legacy Scanner", func(v string) error {
 		versions = append(versions, v)
@@ -53,6 +55,17 @@ func runScannerDB(ctx context.Context, args []string, baseURL string) int {
 		versions = []string{""}
 	}
 
+	policy := destpath.Policy{Registry: strings.TrimSuffix(*registry, "/"), MaxNestedPaths: *maxNestedPaths}
+	if err := policy.Validate(); err != nil {
+		oclog.Printf("Invalid scanner DB path policy: %v", err)
+		return 1
+	}
+	destRepo, _, err := policy.MapRepo("rhacs/scanner-db")
+	if err != nil {
+		oclog.Printf("Invalid scanner DB destination: %v", err)
+		return 1
+	}
+
 	var pubs []*scannerDBPublisher
 	seen := map[string]bool{}
 	for _, version := range versions {
@@ -64,7 +77,7 @@ func runScannerDB(ctx context.Context, args []string, baseURL string) int {
 		if version != "" {
 			tag, filename = version, fmt.Sprintf("%[1]s/scanner-vulns-%[1]s.zip", version)
 		}
-		dest, err := ref.New(strings.TrimSuffix(*registry, "/") + "/rhacs/scanner-db:" + tag)
+		dest, err := ref.New(destRepo + ":" + tag)
 		if err != nil {
 			oclog.Printf("Invalid scanner DB destination: %v", err)
 			return 1

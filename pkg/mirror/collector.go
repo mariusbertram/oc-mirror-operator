@@ -11,6 +11,7 @@ import (
 	mirrorv1alpha1 "github.com/mariusbertram/oc-mirror-operator/api/v1alpha1"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/catalog"
 	mirrorclient "github.com/mariusbertram/oc-mirror-operator/pkg/mirror/client"
+	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/destpath"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/helm"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/release"
 	"github.com/mariusbertram/oc-mirror-operator/pkg/mirror/state"
@@ -21,6 +22,10 @@ type TargetImage struct {
 	Source      string
 	Destination string
 	State       string
+	// UnconstrainedRepo is the destination repository path before
+	// MaxNestedPaths collapsing (equal to Destination's repo when
+	// MaxNestedPaths is 0). Used to detect repository collisions before copying.
+	UnconstrainedRepo string
 	// BundleRef is a human-readable string listing the OLM bundle(s) that
 	// reference this image (e.g. "myoperator.v1.2.0, myoperator.v1.1.0").
 	// Set only for images collected from operator catalogs; empty otherwise.
@@ -68,6 +73,10 @@ func ociClientOrNil(client *mirrorclient.MirrorClient) helm.OCIClient {
 // directly so it can attach the correct ImageOrigin to each resulting entry
 // when writing imagestate.
 func (c *Collector) CollectTargetImages(ctx context.Context, spec *mirrorv1alpha1.ImageSetSpec, target *mirrorv1alpha1.MirrorTarget, meta *state.Metadata) ([]TargetImage, error) {
+	policy := PolicyForTarget(target)
+	if err := policy.Validate(); err != nil {
+		return nil, err
+	}
 	matches, err := CompileBlockedImages(spec.Mirror.BlockedImages)
 	if err != nil {
 		return nil, err
@@ -98,7 +107,11 @@ func (c *Collector) CollectTargetImages(ctx context.Context, spec *mirrorv1alpha
 	}
 	results = append(results, helmImages...)
 
-	return excludeImages(results, matches), nil
+	filtered := excludeImages(results, matches)
+	if err := ValidatePlan(policy, spec, filtered); err != nil {
+		return nil, err
+	}
+	return filtered, nil
 }
 
 // BlockImages removes any entry whose Source matches a configured
@@ -229,6 +242,9 @@ func (c *Collector) CollectReleases(ctx context.Context, spec *mirrorv1alpha1.Im
 // once per architecture, and returns both the collected TargetImages and any
 // cross-major NoUpgradePath warnings.
 func (c *Collector) CollectReleasesWithWarnings(ctx context.Context, spec *mirrorv1alpha1.ImageSetSpec, target *mirrorv1alpha1.MirrorTarget, _ *state.Metadata) ([]TargetImage, []release.CrossMajorWarning, error) {
+	if err := PolicyForTarget(target).Validate(); err != nil {
+		return nil, nil, err
+	}
 	arches := ReleaseArchitectures(spec)
 	resolutionsByArch := make(map[string][]release.ChannelResolution, len(arches))
 	seenVersionArch := make(map[string]bool)
@@ -259,7 +275,11 @@ func (c *Collector) CollectReleasesWithWarnings(ctx context.Context, spec *mirro
 				Graph:   graphsByArch[arch],
 			})
 		}
-		results = append(results, c.collectReleasesForNodesDedup(ctx, spec, target, nodesByArch, seenVersionArch, seenKubeVirtVersion)...)
+		chImgs, err := c.collectReleasesForNodesDedup(ctx, spec, target, nodesByArch, seenVersionArch, seenKubeVirtVersion)
+		if err != nil {
+			return nil, nil, err
+		}
+		results = append(results, chImgs...)
 	}
 
 	var warnings []release.CrossMajorWarning
@@ -279,7 +299,11 @@ func (c *Collector) CollectReleasesWithWarnings(ctx context.Context, spec *mirro
 			}
 		}
 		if len(bridgeNodesByArch) > 0 {
-			results = append(results, c.collectReleasesForNodesDedup(ctx, spec, target, bridgeNodesByArch, seenVersionArch, seenKubeVirtVersion)...)
+			bridgeImgs, err := c.collectReleasesForNodesDedup(ctx, spec, target, bridgeNodesByArch, seenVersionArch, seenKubeVirtVersion)
+			if err != nil {
+				return nil, nil, err
+			}
+			results = append(results, bridgeImgs...)
 		}
 	}
 
@@ -337,7 +361,10 @@ func (c *Collector) CollectReleasesForNodes(
 	spec *mirrorv1alpha1.ImageSetSpec,
 	target *mirrorv1alpha1.MirrorTarget,
 	nodesByArch map[string][]release.Node,
-) []TargetImage {
+) ([]TargetImage, error) {
+	if err := PolicyForTarget(target).Validate(); err != nil {
+		return nil, err
+	}
 	return c.collectReleasesForNodesDedup(ctx, spec, target, nodesByArch, make(map[string]bool), make(map[string]bool))
 }
 
@@ -348,7 +375,7 @@ func (c *Collector) collectReleasesForNodesDedup(
 	nodesByArch map[string][]release.Node,
 	seenVersionArch map[string]bool,
 	seenKubeVirtVersion map[string]bool,
-) []TargetImage {
+) ([]TargetImage, error) {
 	var results []TargetImage
 	for _, arch := range ReleaseArchitectures(spec) {
 		nodes := nodesByArch[arch]
@@ -366,10 +393,14 @@ func (c *Collector) collectReleasesForNodesDedup(
 				seenKubeVirtVersion[node.Version] = true
 				withKubeVirt = true
 			}
-			results = append(results, c.collectReleasesForArch(ctx, spec, target, arch, withKubeVirt, []release.Node{node})...)
+			nodeImgs, err := c.collectReleasesForArch(ctx, spec, target, arch, withKubeVirt, []release.Node{node})
+			if err != nil {
+				return nil, err
+			}
+			results = append(results, nodeImgs...)
 		}
 	}
-	return results
+	return results, nil
 }
 
 // CollectReleasesForChannel resolves a single release channel for every
@@ -389,6 +420,9 @@ func (c *Collector) CollectReleasesForChannel(
 	rel mirrorv1alpha1.ReleaseChannel,
 	nodesByArch map[string][]release.Node,
 ) ([]TargetImage, error) {
+	if err := PolicyForTarget(target).Validate(); err != nil {
+		return nil, err
+	}
 	var results []TargetImage
 	for i, arch := range ReleaseArchitectures(spec) {
 		payloadNodes, ok := nodesByArch[arch]
@@ -401,7 +435,11 @@ func (c *Collector) CollectReleasesForChannel(
 		}
 		// KubeVirt container disks for all architectures are listed in
 		// every payload, so they are only extracted once (first arch).
-		results = append(results, c.collectReleasesForArch(ctx, spec, target, arch, i == 0, payloadNodes)...)
+		archImgs, err := c.collectReleasesForArch(ctx, spec, target, arch, i == 0, payloadNodes)
+		if err != nil {
+			return nil, err
+		}
+		results = append(results, archImgs...)
 	}
 	return results, nil
 }
@@ -416,12 +454,18 @@ func (c *Collector) collectReleasesForArch(
 	arch string,
 	withKubeVirt bool,
 	payloadNodes []release.Node,
-) []TargetImage {
+) ([]TargetImage, error) {
+	policy := PolicyForTarget(target)
 	results := make([]TargetImage, 0, len(payloadNodes))
 	for _, node := range payloadNodes {
 		releaseTag := releaseTagFor(node.Version, arch)
-		dest := releasePayloadDestination(target.Spec.Registry, releaseTag)
-		results = append(results, c.toTargetImage(node.Image, dest, nil))
+		dest, unconstrained, err := ReleasePayloadDestination(policy, releaseTag)
+		if err != nil {
+			return nil, err
+		}
+		ti := c.toTargetImage(node.Image, dest, nil)
+		ti.UnconstrainedRepo = unconstrained
+		results = append(results, ti)
 
 		componentImages, extractErr := c.releaseResolver.ExtractComponentImages(ctx, node.Image, arch)
 		if extractErr != nil {
@@ -429,8 +473,13 @@ func (c *Collector) collectReleasesForArch(
 			continue
 		}
 		for _, comp := range componentImages {
-			compDest := releaseComponentDestination(target.Spec.Registry, releaseTag, comp.Name, comp.Image)
-			results = append(results, c.toTargetImage(comp.Image, compDest, nil))
+			compDest, compUnconstrained, err := ReleaseComponentDestination(policy, releaseTag, comp.Name, comp.Image)
+			if err != nil {
+				return nil, err
+			}
+			cti := c.toTargetImage(comp.Image, compDest, nil)
+			cti.UnconstrainedRepo = compUnconstrained
+			results = append(results, cti)
 		}
 
 		if withKubeVirt && spec.Mirror.Platform.KubeVirtContainer {
@@ -439,13 +488,18 @@ func (c *Collector) collectReleasesForArch(
 				oclog.Printf("Warning: failed to extract KubeVirt images from %s: %v\n", node.Image, kvErr)
 			} else {
 				for _, kvImg := range kvImages {
-					kvDest := releaseComponentDestination(target.Spec.Registry, releaseTag, kubeVirtComponentName, kvImg)
-					results = append(results, c.toTargetImage(kvImg, kvDest, nil))
+					kvDest, kvUnconstrained, err := ReleaseComponentDestination(policy, releaseTag, kubeVirtComponentName, kvImg)
+					if err != nil {
+						return nil, err
+					}
+					kti := c.toTargetImage(kvImg, kvDest, nil)
+					kti.UnconstrainedRepo = kvUnconstrained
+					results = append(results, kti)
 				}
 			}
 		}
 	}
-	return results
+	return results, nil
 }
 
 // CollectOperators resolves all operator catalogs referenced via
@@ -457,10 +511,16 @@ func (c *Collector) collectReleasesForArch(
 // credentials for every distinct catalog source, which the manager pod
 // supplies via DOCKER_CONFIG.
 func (c *Collector) CollectOperators(ctx context.Context, spec *mirrorv1alpha1.ImageSetSpec, target *mirrorv1alpha1.MirrorTarget, meta *state.Metadata) ([]TargetImage, error) {
+	if err := PolicyForTarget(target).Validate(); err != nil {
+		return nil, err
+	}
 	var results []TargetImage
 	for _, op := range spec.Mirror.Operators {
 		images, err := c.CollectOperatorEntry(ctx, op, target)
 		if err != nil {
+			if destpath.IsPolicyError(err) {
+				return nil, err
+			}
 			oclog.Printf("Warning: failed to resolve catalog %s: %v\n", op.Catalog, err)
 			continue
 		}
@@ -472,14 +532,22 @@ func (c *Collector) CollectOperators(ctx context.Context, spec *mirrorv1alpha1.I
 // CollectOperatorEntry resolves a single Operator entry. Used by the manager
 // when a per-entry cache miss requires re-resolution.
 func (c *Collector) CollectOperatorEntry(ctx context.Context, op mirrorv1alpha1.Operator, target *mirrorv1alpha1.MirrorTarget) ([]TargetImage, error) {
+	policy := PolicyForTarget(target)
+	if err := policy.Validate(); err != nil {
+		return nil, err
+	}
 	imagesWithBundles, err := c.catalogResolver.ResolveCatalogWithBundles(ctx, op.Catalog, op.Packages)
 	if err != nil {
 		return nil, err
 	}
 	results := make([]TargetImage, 0, len(imagesWithBundles))
 	for img, info := range imagesWithBundles {
-		dest := ComponentDestination(target.Spec.Registry, img)
+		dest, unconstrained, err := ComponentDestinationWithPolicy(policy, img)
+		if err != nil {
+			return nil, err
+		}
 		ti := c.toTargetImage(img, dest, nil)
+		ti.UnconstrainedRepo = unconstrained
 		ti.BundleRef = info.Label
 		ti.IsBundleImage = info.IsBundleImage
 		results = append(results, ti)
@@ -497,17 +565,19 @@ func (c *Collector) CollectOperatorEntry(ctx context.Context, op mirrorv1alpha1.
 // periodic CheckExist sweep — rather than here, so this collection stays a
 // cheap, network-free enumeration safe to re-run on every resolve.
 func (c *Collector) CollectAdditional(_ context.Context, spec *mirrorv1alpha1.ImageSetSpec, target *mirrorv1alpha1.MirrorTarget, meta *state.Metadata) ([]TargetImage, error) {
+	policy := PolicyForTarget(target)
+	if err := policy.Validate(); err != nil {
+		return nil, err
+	}
 	results := make([]TargetImage, 0, len(spec.Mirror.AdditionalImages))
 	for _, img := range spec.Mirror.AdditionalImages {
-		ref := img.Name
-		if img.TargetRepo != "" {
-			ref = img.TargetRepo
+		dest, unconstrained, err := AdditionalImageDestination(policy, img)
+		if err != nil {
+			return nil, err
 		}
-		if img.TargetTag != "" {
-			ref = stripTagOrDigest(ref) + ":" + img.TargetTag
-		}
-		dest := fmt.Sprintf("%s/%s", target.Spec.Registry, ref)
-		results = append(results, c.toTargetImage(img.Name, dest, meta))
+		ti := c.toTargetImage(img.Name, dest, meta)
+		ti.UnconstrainedRepo = unconstrained
+		results = append(results, ti)
 	}
 	return results, nil
 }
@@ -559,6 +629,10 @@ func (c *Collector) EnumerateHelmChart(ctx context.Context, repoURL string, char
 }
 
 func (c *Collector) CollectHelm(ctx context.Context, spec *mirrorv1alpha1.ImageSetSpec, target *mirrorv1alpha1.MirrorTarget, meta *state.Metadata) ([]TargetImage, error) {
+	policy := PolicyForTarget(target)
+	if err := policy.Validate(); err != nil {
+		return nil, err
+	}
 	var results []TargetImage
 	for _, repo := range spec.Mirror.Helm.Repositories {
 		for _, chart := range repo.Charts {
@@ -568,8 +642,13 @@ func (c *Collector) CollectHelm(ctx context.Context, spec *mirrorv1alpha1.ImageS
 				continue
 			}
 			for _, img := range res.Images {
-				dest := fmt.Sprintf("%s/%s", target.Spec.Registry, img)
-				results = append(results, c.toTargetImage(img, dest, meta))
+				dest, unconstrained, err := HelmImageDestination(policy, img)
+				if err != nil {
+					return nil, err
+				}
+				ti := c.toTargetImage(img, dest, meta)
+				ti.UnconstrainedRepo = unconstrained
+				results = append(results, ti)
 			}
 		}
 	}
@@ -663,7 +742,18 @@ func releaseTagFor(version, arch string) string {
 //	quay.io/openshift-release-dev/ocp-release@sha256:abc →
 //	registry/openshift/release-images:4.21.9-x86_64
 func releasePayloadDestination(registry, releaseTag string) string {
-	return fmt.Sprintf("%s/%s:%s", registry, releaseImageRepo, releaseTag)
+	dest, _, _ := ReleasePayloadDestination(destpath.Policy{Registry: registry}, releaseTag)
+	return dest
+}
+
+// ReleasePayloadDestination builds the destination for a release payload image
+// under policy, applying MaxNestedPaths when > 0.
+func ReleasePayloadDestination(policy destpath.Policy, releaseTag string) (destRef, unconstrainedRepo string, err error) {
+	destRepo, unconstrained, err := policy.MapRepo(releaseImageRepo)
+	if err != nil {
+		return "", "", err
+	}
+	return fmt.Sprintf("%s:%s", destRepo, releaseTag), unconstrained, nil
 }
 
 // releaseComponentDestination builds the destination for a release component
@@ -676,10 +766,21 @@ func releasePayloadDestination(registry, releaseTag string) string {
 // Components without a name (should not occur in well-formed image-references)
 // fall back to the digest-tagged source-path layout.
 func releaseComponentDestination(registry, releaseTag, name, img string) string {
+	dest, _, _ := ReleaseComponentDestination(destpath.Policy{Registry: registry}, releaseTag, name, img)
+	return dest
+}
+
+// ReleaseComponentDestination builds the destination for a release component
+// image under policy, applying MaxNestedPaths when > 0.
+func ReleaseComponentDestination(policy destpath.Policy, releaseTag, name, img string) (destRef, unconstrainedRepo string, err error) {
 	if name == "" {
-		return ComponentDestination(registry, img)
+		return ComponentDestinationWithPolicy(policy, img)
 	}
-	return fmt.Sprintf("%s/%s:%s-%s", registry, releaseComponentRepo, releaseTag, name)
+	destRepo, unconstrained, err := policy.MapRepo(releaseComponentRepo)
+	if err != nil {
+		return "", "", err
+	}
+	return fmt.Sprintf("%s:%s-%s", destRepo, releaseTag, name), unconstrained, nil
 }
 
 // ComponentDestination builds the destination for a component image (release or
@@ -689,11 +790,52 @@ func releaseComponentDestination(registry, releaseTag, name, img string) string 
 //	e.g. quay.io/openshift-release-dev/ocp-v4.0-art-dev@sha256:184844… →
 //	     registry/openshift-release-dev/ocp-v4.0-art-dev:sha256-184844…
 func ComponentDestination(registry, img string) string {
+	dest, _, _ := ComponentDestinationWithPolicy(destpath.Policy{Registry: registry}, img)
+	return dest
+}
+
+// ComponentDestinationWithPolicy builds the destination for a component or
+// operator bundle/related image under policy, applying MaxNestedPaths when > 0.
+func ComponentDestinationWithPolicy(policy destpath.Policy, img string) (destRef, unconstrainedRepo string, err error) {
 	namePath := ImageNamePath(img)
+	destRepo, unconstrained, err := policy.MapRepo(namePath)
+	if err != nil {
+		return "", "", err
+	}
 	// Derive a stable tag from the digest so each component gets a unique destination.
 	if idx := strings.Index(img, "@sha256:"); idx >= 0 {
 		tag := "sha256-" + img[idx+8:] // "sha256-{hex}"
-		return fmt.Sprintf("%s/%s:%s", registry, namePath, tag)
+		return fmt.Sprintf("%s:%s", destRepo, tag), unconstrained, nil
 	}
-	return fmt.Sprintf("%s/%s", registry, namePath)
+	return destRepo, unconstrained, nil
+}
+
+// AdditionalImageDestination builds the destination for an AdditionalImage
+// under policy. Explicit TargetRepo overrides are validated against
+// MaxNestedPaths without silently rewriting them.
+func AdditionalImageDestination(policy destpath.Policy, img mirrorv1alpha1.AdditionalImage) (destRef, unconstrainedRepo string, err error) {
+	if img.TargetRepo != "" {
+		relRef := img.TargetRepo
+		if img.TargetTag != "" {
+			relRef = stripTagOrDigest(relRef) + ":" + img.TargetTag
+		}
+		destRef, _, unconstrained, err := policy.MapOverrideRef(
+			fmt.Sprintf("additionalImages[%q].targetRepo", img.Name),
+			relRef,
+		)
+		return destRef, unconstrained, err
+	}
+	relRef := img.Name
+	if img.TargetTag != "" {
+		relRef = stripTagOrDigest(relRef) + ":" + img.TargetTag
+	}
+	destRef, _, unconstrained, err := policy.MapRef(relRef)
+	return destRef, unconstrained, err
+}
+
+// HelmImageDestination builds the destination for an image extracted from a
+// rendered Helm chart under policy.
+func HelmImageDestination(policy destpath.Policy, img string) (destRef, unconstrainedRepo string, err error) {
+	destRef, _, unconstrained, err := policy.MapRef(img)
+	return destRef, unconstrained, err
 }
