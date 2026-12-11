@@ -343,7 +343,7 @@ const PAGES = [
       await button(page, 'Create MirrorExport').click();
       await visible(page.getByLabel('MirrorExport name'));
       await page.getByLabel('MirrorExport name').fill('smoke-created-export');
-      await page.getByLabel('Destination registry').fill('registry.airgap.example.com/smoke');
+      await page.getByRole('textbox', { name: 'Destination registry', exact: true }).fill('registry.airgap.example.com/smoke');
 
       await page.getByRole('tab', { name: 'Mirror Content' }).click();
       await button(page, '+ Add selected').click();
@@ -380,7 +380,7 @@ const PAGES = [
       await page.getByRole('link', { name: 'Open smoke-created-export' }).click();
       await visible(page.getByRole('heading', { name: 'smoke-created-export', exact: true }));
       await page.getByRole('tab', { name: 'Configuration' }).click();
-      const editDest = page.getByLabel('Destination registry');
+      const editDest = page.getByRole('textbox', { name: 'Destination registry', exact: true });
       await visible(editDest);
       await editDest.fill('registry.airgap.example.com/smoke-edited');
       const updateResp = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().endsWith('/api/v1/exports/smoke-created-export'));
@@ -435,7 +435,7 @@ const PAGES = [
 
       // Finding 1: unsaved edits must survive status updates / polling refreshes.
       await page.getByRole('tab', { name: 'Configuration' }).click();
-      const destInput = page.getByLabel('Destination registry');
+      const destInput = page.getByRole('textbox', { name: 'Destination registry', exact: true });
       await visible(destInput);
       await destInput.fill('registry.airgap.example.com/unsaved-edit');
 
