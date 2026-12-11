@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In the public catalogs (operatorhub.io, community-operators-prod) the operator moves
   from the `alpha` to the new `stable` channel. There is no upgrade from v0.1.x to it:
   reinstall the operator, see [docs/upgrades.md](docs/upgrades.md).
+- The v0.2.0 release removes the v0.1.x versions from operatorhub.io. Installed copies
+  keep running, but v0.1.x can no longer be installed from there.
 
 ### Changed
 - The image-state ConfigMaps use a normalized format (v3) that is about a quarter
