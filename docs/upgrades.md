@@ -298,6 +298,32 @@ cosign v3 or later; cosign v2 reports `no signatures found`. Both
 `requireSignedImages` and catalog `signatureVerification` recognise cosign v3
 Sigstore bundle referrers in addition to legacy `.sig` tags.
 
+### Unreleased — `skipDependencies` takes effect
+
+`operators[].skipDependencies: true` was ignored and now leaves dependency
+packages out. After the upgrade, such catalogs are resolved once more and lose
+the dependencies that are not listed themselves. With
+`mirror.openshift.io/cleanup-policy: Delete` their images are **deleted** from the
+target registry. To keep them, list the packages or remove the field before upgrading.
+
+### Unreleased — stricter `requireSignedImages`
+
+Images referenced by tag are now checked as well, so unsigned ones become `Failed`
+and `MirrorComplete` stays `False`. Release payload tags and Helm chart archives
+remain exempt.
+
+### Unreleased — registry without a scheme
+
+`spec.registry` of a MirrorTarget and `spec.destination.registry` of a
+MirrorExport must be set and must not contain a scheme such as `https://`. An
+additional image must have a name. Correct such resources before upgrading.
+
+### Unreleased — cosign `.att` and `.sbom` tags
+
+Tag-based attestations and SBOMs are no longer mirrored; `.sig` tags and OCI
+referrers still are. Tags already in the registry stay. Delete them there if
+you do not need them.
+
 ### Unreleased — changing the registry
 
 Changing `MirrorTarget.spec.registry` now queues every image again at the new

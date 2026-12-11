@@ -76,8 +76,8 @@ spec:
           - name: openshift-pipelines-operator-rh
           - name: cluster-logging
           - name: openshift-monitoring
-        # Optional: Include dependencies
-        # skipDependencies: false  # Default is true (include dependencies)
+        # Optional: leave out dependencies (included by default)
+        # skipDependencies: true
     
     # Helm charts (optional)
     helm:

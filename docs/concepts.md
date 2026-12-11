@@ -43,8 +43,8 @@ custom resources, the pods that do the work, and what happens to a single image 
 Three invariants:
 
 - The **`MirrorTarget` owns the association**. An `ImageSet` never references a target.
-- An `ImageSet` may be referenced by **exactly one** `MirrorTarget`. A second reference
-  puts the `ImageSet` into `Ready=False/Unbound` with an explanatory message.
+- An `ImageSet` may be listed by **several** `MirrorTarget`s, e.g. one per registry; each
+  mirrors it independently. Listed by none, it is `Ready=False/Unbound`.
 - All three resources and the secrets/ConfigMaps they use live in the **same namespace**
   — the operator's own namespace, since the operator is namespace-scoped.
 

@@ -42,10 +42,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   KubeVirt settings (#325).
 - **Pending & Failed Images** separates queued, retry-scheduled and permanently
   failed images, with filters, paging and shareable URLs (#361).
+- `maxNestedPaths` on MirrorTargets (`spec.maxNestedPaths`) and MirrorExports
+  (`spec.destination.maxNestedPaths`) limits the repository path depth, for
+  registries that allow only a few levels (#370). Longer automatic paths are
+  joined with `-`; colliding paths are reported before anything is copied.
+- Console, **Mirror Exports**: create and edit MirrorExports, see their status
+  and download the artifacts (#369).
+- Console: create ImageSets and MirrorTargets, and attach an existing ImageSet
+  to a target (#371).
+- Console, MirrorTarget **Settings**: exposure, proxy, CA bundle, manager and
+  worker resources and scheduling, worker storage, retries and the cleanup
+  policy (#372).
+- Console, ImageSet: `previousVersions` and `defaultChannel` per package, and
+  the signature key per catalog (#368).
 - REST API endpoints `GET /api/v1/imagesets`, `GET /api/v1/image-queue`,
   `GET /api/v1/targets/{mt}/update-service.yaml`,
   `GET /api/v1/imagesets/{namespace}/{name}/health` and
-  `PATCH /api/v1/targets/{namespace}/{name}/imagesets/{imageSet}/detach`.
+  `PATCH /api/v1/targets/{namespace}/{name}/imagesets/{imageSet}/detach`,
+  `PATCH …/imagesets/{imageSet}/attach`, `POST /api/v1/targets`,
+  `POST /api/v1/imagesets`, `GET` and `PATCH …/targets/{namespace}/{name}/cleanup`
+  and `/api/v1/exports`, see the
+  [REST API reference](docs/reference/rest-api.md).
 
 ### Changed
 - **Breaking:** the OLM bundle supports the `OwnNamespace` install mode only
@@ -65,6 +82,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tag-based cosign attestations (`.att`) and SBOMs (`.sbom`) are no longer
   mirrored; signatures (`.sig`) and Sigstore bundles still are. Tags already
   in the registry stay.
+- `requireSignedImages` checks every image right after its copy instead of at
+  the next drift check, and also images referenced by tag, which used to be
+  skipped (#382). Unsigned ones now fail, see
+  [Upgrading](docs/upgrades.md#unreleased--stricter-requiresignedimages).
 - A failed graph image build is retried on its own with a backoff; it no longer
   makes the whole ImageSet resolve again on every tick (#360).
 - Empty optional objects (`platform`, `helm`, `manager`, `worker`, `resources`)
@@ -88,8 +109,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - The generated ITMS no longer contains an invalid `helm://` source when Helm
   charts are mirrored.
-- The ImageSet status names release channels without a usable release and
-  packages missing from their catalog.
+- `operators[].skipDependencies` had no effect; dependencies are now left out
+  (#381), see
+  [Upgrading](docs/upgrades.md#unreleased--skipdependencies-takes-effect).
+- Cleanup Jobs get the target's proxy and CA bundle; without them nothing was
+  deleted and the Job was recreated over and over (#380).
+- The ImageSet status says why a catalog could not be used (#383), and names
+  release channels without a usable release and packages missing from their
+  catalog (#387).
+- The controller's warnings about short poll and check intervals appear as
+  events (#384).
 - An empty registry, or one with a scheme such as `https://`, is refused
   for MirrorTargets and MirrorExports, and an additional image needs a name.
 - Routine update conflicts on a MirrorTarget are no longer logged and counted

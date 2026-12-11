@@ -258,7 +258,7 @@ target.
 | Condition | Status | Reason | Meaning |
 |---|---|---|---|
 | `Ready` | True | `Collected` | Resolved (counts in the message). |
-| `Ready` | True | `CollectedWithWarnings` | Resolved, but there is an upgrade path warning (in the message). |
+| `Ready` | True | `CollectedWithWarnings` | Resolved, but with a warning in the message: an upgrade path problem, a catalog or release channel that could not be resolved, or a missing package. |
 | `Ready` | False | `Empty` | Nothing resolved yet. |
 | `Ready` | False | `Unbound` | No MirrorTarget lists this ImageSet. |
 | `Ready` | False | `Resolving` | Listed by a MirrorTarget whose manager has not resolved it yet. |
