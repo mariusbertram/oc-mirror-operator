@@ -158,7 +158,7 @@ ConfigMaps and re-adopts running worker pods.
 
 | Mechanism | Interval | What it does |
 |---|---|---|
-| **Reconcile tick** | 30 s (plus on every worker callback) | Dispatches pending images, flushes state, updates status. |
+| **Reconcile tick** | 30 s (plus on every worker callback) | Dispatches pending images, flushes state (also once on shutdown), updates status. |
 | **Upstream polling** | `pollInterval`, default 24 h, min 1 h, `0s` disables | Re-resolves every spec entry whose upstream changed: new releases in a channel, a republished catalog tag, a moved Helm chart version. New images become `Pending`, dropped images become orphans. Also rebuilds the OSUS graph image when enabled. |
 | **Drift check** | `checkExistInterval`, default 6 h, min 1 h | Verifies every mirrored image still exists in the target (and, for tag-based additional images, still matches upstream). Runs in the background so dispatching continues. |
 | **Spec change** | immediately | Any edit to an `ImageSet` or `MirrorTarget` triggers a resolve on the next tick. |

@@ -1810,8 +1810,10 @@ func mergeResolvedIntoConsolidated(state imagestate.ImageState, owners map[strin
 // migration first.
 // Caller must hold m.mu.
 func (m *MirrorManager) loadPartitionedState(ctx context.Context, mt *mirrorv1alpha1.MirrorTarget, imageSets *mirrorv1alpha1.ImageSetList) {
+	migrated := true
 	if err := imagestate.MigrateConsolidatedToPerImageSet(ctx, m.Client, m.Namespace, m.TargetName, mt, m.Scheme); err != nil {
 		oclog.Printf("Warning: failed to migrate legacy consolidated state: %v\n", err)
+		migrated = false
 	}
 
 	// Needed to decide which MirrorTarget adopts legacy per-ImageSet state.
@@ -1821,6 +1823,7 @@ func (m *MirrorManager) loadPartitionedState(ctx context.Context, mt *mirrorv1al
 		mtList = nil
 	}
 
+	complete := migrated
 	imageState := make(imagestate.ImageState)
 	owners := make(map[string][]string)
 	ownerMeta := make(map[string]map[string]specMeta)
@@ -1833,10 +1836,12 @@ func (m *MirrorManager) loadPartitionedState(ctx context.Context, mt *mirrorv1al
 		if _, err := imagestate.AdoptLegacyImageSetState(ctx, m.Client, m.Namespace, m.TargetName, is.Name,
 			m.mayAdoptLegacyState(mt, is.Name, mtList), inRegistry(mt.Spec.Registry), mt, m.Scheme); err != nil {
 			oclog.Printf("Warning: failed to adopt legacy state of ImageSet %s: %v\n", is.Name, err)
+			complete = false
 		}
 		isState, digests, loadErr := imagestate.LoadWithCatalogDigests(ctx, m.Client, m.Namespace, m.TargetName, is.Name)
 		if loadErr != nil {
 			oclog.Printf("Warning: failed to load state for ImageSet %s: %v\n", is.Name, loadErr)
+			complete = false
 			continue
 		}
 		if len(digests) == 0 && len(isState) > 0 {
@@ -1860,6 +1865,7 @@ func (m *MirrorManager) loadPartitionedState(ctx context.Context, mt *mirrorv1al
 		loaded += len(isState)
 	}
 	m.imageState = imageState
+	m.stateLoaded = complete
 	m.owners = owners
 	m.ownerMeta = ownerMeta
 	m.catalogDigests = catalogDigests
