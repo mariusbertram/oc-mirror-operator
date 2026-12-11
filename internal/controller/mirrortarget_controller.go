@@ -1248,12 +1248,12 @@ func (r *MirrorTargetReconciler) warnShortIntervals(mt *mirrorv1alpha1.MirrorTar
 	}
 	const minRecommended = time.Hour
 	if mt.Spec.PollInterval != nil && mt.Spec.PollInterval.Duration > 0 && mt.Spec.PollInterval.Duration < minRecommended {
-		r.Record.Eventf(mt, nil, corev1.EventTypeWarning, "ShortPollInterval",
+		r.Record.Eventf(mt, nil, corev1.EventTypeWarning, "ShortPollInterval", "ValidateIntervals",
 			"pollInterval %s is below the recommended 1h; upstream APIs (Cincinnati, catalogs) are re-queried that often. Intended for testing on Kind.",
 			mt.Spec.PollInterval.Duration.String())
 	}
 	if mt.Spec.CheckExistInterval != nil && mt.Spec.CheckExistInterval.Duration > 0 && mt.Spec.CheckExistInterval.Duration < minRecommended {
-		r.Record.Eventf(mt, nil, corev1.EventTypeWarning, "ShortCheckExistInterval",
+		r.Record.Eventf(mt, nil, corev1.EventTypeWarning, "ShortCheckExistInterval", "ValidateIntervals",
 			"checkExistInterval %s is below the recommended 1h; the target registry is swept that often. Intended for testing on Kind.",
 			mt.Spec.CheckExistInterval.Duration.String())
 	}
