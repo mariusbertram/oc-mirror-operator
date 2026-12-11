@@ -27,6 +27,9 @@ env:
   PLUGIN_IMAGE: ghcr.io/${{ github.repository }}-plugin
   BUNDLE_IMAGE: ghcr.io/${{ github.repository }}-bundle
   CATALOG_REPO: mariusbertram/brtrm-dev-catalog
+  # OLM channel in the public catalogs (operatorhub.io, community-operators-prod).
+  # It starts with v0.2.0; v0.1.x stays in `alpha`, with no upgrade between them.
+  PUBLIC_CHANNEL: stable
 
 # Deny all permissions by default; each job grants only what it needs.
 permissions: {}
@@ -752,7 +755,7 @@ jobs:
           LABEL operators.operatorframework.io.bundle.manifests.v1=manifests/
           LABEL operators.operatorframework.io.bundle.metadata.v1=metadata/
           LABEL operators.operatorframework.io.bundle.package.v1=oc-mirror
-          LABEL operators.operatorframework.io.bundle.channels.v1=alpha
+          LABEL operators.operatorframework.io.bundle.channels.v1=stable
           LABEL com.redhat.openshift.versions=v4.18-v5.0
 
           COPY manifests /manifests/
@@ -780,8 +783,9 @@ jobs:
             echo "Target catalog uses '${UPDATE_GRAPH}' — leaving the CSV without a replaces key."
             sed -i "/^  replaces:/d" "$CSV_FILE"
           else
-            # Highest already-published version from the version dirs
-            PREV_DIR=$(find "${PACKAGE_DIR}" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' -exec test -f "{}/manifests/oc-mirror.clusterserviceversion.yaml" \; -print 2>/dev/null | sed 's|.*/||' | grep -Fxv "${NEW_VER}" | sort -V | tail -1)
+            # Highest version already published in this channel: an upgrade
+            # never crosses channels.
+            PREV_DIR=$(find "${PACKAGE_DIR}" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' -exec test -f "{}/manifests/oc-mirror.clusterserviceversion.yaml" \; -exec grep -qE "channels\.v1: *[\"']?${PUBLIC_CHANNEL}[\"']?\$" "{}/metadata/annotations.yaml" \; -print 2>/dev/null | sed 's|.*/||' | { grep -Fxv "${NEW_VER}" || true; } | sort -V | tail -1)
             if [ -n "${PREV_DIR}" ] && [ "${PREV_DIR}" != "${NEW_VER}" ] && [ -f "${PACKAGE_DIR}/${PREV_DIR}/manifests/oc-mirror.clusterserviceversion.yaml" ]; then
               PREV_NAME=$(yq '.metadata.name' "${PACKAGE_DIR}/${PREV_DIR}/manifests/oc-mirror.clusterserviceversion.yaml")
               if ! grep -q "^  replaces:" "$CSV_FILE"; then
@@ -941,7 +945,7 @@ jobs:
           LABEL operators.operatorframework.io.bundle.manifests.v1=manifests/
           LABEL operators.operatorframework.io.bundle.metadata.v1=metadata/
           LABEL operators.operatorframework.io.bundle.package.v1=oc-mirror
-          LABEL operators.operatorframework.io.bundle.channels.v1=alpha
+          LABEL operators.operatorframework.io.bundle.channels.v1=stable
           LABEL com.redhat.openshift.versions=v4.18-v5.0
 
           COPY manifests /manifests/
@@ -954,24 +958,25 @@ jobs:
           # adds the bundle to the catalog template and never opens the
           # "Catalog update" PRs — the operator then stays out of newly
           # promoted OCP catalogs (e.g. v5.0) and their index images.
-          # Two templates in parallel: basic.yaml keeps the existing 'alpha'
-          # channel on v4.18-v4.22 (renaming it would break subscriptions),
-          # semver.yaml (Candidate) covers v5.0.
-          PREV_VER=$(find "${PACKAGE_DIR}" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' -exec test -f "{}/manifests/oc-mirror.clusterserviceversion.yaml" \; -print 2>/dev/null | sed 's|.*/||' | grep -Fxv "${VERSION}" | sort -V | tail -1)
+          # Two templates in parallel: basic.yaml adds the version to
+          # PUBLIC_CHANNEL on v4.18-v4.22, semver.yaml (Stable) covers v5.0.
+          # The existing channels ('alpha', Candidate) are left as they are.
+          # `replaces` only within PUBLIC_CHANNEL: an upgrade never crosses channels.
+          PREV_VER=$(find "${PACKAGE_DIR}" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' -exec test -f "{}/manifests/oc-mirror.clusterserviceversion.yaml" \; -exec grep -qE "channels\.v1: *[\"']?${PUBLIC_CHANNEL}[\"']?\$" "{}/metadata/annotations.yaml" \; -print 2>/dev/null | sed 's|.*/||' | { grep -Fxv "${VERSION}" || true; } | sort -V | tail -1)
           {
             echo "---"
             echo "catalog_templates:"
             echo "  - template_name: basic.yaml"
             echo "    channels:"
-            echo "      - alpha"
-            echo "    defaultChannel: alpha"
+            echo "      - ${PUBLIC_CHANNEL}"
+            echo "    defaultChannel: ${PUBLIC_CHANNEL}"
             if [ -n "${PREV_VER}" ]; then
               PREV_NAME=$(yq '.metadata.name' "${PACKAGE_DIR}/${PREV_VER}/manifests/oc-mirror.clusterserviceversion.yaml")
               echo "    replaces: ${PREV_NAME}"
             fi
             echo "  - template_name: semver.yaml"
             echo "    channels:"
-            echo "      - Candidate"
+            echo "      - Stable"
           } > "${OPERATOR_DIR}/release-config.yaml"
 
           if [ ! -f "${PACKAGE_DIR}/ci.yaml" ]; then
@@ -1016,8 +1021,9 @@ jobs:
             echo "Target catalog uses '${UPDATE_GRAPH:-semver-mode}' — leaving the CSV without a replaces key."
             sed -i "/^  replaces:/d" "$CSV_FILE"
           else
-            # Highest already-published version from the version dirs
-            PREV_DIR=$(find "${PACKAGE_DIR}" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' -exec test -f "{}/manifests/oc-mirror.clusterserviceversion.yaml" \; -print 2>/dev/null | sed 's|.*/||' | grep -Fxv "${NEW_VER}" | sort -V | tail -1)
+            # Highest version already published in this channel: an upgrade
+            # never crosses channels.
+            PREV_DIR=$(find "${PACKAGE_DIR}" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' -exec test -f "{}/manifests/oc-mirror.clusterserviceversion.yaml" \; -exec grep -qE "channels\.v1: *[\"']?${PUBLIC_CHANNEL}[\"']?\$" "{}/metadata/annotations.yaml" \; -print 2>/dev/null | sed 's|.*/||' | { grep -Fxv "${NEW_VER}" || true; } | sort -V | tail -1)
             if [ -n "${PREV_DIR}" ] && [ "${PREV_DIR}" != "${NEW_VER}" ] && [ -f "${PACKAGE_DIR}/${PREV_DIR}/manifests/oc-mirror.clusterserviceversion.yaml" ]; then
               PREV_NAME=$(yq '.metadata.name' "${PACKAGE_DIR}/${PREV_DIR}/manifests/oc-mirror.clusterserviceversion.yaml")
               if ! grep -q "^  replaces:" "$CSV_FILE"; then

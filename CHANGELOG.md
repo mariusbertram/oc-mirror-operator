@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking changes
+- In the public catalogs (operatorhub.io, community-operators-prod) the operator moves
+  from the `alpha` to the new `stable` channel. There is no upgrade from v0.1.x to it:
+  reinstall the operator, see [docs/upgrades.md](docs/upgrades.md).
+
 ### Fixed
 - The manager saves its image state on shutdown, so mirroring results reported
   since the last flush survive a restart (#392).

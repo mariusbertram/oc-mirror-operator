@@ -89,6 +89,17 @@ layout changed).
 Only versions with user-visible changes are listed; see [CHANGELOG.md](../CHANGELOG.md)
 for everything else.
 
+### v0.2.0 — new `stable` channel, no upgrade from v0.1.x
+
+The public catalogs (operatorhub.io and the OpenShift community catalog) offer v0.2.0 and
+later in the `stable` channel. v0.1.x stays in `alpha`, and OLM does not upgrade from one
+to the other: v0.2.0 only supports the `OwnNamespace` install mode, which an operator
+installed for all namespaces cannot be upgraded to. v0.1.15 was not published there.
+
+To move, uninstall v0.1.x and install v0.2.0 in its own namespace, as described in
+[Migrating an existing global installation](#migrating-an-existing-global-allnamespaces-olm-installation);
+use `channel: stable`. Images in the target registry are kept and not copied again.
+
 ### v0.1.15 — OwnNamespace-only OLM install mode and scoped RBAC
 
 The OLM bundle now supports **`OwnNamespace` install mode only** (`SingleNamespace`,
