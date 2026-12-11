@@ -10,7 +10,7 @@ export const ConfirmationModal: React.FC<ConfirmationModalProps> = ({
   footer,
   variant = 'small',
 }) => (
-  <Modal variant={ModalVariant[variant]} title={title} isOpen={isOpen} onClose={onClose} actions={[footer]}>
+  <Modal className="mirror-ui" variant={ModalVariant[variant]} title={title} isOpen={isOpen} onClose={onClose} actions={[footer]}>
     {children}
   </Modal>
 );
