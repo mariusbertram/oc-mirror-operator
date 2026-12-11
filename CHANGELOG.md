@@ -7,17 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.2.0] - 2026-12-11
+
 ### Breaking changes
 - In the public catalogs (operatorhub.io, community-operators-prod) the operator moves
   from the `alpha` to the new `stable` channel. There is no upgrade from v0.1.x to it:
-  reinstall the operator, see [docs/upgrades.md](docs/upgrades.md).
+  reinstall the operator, see
+  [Upgrading](docs/upgrades.md#v020--new-stable-channel-no-upgrade-from-v01x).
 - The v0.2.0 release removes the v0.1.x versions from operatorhub.io. Installed copies
   keep running, but v0.1.x can no longer be installed from there.
 
 ### Changed
 - The image-state ConfigMaps use a normalized format (v3) that is about a quarter
   smaller, so more images fit into one (#392). Older ones are still read. Rolling back
-  needs an extra step, see [docs/upgrades.md](docs/upgrades.md).
+  needs an extra step, see
+  [Upgrading](docs/upgrades.md#v020--image-state-format-v3).
 
 ### Fixed
 - The manager saves its image state on shutdown, so mirroring results reported
@@ -1335,7 +1339,8 @@ v0.0.13; its entries are merged into this section.
 - **E2E test suite**: Ginkgo/Gomega end-to-end tests for a KinD cluster
   covering the full mirroring lifecycle.
 
-[Unreleased]: https://github.com/mariusbertram/oc-mirror-operator/compare/v0.1.15...HEAD
+[Unreleased]: https://github.com/mariusbertram/oc-mirror-operator/compare/v0.2.0...HEAD
+[v0.2.0]: https://github.com/mariusbertram/oc-mirror-operator/compare/v0.1.15...v0.2.0
 [v0.1.15]: https://github.com/mariusbertram/oc-mirror-operator/compare/v0.1.14...v0.1.15
 [v0.1.14]: https://github.com/mariusbertram/oc-mirror-operator/compare/v0.1.13...v0.1.14
 [v0.1.13]: https://github.com/mariusbertram/oc-mirror-operator/compare/v0.1.12...v0.1.13
