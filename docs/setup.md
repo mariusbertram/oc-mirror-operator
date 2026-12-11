@@ -21,7 +21,7 @@ The operator supports **`OwnNamespace` install mode only** — install it into a
 dedicated namespace whose `OperatorGroup` targets only that namespace (do not install
 into a global `OperatorGroup` such as `openshift-operators`). If you previously
 installed in `AllNamespaces` mode, follow the
-[migration guide](upgrades.md#unreleased--ownnamespace-only-olm-install-mode-and-scoped-rbac).
+[migration guide](upgrades.md#v0115--ownnamespace-only-olm-install-mode-and-scoped-rbac).
 
 ```bash
 # 1. Create namespace

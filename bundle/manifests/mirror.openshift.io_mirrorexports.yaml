@@ -70,12 +70,24 @@ spec:
                       Insecure marks the destination registry as not requiring TLS/using a
                       self-signed cert, reflected into the generated IDMS/ITMS resources.
                     type: boolean
+                  maxNestedPaths:
+                    description: |-
+                      MaxNestedPaths limits the maximum number of repository path segments in
+                      the destination registry (including any path prefix in
+                      destination.registry), matching MirrorTargetSpec.MaxNestedPaths. Unset or
+                      0 disables depth limiting and retains existing paths.
+                    minimum: 0
+                    type: integer
                   registry:
                     description: |-
                       Registry is the URL of the destination registry (e.g.
                       registry.example.com/mirror). This registry does not need to be
                       reachable from the cluster reconciling the MirrorExport.
+                    minLength: 1
                     type: string
+                    x-kubernetes-validations:
+                    - message: registry must not contain a scheme, e.g. registry.example.com/mirror
+                      rule: '!self.contains(''://'')'
                 required:
                 - registry
                 type: object
@@ -95,6 +107,7 @@ spec:
                       properties:
                         name:
                           description: Name of the image.
+                          minLength: 1
                           type: string
                         targetRepo:
                           description: TargetRepo replaces the repository path.
@@ -504,10 +517,9 @@ spec:
                       by any particular trusted key or identity. Unlike
                       ReleaseChannel.SkipSignatureVerification (checked once against the
                       source before mirroring) and Operator.SignatureVerification (checked
-                      once against a specific public key), this is re-checked periodically
-                      against the mirrored destination as part of the manager's drift check,
-                      so an image that loses its signature (or never had one) after being
-                      mirrored is caught. Use Operator.SignatureVerification instead when a
+                      once against a specific public key), this is checked against the mirrored
+                      destination after every copy; until it passes, the image does not count
+                      as mirrored. Release payload tags and Helm chart archives are exempt. Use Operator.SignatureVerification instead when a
                       specific trusted public key must be enforced.
                     type: boolean
                   samples:

@@ -89,7 +89,7 @@ layout changed).
 Only versions with user-visible changes are listed; see [CHANGELOG.md](../CHANGELOG.md)
 for everything else.
 
-### Unreleased — OwnNamespace-only OLM install mode and scoped RBAC
+### v0.1.15 — OwnNamespace-only OLM install mode and scoped RBAC
 
 The OLM bundle now supports **`OwnNamespace` install mode only** (`SingleNamespace`,
 `MultiNamespace`, and `AllNamespaces` are disabled). The controller has always
@@ -238,7 +238,7 @@ kubectl auth can-i list secrets -n kube-system --as="$SA"     # expected: no
 kubectl auth can-i get configmaps -n default --as="$SA"       # expected: no
 ```
 
-### Unreleased — legacy worker RBAC
+### v0.1.15 — legacy worker RBAC
 
 Workers and catalog builders no longer use an installation-wide identity: the
 controller creates a coordinator and a worker ServiceAccount per MirrorTarget
@@ -281,7 +281,7 @@ If another workload uses one of these ServiceAccounts, keep it.
 OLM installations need none of this for the installation-level worker RBAC:
 OLM removes it together with the previous CSV.
 
-### Unreleased — verified controller metrics TLS
+### v0.1.15 — verified controller metrics TLS
 
 The controller ServiceMonitor now verifies the metrics certificate instead of
 skipping verification. On OpenShift the service CA provisions the certificate
@@ -289,7 +289,7 @@ and CA. On other clusters the controller serves a self-signed certificate until
 you provision them, and Prometheus reports an unknown authority for the target;
 see [Controller metrics certificates](reference/metrics.md#controller-metrics-certificates).
 
-### Unreleased — release signatures require cosign v3
+### v0.1.15 — release signatures require cosign v3
 
 Release images are now signed with cosign v3. Signatures, SBOM and OpenVEX
 attestations are stored in the Sigstore bundle format as OCI referrers. There
@@ -298,7 +298,7 @@ cosign v3 or later; cosign v2 reports `no signatures found`. Both
 `requireSignedImages` and catalog `signatureVerification` recognise cosign v3
 Sigstore bundle referrers in addition to legacy `.sig` tags.
 
-### Unreleased — `skipDependencies` takes effect
+### v0.1.15 — `skipDependencies` takes effect
 
 `operators[].skipDependencies: true` was ignored and now leaves dependency
 packages out. After the upgrade, such catalogs are resolved once more and lose
@@ -306,25 +306,25 @@ the dependencies that are not listed themselves. With
 `mirror.openshift.io/cleanup-policy: Delete` their images are **deleted** from the
 target registry. To keep them, list the packages or remove the field before upgrading.
 
-### Unreleased — stricter `requireSignedImages`
+### v0.1.15 — stricter `requireSignedImages`
 
 Images referenced by tag are now checked as well, so unsigned ones become `Failed`
 and `MirrorComplete` stays `False`. Release payload tags and Helm chart archives
 remain exempt.
 
-### Unreleased — registry without a scheme
+### v0.1.15 — registry without a scheme
 
 `spec.registry` of a MirrorTarget and `spec.destination.registry` of a
 MirrorExport must be set and must not contain a scheme such as `https://`. An
 additional image must have a name. Correct such resources before upgrading.
 
-### Unreleased — cosign `.att` and `.sbom` tags
+### v0.1.15 — cosign `.att` and `.sbom` tags
 
 Tag-based attestations and SBOMs are no longer mirrored; `.sig` tags and OCI
 referrers still are. Tags already in the registry stay. Delete them there if
 you do not need them.
 
-### Unreleased — changing the registry
+### v0.1.15 — changing the registry
 
 Changing `MirrorTarget.spec.registry` now queues every image again at the new
 registry. If a target's registry was already changed under an older version, its
@@ -397,7 +397,7 @@ list channels explicitly.
 
 ServiceAccounts/Roles/RoleBindings are named `<target>-coordinator` and `<target>-worker`
 instead of the fixed `oc-mirror-coordinator`/`oc-mirror-worker`. The old fixed-name
-objects are orphaned and must be deleted once; see [Legacy worker RBAC](#unreleased--legacy-worker-rbac)
+objects are orphaned and must be deleted once; see [Legacy worker RBAC](#v0115--legacy-worker-rbac)
 for the commands and the ownership check.
 
 `KUBERNETES_SERVICE_HOST` is rewritten to the FQDN when `spec.proxy` is set, so pods
