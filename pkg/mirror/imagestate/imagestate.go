@@ -20,6 +20,7 @@ import (
 	stderrors "errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -132,6 +133,25 @@ type ImageEntry struct {
 	// usable while its architectures are being reconciled.
 	ArchRetryCount  int          `json:"archRetryCount,omitempty"`
 	ArchNextRetryAt *metav1.Time `json:"archNextRetryAt,omitempty"`
+}
+
+// MaxErrorLength is the longest ImageEntry.LastError kept, in bytes. Error
+// texts barely compress, so long ones on many failed images could push the
+// state over the ConfigMap size limit.
+const MaxErrorLength = 1024
+
+// TruncateError shortens msg to at most MaxErrorLength bytes of valid UTF-8.
+func TruncateError(msg string) string {
+	msg = strings.ToValidUTF8(msg, "?")
+	if len(msg) <= MaxErrorLength {
+		return msg
+	}
+	const ellipsis = "…"
+	cut := MaxErrorLength - len(ellipsis)
+	for !utf8.RuneStart(msg[cut]) {
+		cut--
+	}
+	return msg[:cut] + ellipsis
 }
 
 // CatalogFromOriginRef recovers the source catalog from an operator entry's

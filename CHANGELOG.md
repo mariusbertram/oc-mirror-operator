@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   smaller, so more images fit into one (#392). Older ones are still read. Rolling back
   needs an extra step, see [docs/upgrades.md](docs/upgrades.md).
 
+### Fixed
+- The manager saves its image state on shutdown, so mirroring results reported
+  since the last flush survive a restart (#392).
+- The error text kept per failed image is limited to 1 KiB, so long registry
+  errors can no longer push the state over the ConfigMap size limit (#392).
+
 ## [v0.1.15] - 2026-12-11
 
 ### Added
